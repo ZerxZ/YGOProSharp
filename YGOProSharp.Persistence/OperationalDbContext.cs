@@ -52,7 +52,7 @@ public sealed class OperationalDbContext : DbContext
             b.Property(x => x.DisplayName).HasMaxLength(128).IsRequired();
             b.Property(x => x.PasswordHash).HasMaxLength(512).IsRequired();
             b.Property(x => x.LastLoginIp).HasMaxLength(64);
-            b.HasIndex(x => x.NormalizedUsername).IsUnique();
+            b.HasIndex(x => x.NormalizedUsername).IsUnique().HasFilter("\"DeletedAt\" IS NULL");
             b.HasQueryFilter(x => x.DeletedAt == null);
         });
 
@@ -63,7 +63,7 @@ public sealed class OperationalDbContext : DbContext
             b.Property(x => x.Code).HasMaxLength(64).IsRequired();
             b.Property(x => x.Name).HasMaxLength(128).IsRequired();
             b.Property(x => x.Description).HasMaxLength(512);
-            b.HasIndex(x => x.Code).IsUnique();
+            b.HasIndex(x => x.Code).IsUnique().HasFilter("\"DeletedAt\" IS NULL");
             b.HasQueryFilter(x => x.DeletedAt == null);
         });
 
@@ -120,7 +120,7 @@ public sealed class OperationalDbContext : DbContext
             b.Property(x => x.NormalizedName).HasMaxLength(64).IsRequired();
             b.Property(x => x.VpassHash).HasMaxLength(512);
             b.Property(x => x.ClientKey).HasMaxLength(128);
-            b.HasIndex(x => x.NormalizedName).IsUnique();
+            b.HasIndex(x => x.NormalizedName).IsUnique().HasFilter("\"DeletedAt\" IS NULL");
             b.HasQueryFilter(x => x.DeletedAt == null);
         });
 
@@ -176,7 +176,7 @@ public sealed class OperationalDbContext : DbContext
             b.Property(x => x.PlayerName).HasMaxLength(64).IsRequired();
             b.Property(x => x.NormalizedPlayerName).HasMaxLength(64).IsRequired();
             b.Property(x => x.DeckHash).HasMaxLength(64).IsRequired();
-            b.HasIndex(x => new { x.TournamentTag, x.NormalizedPlayerName }).IsUnique();
+            b.HasIndex(x => new { x.TournamentTag, x.NormalizedPlayerName }).IsUnique().HasFilter("\"DeletedAt\" IS NULL");
             b.HasQueryFilter(x => x.DeletedAt == null);
         });
 

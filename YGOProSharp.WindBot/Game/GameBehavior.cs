@@ -198,6 +198,7 @@ namespace WindBot.Game
             _messages.Add(GameMessage.SelectYesNo, OnSelectYesNo);
             _messages.Add(GameMessage.AnnounceAttrib, OnAnnounceAttrib);
             _messages.Add(GameMessage.AnnounceCard, OnAnnounceCard);
+            _messages.Add(GameMessage.AnnounceCardFilter, OnAnnounceCard);
             _messages.Add(GameMessage.AnnounceNumber, OnAnnounceNumber);
             _messages.Add(GameMessage.AnnounceRace, OnAnnounceRace);
             _messages.Add(GameMessage.RockPaperScissors, OnRockPaperScissors);
@@ -368,7 +369,8 @@ namespace WindBot.Game
         private void OnDuelEnd(BinaryReader packet)
         {
             Game.ClearPendingChats();
-            Thread.Sleep(500);
+            if (!Game.IsInMemoryTransport)
+                Thread.Sleep(500);
             Connection.Close();
         }
 
@@ -420,7 +422,8 @@ namespace WindBot.Game
 
         private void OnTeammateSurrender(BinaryReader packet)
         {
-            Thread.Sleep(500);
+            if (!Game.IsInMemoryTransport)
+                Thread.Sleep(500);
             Game.Surrender();
         }
 

@@ -40,10 +40,11 @@ dotnet run --project YGOProSharp.Cli/YGOProSharp.Cli.csproj -c Release -- windbo
 - `Deck` / `DeckFile`：Bot 使用的卡组。
 - `Dialog`：Bot 使用的对话资源（支持内置 `Dialogs/*.json` 以及 xmake 风格 / XLua 兼容的 Lua 对话脚本，详见 [docs/windbot-lua.md](../docs/windbot-lua.md)）。
 - `LuaDialogDir` / `LuaDialogDirs` / `PreferLuaDialogs` / `EnableLuaDialogs`：Lua 对话目录与优先级开关。
+- `PolyglotDeckDir` / `RpcDeckEndpoint` / `RpcDeckTimeoutMs` / `AllowProcessPolyglot`：多编程语言（Python / TypeScript / Go / Rust 等）JSON-RPC 2.0 混合卡组执行器配置（详见 [docs/windbot-polyglot-and-i18n.md](../docs/windbot-polyglot-and-i18n.md)）。
 - `ChatIntervalMs` / `BotChatIntervalMs` / `DuelStartChatDelayMs` / `MaxQueuedChatMessages`：Bot 聊天节流间隔（默认 800ms）、开局切场延迟（默认 4000ms）与待发队列上限（默认 6 条）。
 - `DbPath`：主 `cards.cdb` 路径。
 - `DbPaths` / `Databases`：额外数据库路径，支持 `;` 或 `,` 分隔。
-- `Locale` / `BotLocale`：本地化区域标识（如 `zh-CN`、`zh-TW`、`en-US`），同时用于 `Data/locales/<Locale>/<DbPath>` 与 Dialog 本地化自动解析（`<name>.<locale>.json` / `<name>.<locale>.lua` / `locale(...)` 条件块）。
+- `Locale` / `BotLocale`：本地化区域标识（原生支持 `zh-CN`、`zh-TW`、`ja-JP`、`en-US`、`ko-KR` 及别名规范化），同时用于多语种 `Data/locales/<Locale>/<DbPath>` 独立报卡名与 Dialog / `HintMsg` 本地化自动解析（详见 [docs/windbot-polyglot-and-i18n.md](../docs/windbot-polyglot-and-i18n.md)）。
 - `LogLevel`：`Trace`、`Debug`、`Information`、`Warning`、`Error`、`Critical`，默认 `Information`。
 
 ## 库式调用（C# 直接调用）

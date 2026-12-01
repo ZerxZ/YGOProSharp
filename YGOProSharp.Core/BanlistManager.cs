@@ -7,11 +7,20 @@ namespace YGOProSharp.Core
 {
     public static class BanlistManager
     {
-        public static List<Banlist> Banlists { get; private set; } = new();
+        private static readonly object s_gate = new();
+        private static volatile List<Banlist> s_banlists = new();
+
+        public static List<Banlist> Banlists
+        {
+            get => s_banlists;
+            private set => s_banlists = value;
+        }
 
         public static void Init(string fileName)
         {
-            Banlists = ParseText(File.ReadAllText(fileName));
+            List<Banlist> parsed = ParseText(File.ReadAllText(fileName));
+            lock (s_gate)
+                s_banlists = parsed;
         }
 
         /// <summary>
@@ -30,7 +39,8 @@ namespace YGOProSharp.Core
                 loaded.AddRange(ParseText(File.ReadAllText(fileName)));
             }
 
-            Banlists = loaded;
+            lock (s_gate)
+                s_banlists = loaded;
         }
 
         /// <summary>
@@ -45,10 +55,22 @@ namespace YGOProSharp.Core
             if (parsed.Count == 0)
                 return 0;
 
-            if (prepend)
-                Banlists.InsertRange(0, parsed);
-            else
-                Banlists.AddRange(parsed);
+            lock (s_gate)
+            {
+                List<Banlist> next = new(s_banlists.Count + parsed.Count);
+                if (prepend)
+                {
+                    next.AddRange(parsed);
+                    next.AddRange(s_banlists);
+                }
+                else
+                {
+                    next.AddRange(s_banlists);
+                    next.AddRange(parsed);
+                }
+
+                s_banlists = next;
+            }
 
             return parsed.Count;
         }
@@ -56,10 +78,28 @@ namespace YGOProSharp.Core
         public static void AddBanlist(Banlist banlist, bool prepend = false)
         {
             ArgumentNullException.ThrowIfNull(banlist);
-            if (prepend)
-                Banlists.Insert(0, banlist);
-            else
-                Banlists.Add(banlist);
+            lock (s_gate)
+            {
+                List<Banlist> next = new(s_banlists.Count + 1);
+                if (prepend)
+                {
+                    next.Add(banlist);
+                    next.AddRange(s_banlists);
+                }
+                else
+                {
+                    next.AddRange(s_banlists);
+                    next.Add(banlist);
+                }
+
+                s_banlists = next;
+            }
+        }
+
+        public static Banlist? TryGetAt(int index)
+        {
+            List<Banlist> snapshot = s_banlists;
+            return (uint)index < (uint)snapshot.Count ? snapshot[index] : null;
         }
 
         public static List<Banlist> ParseText(string text)
@@ -102,17 +142,19 @@ namespace YGOProSharp.Core
 
         public static int GetIndex(uint hash)
         {
-            for (int i = 0; i < Banlists.Count; i++)
-                if (Banlists[i].Hash == hash)
+            List<Banlist> snapshot = s_banlists;
+            for (int i = 0; i < snapshot.Count; i++)
+                if (snapshot[i].Hash == hash)
                     return i;
             return 0;
         }
 
         public static bool TryGetIndex(uint hash, out int index)
         {
-            for (int i = 0; i < Banlists.Count; i++)
+            List<Banlist> snapshot = s_banlists;
+            for (int i = 0; i < snapshot.Count; i++)
             {
-                if (Banlists[i].Hash == hash)
+                if (snapshot[i].Hash == hash)
                 {
                     index = i;
                     return true;
@@ -128,15 +170,21 @@ namespace YGOProSharp.Core
             if (string.IsNullOrWhiteSpace(name))
                 return null;
 
-            return Banlists.FirstOrDefault(b => string.Equals(b.Name, name.Trim(), StringComparison.OrdinalIgnoreCase));
+            string trimmed = name.Trim();
+            List<Banlist> snapshot = s_banlists;
+            return snapshot.FirstOrDefault(b => string.Equals(b.Name, trimmed, StringComparison.OrdinalIgnoreCase));
         }
 
         public static bool TryGetByHash(uint hash, out Banlist? banlist)
         {
-            if (TryGetIndex(hash, out int index))
+            List<Banlist> snapshot = s_banlists;
+            for (int i = 0; i < snapshot.Count; i++)
             {
-                banlist = Banlists[index];
-                return true;
+                if (snapshot[i].Hash == hash)
+                {
+                    banlist = snapshot[i];
+                    return true;
+                }
             }
 
             banlist = null;

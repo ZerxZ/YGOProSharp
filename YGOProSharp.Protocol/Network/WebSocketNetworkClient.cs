@@ -17,6 +17,7 @@ public sealed class WebSocketNetworkClient : INetworkTransport
 
     private const int ReceiveChunkSize = 4096;
     private const int DefaultMaxMessageLength = 1024 * 1024;
+    private const int MaxPendingSendOperations = 512;
 
     private readonly WebSocketFramingMode _framingMode;
     private readonly Action<ClientWebSocketOptions>? _configureOptions;
@@ -29,7 +30,9 @@ public sealed class WebSocketNetworkClient : INetworkTransport
     private Uri? _remoteUri;
     private CancellationTokenSource? _receiveCancellation;
     private Task? _receiveTask;
-    private bool _isClosed;
+    private int _pendingSends;
+    private volatile bool _isClosed;
+    private volatile bool _isDisposed;
 
     public WebSocketNetworkClient(
         WebSocketFramingMode framingMode = WebSocketFramingMode.LengthPrefixed,
@@ -97,17 +100,35 @@ public sealed class WebSocketNetworkClient : INetworkTransport
 
     public async Task SendAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
     {
-        ClientWebSocket webSocket = _webSocket ?? throw new InvalidOperationException("WebSocket client is not connected.");
+        if (_isClosed || _isDisposed)
+            return;
 
-        await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        ClientWebSocket webSocket = _webSocket ?? throw new InvalidOperationException("WebSocket client is not connected.");
+        if (Interlocked.Increment(ref _pendingSends) > MaxPendingSendOperations)
+        {
+            Interlocked.Decrement(ref _pendingSends);
+            IOException ex = new($"Outbound WebSocket send queue exceeded limit ({MaxPendingSendOperations}).");
+            Close(ex);
+            throw ex;
+        }
+
+        bool lockAcquired = false;
         try
         {
+            await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            lockAcquired = true;
+            if (_isClosed)
+                return;
+
             if (_logger.IsEnabled(LogLevel.Debug))
                 _logger.LogDebug("Sending {ByteCount} bytes over WebSocket to {RemoteUri}.", data.Length, _remoteUri);
             if (_logger.IsEnabled(LogLevel.Trace))
                 _logger.LogTrace("WebSocket send payload preview: {PayloadPreview}.", CreatePayloadPreview(data.Span));
 
             await webSocket.SendAsync(data, WebSocketMessageType.Binary, endOfMessage: true, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException) when (_isClosed || _isDisposed)
+        {
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -117,7 +138,17 @@ public sealed class WebSocketNetworkClient : INetworkTransport
         }
         finally
         {
-            _sendLock.Release();
+            Interlocked.Decrement(ref _pendingSends);
+            if (lockAcquired)
+            {
+                try
+                {
+                    _sendLock.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
         }
     }
 
@@ -183,9 +214,14 @@ public sealed class WebSocketNetworkClient : INetworkTransport
 
     public void Dispose()
     {
+        if (_isDisposed)
+            return;
+
+        _isDisposed = true;
         Close();
         _receiveCancellation?.Dispose();
-        _sendLock.Dispose();
+        if (Volatile.Read(ref _pendingSends) == 0)
+            _sendLock.Dispose();
     }
 
     private async Task ReceiveLoopAsync(CancellationToken cancellationToken)

@@ -1,0 +1,52 @@
+{
+  "welcome": [
+    "Hello! Good luck and have fun!",
+    "Nice to meet you! Let's have a great duel!"
+  ],
+  "deckerror": [
+    "Sorry, there seems to be an issue with {0} in my deck."
+  ],
+  "duelstart": [
+    "It's time to Duel!",
+    "Let's Duel!"
+  ],
+  "newturn": [
+    "My turn, draw!",
+    "Here I go! Draw!"
+  ],
+  "endturn": [
+    "I end my turn.",
+    "Turn end."
+  ],
+  "directattack": [
+    "{0}, attack directly!",
+    "Go, {0}! Direct attack!"
+  ],
+  "attack": [
+    "{0}, attack {1}!",
+    "Battle! {0} attacks {1}!"
+  ],
+  "ondirectattack": [
+    "Ugh... a direct attack from {0}!",
+    "I'm still in this duel!"
+  ],
+  "facedownmonstername": "face-down monster",
+  "activate": [
+    "I activate {0}!",
+    "Activating the effect of {0}!"
+  ],
+  "summon": [
+    "I summon {0}!",
+    "Come forth, {0}!"
+  ],
+  "setmonster": [
+    "I Set a monster."
+  ],
+  "chaining": [
+    "Not so fast! I chain {0}!",
+    "In response, I activate {0}!"
+  ],
+  "surrender": [
+    "You got me. Well played!"
+  ]
+}

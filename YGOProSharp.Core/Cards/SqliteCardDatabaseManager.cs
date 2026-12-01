@@ -63,6 +63,7 @@ public sealed class SqliteCardDatabaseManager : ICardDatabaseManager
             int customCount = 0;
 
             using SqliteConnection connection = OpenConnection(Path.GetFullPath(databaseFullPath));
+            EnsureSafeCardDatabaseSchema(connection);
             using (SqliteCommand datasCmd = connection.CreateCommand())
             {
                 datasCmd.CommandText = CardQuery;
@@ -97,6 +98,7 @@ public sealed class SqliteCardDatabaseManager : ICardDatabaseManager
 
         string fullPath = Path.GetFullPath(databaseFullPath);
         using SqliteConnection connection = OpenConnection(fullPath);
+        EnsureSafeCardDatabaseSchema(connection, requireTextsTable: false);
 
         HashSet<string> dataCols = GetTableColumns(connection, "datas");
         HashSet<string> textCols = GetTableColumns(connection, "texts");
@@ -343,6 +345,7 @@ public sealed class SqliteCardDatabaseManager : ICardDatabaseManager
 
         SqliteConnection connection = new(builder.ToString());
         connection.Open();
+        ApplyUntrustedSchemaGuard(connection);
         return connection;
     }
 
@@ -494,7 +497,51 @@ public sealed class SqliteCardDatabaseManager : ICardDatabaseManager
 
         SqliteConnection connection = new(builder.ToString());
         connection.Open();
+        ApplyUntrustedSchemaGuard(connection);
+        EnsureNoTriggersPresent(connection);
         return connection;
+    }
+
+    private static void ApplyUntrustedSchemaGuard(SqliteConnection connection)
+    {
+        using SqliteCommand pragma = connection.CreateCommand();
+        pragma.CommandText = "PRAGMA trusted_schema = OFF;";
+        pragma.ExecuteNonQuery();
+    }
+
+    private static void EnsureNoTriggersPresent(SqliteConnection connection)
+    {
+        using SqliteCommand cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'";
+        long triggers = Convert.ToInt64(cmd.ExecuteScalar());
+        if (triggers > 0)
+            throw new InvalidDataException("Untrusted SQLite triggers are forbidden in card database (.cdb) files.");
+    }
+
+    private static void EnsureSafeCardDatabaseSchema(SqliteConnection connection, bool requireTextsTable = true)
+    {
+        EnsureNoTriggersPresent(connection);
+        using (SqliteCommand viewCmd = connection.CreateCommand())
+        {
+            viewCmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'view' AND lower(name) IN ('datas', 'texts')";
+            if (Convert.ToInt64(viewCmd.ExecuteScalar()) > 0)
+                throw new InvalidDataException("SQLite views are forbidden for 'datas' or 'texts' in card database (.cdb) files.");
+        }
+
+        using (SqliteCommand tableCmd = connection.CreateCommand())
+        {
+            tableCmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND lower(name) = 'datas'";
+            if (Convert.ToInt64(tableCmd.ExecuteScalar()) == 0)
+                throw new InvalidDataException("Card database (.cdb) is missing required table 'datas'.");
+        }
+
+        if (requireTextsTable)
+        {
+            using SqliteCommand textsCmd = connection.CreateCommand();
+            textsCmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND lower(name) = 'texts'";
+            if (Convert.ToInt64(textsCmd.ExecuteScalar()) == 0)
+                throw new InvalidDataException("Card database (.cdb) is missing required table 'texts'.");
+        }
     }
 
     private static HashSet<string> GetTableColumns(SqliteConnection connection, string tableName)

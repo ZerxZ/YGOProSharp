@@ -155,32 +155,33 @@ namespace WindBot.Game.AI.Lua
 
         private string ResolvePath(string scriptName)
         {
+            if (scriptName.Contains("..", StringComparison.Ordinal))
+                return null;
+
             string withExtension = scriptName.EndsWith(".lua", StringComparison.OrdinalIgnoreCase)
                 ? scriptName
                 : scriptName + ".lua";
 
             if (Path.IsPathRooted(scriptName))
             {
-                if (File.Exists(scriptName))
-                    return scriptName;
-                if (File.Exists(withExtension))
-                    return withExtension;
+                if (File.Exists(scriptName) && IsWithinSearchDirectories(scriptName))
+                    return Path.GetFullPath(scriptName);
+                if (File.Exists(withExtension) && IsWithinSearchDirectories(withExtension))
+                    return Path.GetFullPath(withExtension);
                 return null;
             }
 
-            if (File.Exists(scriptName))
-                return Path.GetFullPath(scriptName);
-            if (File.Exists(withExtension))
-                return Path.GetFullPath(withExtension);
-
             foreach (string directory in _searchDirectories)
             {
+                if (string.IsNullOrWhiteSpace(directory))
+                    continue;
+
                 string direct = Path.Combine(directory, scriptName);
-                if (File.Exists(direct))
+                if (File.Exists(direct) && IsWithinDirectory(direct, directory))
                     return Path.GetFullPath(direct);
 
                 string extended = Path.Combine(directory, withExtension);
-                if (File.Exists(extended))
+                if (File.Exists(extended) && IsWithinDirectory(extended, directory))
                     return Path.GetFullPath(extended);
 
                 // 支持按角色分子目录存放多语言文件：例如 "ExampleBlueEyes.zh-CN" -> "<dir>/ExampleBlueEyes/zh-CN.lua"
@@ -193,23 +194,50 @@ namespace WindBot.Game.AI.Lua
                     string folder = baseWithoutExt[..dotIndex];
                     string leaf = baseWithoutExt[(dotIndex + 1)..] + ".lua";
                     string nested = Path.Combine(directory, folder, leaf);
-                    if (File.Exists(nested))
+                    if (File.Exists(nested) && IsWithinDirectory(nested, directory))
                         return Path.GetFullPath(nested);
                 }
                 else if (!baseWithoutExt.Contains('/') && !baseWithoutExt.Contains('\\'))
                 {
                     // 基础名同时兼容子目录入口 "<dir>/<name>/default.lua" 或 "<dir>/<name>/index.lua"
                     string nestedDefault = Path.Combine(directory, baseWithoutExt, "default.lua");
-                    if (File.Exists(nestedDefault))
+                    if (File.Exists(nestedDefault) && IsWithinDirectory(nestedDefault, directory))
                         return Path.GetFullPath(nestedDefault);
 
                     string nestedIndex = Path.Combine(directory, baseWithoutExt, "index.lua");
-                    if (File.Exists(nestedIndex))
+                    if (File.Exists(nestedIndex) && IsWithinDirectory(nestedIndex, directory))
                         return Path.GetFullPath(nestedIndex);
                 }
             }
 
             return null;
+        }
+
+        private bool IsWithinSearchDirectories(string candidatePath)
+        {
+            foreach (string directory in _searchDirectories)
+            {
+                if (!string.IsNullOrWhiteSpace(directory) && IsWithinDirectory(candidatePath, directory))
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool IsWithinDirectory(string candidatePath, string baseDirectory)
+        {
+            try
+            {
+                string fullCandidate = Path.GetFullPath(candidatePath);
+                string fullBase = Path.GetFullPath(baseDirectory)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    + Path.DirectorySeparatorChar;
+                StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                return fullCandidate.StartsWith(fullBase, cmp);
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static string[] CreateDefaultSearchDirectories()

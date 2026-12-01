@@ -53,7 +53,12 @@ public sealed class PacketFramer
         };
 
         if (IsHeaderSizeIncluded)
+        {
+            if (packetLength < HeaderSize)
+                throw new InvalidDataException($"Packet length {packetLength} is smaller than header size {HeaderSize}.");
+
             packetLength -= HeaderSize;
+        }
 
         if (packetLength < 0 || packetLength > MaxPacketLength)
             throw new InvalidDataException($"Packet length {packetLength} is outside the allowed range.");

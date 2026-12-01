@@ -63,7 +63,7 @@ public sealed class AgentSessionManager : IDisposable
         lock (_createGate)
         {
             PruneDeadSessionsForToken(ownerTokenId);
-            int activeCount = _sessions.Values.Count(s => s.OwnerTokenId == ownerTokenId && s.IsConnected);
+            int activeCount = _sessions.Values.Count(s => s.OwnerTokenId == ownerTokenId && s.IsConnected && !s.IsEnded);
             int cap = Math.Max(1, maxSessions);
             if (activeCount >= cap)
             {
@@ -126,7 +126,7 @@ public sealed class AgentSessionManager : IDisposable
     public IReadOnlyList<AgentSessionSummary> ListAllActiveSessions()
     {
         return _sessions.Values
-            .Where(static s => s.IsConnected)
+            .Where(static s => s.IsConnected && !s.IsEnded)
             .OrderByDescending(static s => s.CreatedAtUtc)
             .Select(static s => s.CreateSummary())
             .ToArray();
@@ -186,7 +186,7 @@ public sealed class AgentSessionManager : IDisposable
     {
         foreach ((string key, AgentDuelSession session) in _sessions.ToArray())
         {
-            if (session.OwnerTokenId == tokenId && !session.IsConnected)
+            if (session.OwnerTokenId == tokenId && (!session.IsConnected || session.IsEnded))
             {
                 if (_sessions.TryRemove(key, out AgentDuelSession? dead))
                 {

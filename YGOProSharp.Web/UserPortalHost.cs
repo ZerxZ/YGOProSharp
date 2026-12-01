@@ -38,7 +38,14 @@ public sealed partial class UserPortalHost : IAsyncDisposable, IDisposable
     private readonly UserPortalOptions _options;
     private readonly DiyPackageManager _diyManager;
     private readonly McpServerEngine _mcpEngine;
-    private readonly ConcurrentDictionary<Guid, WebSocket> _publicSubscribers = new();
+    private sealed class PublicWsSubscriber(WebSocket socket) : IDisposable
+    {
+        public WebSocket Socket { get; } = socket;
+        public SemaphoreSlim SendGate { get; } = new(1, 1);
+        public void Dispose() => SendGate.Dispose();
+    }
+
+    private readonly ConcurrentDictionary<Guid, PublicWsSubscriber> _publicSubscribers = new();
     private readonly DateTime _startedAtUtc = DateTime.UtcNow;
 
     private WebApplication? _app;
@@ -185,20 +192,21 @@ public sealed partial class UserPortalHost : IAsyncDisposable, IDisposable
 
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
-        foreach ((Guid id, WebSocket ws) in _publicSubscribers.ToArray())
+        foreach ((Guid id, PublicWsSubscriber sub) in _publicSubscribers.ToArray())
         {
             _publicSubscribers.TryRemove(id, out _);
             try
             {
-                if (ws.State == WebSocketState.Open)
-                    await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Portal shutting down", cancellationToken).ConfigureAwait(false);
+                if (sub.Socket.State == WebSocketState.Open)
+                    await sub.Socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Portal shutting down", cancellationToken).ConfigureAwait(false);
             }
             catch
             {
             }
             finally
             {
-                ws.Dispose();
+                sub.Socket.Dispose();
+                sub.Dispose();
             }
         }
 
@@ -253,12 +261,21 @@ public sealed partial class UserPortalHost : IAsyncDisposable, IDisposable
 
         using WebSocket ws = await http.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
         Guid subId = Guid.NewGuid();
-        _publicSubscribers[subId] = ws;
+        using PublicWsSubscriber sub = new(ws);
+        _publicSubscribers[subId] = sub;
 
         try
         {
             byte[] welcome = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { type = "connected", surface = "portal" }));
-            await ws.SendAsync(welcome, WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
+            await sub.SendGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await ws.SendAsync(welcome, WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                sub.SendGate.Release();
+            }
 
             byte[] recvBuf = new byte[1024];
             while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
@@ -290,9 +307,9 @@ public sealed partial class UserPortalHost : IAsyncDisposable, IDisposable
             data = payload
         }));
 
-        foreach ((Guid id, WebSocket ws) in _publicSubscribers.ToArray())
+        foreach ((Guid id, PublicWsSubscriber sub) in _publicSubscribers.ToArray())
         {
-            if (ws.State != WebSocketState.Open)
+            if (sub.Socket.State != WebSocketState.Open)
             {
                 _publicSubscribers.TryRemove(id, out _);
                 continue;
@@ -302,7 +319,16 @@ public sealed partial class UserPortalHost : IAsyncDisposable, IDisposable
             {
                 try
                 {
-                    await ws.SendAsync(bytes, WebSocketMessageType.Text, true, CancellationToken.None).ConfigureAwait(false);
+                    await sub.SendGate.WaitAsync().ConfigureAwait(false);
+                    try
+                    {
+                        if (sub.Socket.State == WebSocketState.Open)
+                            await sub.Socket.SendAsync(bytes, WebSocketMessageType.Text, true, CancellationToken.None).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        sub.SendGate.Release();
+                    }
                 }
                 catch
                 {

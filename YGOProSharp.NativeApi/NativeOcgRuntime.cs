@@ -5,20 +5,28 @@ namespace YGOProSharp.NativeApi;
 
 /// <summary>
 /// ocgcore 的托管 runtime 边界（managed runtime boundary），负责 native callback、共享 script buffer 生命周期和活动 duel session。
+/// 由于 ocgcore C++ 内部持有进程全局静态回调指针（sreader/creader/mhandler）与无锁全局 duel_set，
+/// 此处通过进程级可重入锁 <see cref="NativeCallGate"/> 与永不回收的静态委托统一串行化底层调用并按会话分发。
 /// </summary>
 public sealed unsafe class NativeOcgRuntime : IOcgRuntime
 {
     private const nuint ScriptBufferSize = 0x100000;
 
-    private readonly object _syncRoot = new();
-    private readonly Dictionary<IntPtr, NativeDuelSession> _duels = new();
+    internal static readonly object NativeCallGate = new();
+    private static readonly Dictionary<IntPtr, WeakReference<NativeDuelSession>> s_globalDuels = new();
+    private static readonly OcgCoreImports.CardReader s_cardReaderDelegate = DispatchCardReader;
+    private static readonly OcgCoreImports.ScriptReader s_scriptReaderDelegate = DispatchScriptReader;
+    private static readonly OcgCoreImports.MessageHandler s_messageHandlerDelegate = DispatchMessageHandler;
+
+    private static bool s_callbacksBound;
+    private static NativeOcgRuntime? s_scopedRuntime;
+    private static NativeOcgRuntime? s_lastInitializedRuntime;
+
+    private readonly Dictionary<IntPtr, WeakReference<NativeDuelSession>> _duels = new();
     private readonly NativeDuelFactory _duelFactory;
 
     private OcgRuntimeOptions? _options;
     private IntPtr _scriptBuffer;
-    private OcgCoreImports.ScriptReader? _scriptReader;
-    private OcgCoreImports.CardReader? _cardReader;
-    private OcgCoreImports.MessageHandler? _messageHandler;
 
     public NativeOcgRuntime()
     {
@@ -36,22 +44,24 @@ public sealed unsafe class NativeOcgRuntime : IOcgRuntime
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        lock (_syncRoot)
+        lock (NativeCallGate)
         {
             DisposeCore();
 
             _options = options;
             _scriptBuffer = (IntPtr)NativeMemory.Alloc(ScriptBufferSize);
 
-            _scriptReader = OnScriptReader;
-            _cardReader = OnCardReader;
-            _messageHandler = OnMessageHandler;
-
             try
             {
-                OcgCoreImports.SetCardReader(_cardReader);
-                OcgCoreImports.SetScriptReader(_scriptReader);
-                OcgCoreImports.SetMessageHandler(_messageHandler);
+                if (!s_callbacksBound)
+                {
+                    OcgCoreImports.SetCardReader(s_cardReaderDelegate);
+                    OcgCoreImports.SetScriptReader(s_scriptReaderDelegate);
+                    OcgCoreImports.SetMessageHandler(s_messageHandlerDelegate);
+                    s_callbacksBound = true;
+                }
+
+                s_lastInitializedRuntime = this;
             }
             catch (Exception exception) when (NativeOcgErrors.IsNativeRuntimeFailure(exception))
             {
@@ -63,20 +73,49 @@ public sealed unsafe class NativeOcgRuntime : IOcgRuntime
 
     public void Dispose()
     {
-        lock (_syncRoot)
+        lock (NativeCallGate)
             DisposeCore();
+    }
+
+    internal CallScope EnterCallScope()
+    {
+        NativeOcgRuntime? previous = s_scopedRuntime;
+        s_scopedRuntime = this;
+        return new CallScope(previous);
+    }
+
+    internal readonly struct CallScope : IDisposable
+    {
+        private readonly NativeOcgRuntime? _previous;
+
+        public CallScope(NativeOcgRuntime? previous)
+        {
+            _previous = previous;
+        }
+
+        public void Dispose()
+        {
+            s_scopedRuntime = _previous;
+        }
     }
 
     internal void Register(NativeDuelSession session)
     {
-        lock (_syncRoot)
-            _duels.Add(session.NativeHandle, session);
+        lock (NativeCallGate)
+        {
+            WeakReference<NativeDuelSession> weak = new(session);
+            _duels[session.NativeHandle] = weak;
+            s_globalDuels[session.NativeHandle] = weak;
+        }
     }
 
     internal void Unregister(IntPtr nativeHandle)
     {
-        lock (_syncRoot)
+        lock (NativeCallGate)
+        {
             _duels.Remove(nativeHandle);
+            s_globalDuels.Remove(nativeHandle);
+        }
     }
 
     internal void EnsureInitialized()
@@ -87,9 +126,14 @@ public sealed unsafe class NativeOcgRuntime : IOcgRuntime
 
     private void DisposeCore()
     {
-        foreach (NativeDuelSession duel in _duels.Values.ToArray())
-            duel.Dispose();
+        foreach (WeakReference<NativeDuelSession> weak in _duels.Values.ToArray())
+        {
+            if (weak.TryGetTarget(out NativeDuelSession? duel))
+                duel.Dispose();
+        }
 
+        foreach (IntPtr handle in _duels.Keys)
+            s_globalDuels.Remove(handle);
         _duels.Clear();
 
         if (_scriptBuffer != IntPtr.Zero)
@@ -99,9 +143,35 @@ public sealed unsafe class NativeOcgRuntime : IOcgRuntime
         }
 
         _options = null;
-        _scriptReader = null;
-        _cardReader = null;
-        _messageHandler = null;
+        if (ReferenceEquals(s_lastInitializedRuntime, this))
+            s_lastInitializedRuntime = null;
+        if (ReferenceEquals(s_scopedRuntime, this))
+            s_scopedRuntime = null;
+    }
+
+    private static uint DispatchCardReader(uint code, OcgCardData* data)
+    {
+        NativeOcgRuntime? active = s_scopedRuntime ?? s_lastInitializedRuntime;
+        return active is not null ? active.OnCardReader(code, data) : code;
+    }
+
+    private static IntPtr DispatchScriptReader(string scriptName, int* length)
+    {
+        NativeOcgRuntime? active = s_scopedRuntime ?? s_lastInitializedRuntime;
+        return active is not null ? active.OnScriptReader(scriptName, length) : IntPtr.Zero;
+    }
+
+    private static uint DispatchMessageHandler(IntPtr duelPtr, uint messageType)
+    {
+        NativeDuelSession? duel = null;
+        lock (NativeCallGate)
+        {
+            if (s_globalDuels.TryGetValue(duelPtr, out WeakReference<NativeDuelSession>? weak))
+                weak.TryGetTarget(out duel);
+        }
+
+        duel?.OnMessage(messageType);
+        return 0;
     }
 
     private uint OnCardReader(uint code, OcgCardData* data)
@@ -127,15 +197,5 @@ public sealed unsafe class NativeOcgRuntime : IOcgRuntime
         script.AsSpan().CopyTo(new Span<byte>((void*)_scriptBuffer, script.Length));
         *length = script.Length;
         return _scriptBuffer;
-    }
-
-    private uint OnMessageHandler(IntPtr duelPtr, uint messageType)
-    {
-        NativeDuelSession? duel;
-        lock (_syncRoot)
-            _duels.TryGetValue(duelPtr, out duel);
-
-        duel?.OnMessage(messageType);
-        return 0;
     }
 }

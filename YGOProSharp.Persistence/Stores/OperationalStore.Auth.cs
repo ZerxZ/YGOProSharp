@@ -69,8 +69,20 @@ public sealed partial class OperationalStore
 
         if (!_passwordHasher.VerifyPassword(password, user.PasswordHash))
         {
-            user.FailedLoginCount++;
             int maxFailures = Math.Max(1, _options.MaxLoginFailures);
+            await db.PanelUsers
+                .Where(u => u.Id == user.Id)
+                .ExecuteUpdateAsync(s => s.SetProperty(u => u.FailedLoginCount, u => u.FailedLoginCount + 1), cancellationToken)
+                .ConfigureAwait(false);
+
+            int updatedFailures = await db.PanelUsers
+                .AsNoTracking()
+                .Where(u => u.Id == user.Id)
+                .Select(u => u.FailedLoginCount)
+                .FirstOrDefaultAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            user.FailedLoginCount = Math.Max(1, updatedFailures);
             int remaining = Math.Max(0, maxFailures - user.FailedLoginCount);
             int? lockedSeconds = null;
             string resultTag = "bad_password";
@@ -78,9 +90,14 @@ public sealed partial class OperationalStore
             if (user.FailedLoginCount >= maxFailures)
             {
                 TimeSpan lockDuration = TimeSpan.FromMinutes(Math.Max(1, _options.LockoutMinutes));
-                user.LockedUntil = now.Add(lockDuration);
+                DateTime lockUntil = now.Add(lockDuration);
+                user.LockedUntil = lockUntil;
                 lockedSeconds = (int)lockDuration.TotalSeconds;
                 resultTag = "locked";
+                await db.PanelUsers
+                    .Where(u => u.Id == user.Id)
+                    .ExecuteUpdateAsync(s => s.SetProperty(u => u.LockedUntil, lockUntil), cancellationToken)
+                    .ConfigureAwait(false);
             }
 
             db.AuditLogs.Add(new AuditLogEntity
@@ -181,6 +198,9 @@ public sealed partial class OperationalStore
             return new LoginResult(false, "weak_password", pwError ?? $"密码长度至少需要 {Argon2PasswordHasher.MinPasswordLength} 位字符。", null, null, null, null, null, null);
 
         string normalizedUser = trimmedUsername.ToLowerInvariant();
+        if (normalizedUser is "admin" or "administrator" or "super_admin" or "system" or "root" or "bootstrap")
+            return new LoginResult(false, "reserved_username", $"用户名 '{trimmedUsername}' 为系统保留管理员标识，请更换其他名称。", null, null, null, null, null, null);
+
         await using OperationalDbContext db = _dbManager.CreateDbContext();
 
         if (await db.PanelUsers.AnyAsync(u => u.NormalizedUsername == normalizedUser, cancellationToken).ConfigureAwait(false))
@@ -246,7 +266,14 @@ public sealed partial class OperationalStore
             DetailJson = "{\"role\":\"ai_operator\"}"
         });
 
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbUpdateException)
+        {
+            return new LoginResult(false, "username_taken", $"用户名 '{trimmedUsername}' 已被注册，请换一个名称。", null, null, null, null, null, null);
+        }
 
         AuthenticatedPrincipal principal = BuildPrincipal(session, created);
         return new LoginResult(true, "ok", $"账号 '{created.Username}' 注册成功，已自动登录！", rawToken, csrfToken, expiresAt, null, null, principal);
@@ -465,7 +492,14 @@ public sealed partial class OperationalStore
             DetailJson = $"{{\"usernameUpdated\":{(hasNewUsername ? "true" : "false")},\"passwordUpdated\":{(hasNewPassword ? "true" : "false")},\"revokedOtherSessions\":{revokedCount}}}"
         });
 
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbUpdateException)
+        {
+            return (false, "该自定义用户名已被占用。");
+        }
         await _cache.FlushNamespaceAsync("auth", cancellationToken).ConfigureAwait(false);
         return (true, "账号与密码设置已保存。");
     }

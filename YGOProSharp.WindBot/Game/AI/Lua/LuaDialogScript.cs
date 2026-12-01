@@ -346,6 +346,7 @@ namespace WindBot.Game.AI.Lua
             _context.SetGlobal("Duel", duel);
             _context.SetGlobal("Bot", Context.BotField);
             _context.SetGlobal("Enemy", Context.EnemyField);
+            _context.SetGlobal("I18n", new LuaI18nHelper(game));
         }
 
         private Func<object[], object> ResolveHook(string hookName)

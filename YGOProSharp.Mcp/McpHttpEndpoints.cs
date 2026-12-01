@@ -16,7 +16,20 @@ namespace YGOProSharp.Mcp;
 /// </summary>
 public static class McpHttpEndpoints
 {
-    private static readonly ConcurrentDictionary<string, Guid> ActiveHttpSessions = new(StringComparer.Ordinal);
+    private const int MaxTrackedHttpSessions = 4096;
+    private const int MaxBatchSize = 20;
+    private static readonly ConcurrentDictionary<string, (Guid TokenId, long LastSeenTicks)> ActiveHttpSessions = new(StringComparer.Ordinal);
+
+    private static void TrackHttpSession(string sessionId, Guid tokenId)
+    {
+        long nowTicks = DateTime.UtcNow.Ticks;
+        ActiveHttpSessions[sessionId] = (tokenId, nowTicks);
+        if (ActiveHttpSessions.Count > MaxTrackedHttpSessions)
+        {
+            foreach (var stale in ActiveHttpSessions.OrderBy(static kv => kv.Value.LastSeenTicks).Take(256))
+                ActiveHttpSessions.TryRemove(stale.Key, out _);
+        }
+    }
 
     public static void MapMcpStreamableHttp(
         this IEndpointRouteBuilder endpoints,
@@ -48,10 +61,10 @@ public static class McpHttpEndpoints
             string sessionId = http.Request.Headers["Mcp-Session-Id"].ToString();
             if (string.IsNullOrWhiteSpace(sessionId))
                 sessionId = $"mcp_{Guid.NewGuid():N}";
-            else if (ActiveHttpSessions.TryGetValue(sessionId, out Guid boundTokenId) && boundTokenId != token!.TokenId)
+            else if (ActiveHttpSessions.TryGetValue(sessionId, out var boundSession) && boundSession.TokenId != token!.TokenId)
                 return Results.Json(McpServerEngine.BuildJsonRpcError(null, -32001, "Mcp-Session-Id belongs to another token."), statusCode: StatusCodes.Status403Forbidden);
 
-            ActiveHttpSessions[sessionId] = token!.TokenId;
+            TrackHttpSession(sessionId, token!.TokenId);
             http.Response.Headers["Mcp-Session-Id"] = sessionId;
 
             if (http.Request.ContentLength is > 1024 * 1024)
@@ -69,6 +82,28 @@ public static class McpHttpEndpoints
             catch (Exception ex)
             {
                 return Results.Json(McpServerEngine.BuildJsonRpcError(null, -32700, $"Parse error: {ex.Message}"), statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            if (requestNode is JsonArray batchArr)
+            {
+                if (batchArr.Count > MaxBatchSize)
+                {
+                    return Results.Json(
+                        McpServerEngine.BuildJsonRpcError(null, -32600, $"JSON-RPC batch size ({batchArr.Count}) exceeds maximum of {MaxBatchSize} items."),
+                        statusCode: StatusCodes.Status400BadRequest);
+                }
+
+                for (int b = 1; b < batchArr.Count; b++)
+                {
+                    var extraRl = await store.Cache.CheckSlidingWindowAsync($"mcp_tok_rl:{token.TokenId:N}", 2400, TimeSpan.FromMinutes(1), ct).ConfigureAwait(false);
+                    if (!extraRl.Allowed)
+                    {
+                        http.Response.Headers.RetryAfter = "1";
+                        return Results.Json(
+                            McpServerEngine.BuildJsonRpcError(null, -32002, "Rate limit exceeded for this MCP token batch."),
+                            statusCode: StatusCodes.Status429TooManyRequests);
+                    }
+                }
             }
 
             JsonNode? responseNode = await engine.ProcessPayloadAsync(requestNode, token, GetRemoteIp(http), ct).ConfigureAwait(false);
@@ -96,9 +131,18 @@ public static class McpHttpEndpoints
             }
 
             string sessionId = http.Request.Headers["Mcp-Session-Id"].ToString();
+            bool createdEphemeralSession = false;
             if (string.IsNullOrWhiteSpace(sessionId))
+            {
                 sessionId = $"mcp_{Guid.NewGuid():N}";
-            ActiveHttpSessions[sessionId] = token!.TokenId;
+                createdEphemeralSession = true;
+            }
+            else if (ActiveHttpSessions.TryGetValue(sessionId, out var boundSession) && boundSession.TokenId != token!.TokenId)
+            {
+                http.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+            TrackHttpSession(sessionId, token!.TokenId);
 
             http.Response.Headers["Mcp-Session-Id"] = sessionId;
             http.Response.Headers.CacheControl = "no-cache";
@@ -120,6 +164,11 @@ public static class McpHttpEndpoints
             catch (OperationCanceledException)
             {
             }
+            finally
+            {
+                if (createdEphemeralSession)
+                    ActiveHttpSessions.TryRemove(sessionId, out _);
+            }
         });
 
         // Streamable HTTP 会话显式释放
@@ -132,8 +181,8 @@ public static class McpHttpEndpoints
 
             string sessionId = http.Request.Headers["Mcp-Session-Id"].ToString();
             if (!string.IsNullOrWhiteSpace(sessionId) &&
-                ActiveHttpSessions.TryGetValue(sessionId, out Guid ownerId) &&
-                ownerId == token!.TokenId)
+                ActiveHttpSessions.TryGetValue(sessionId, out var ownerSession) &&
+                ownerSession.TokenId == token!.TokenId)
             {
                 ActiveHttpSessions.TryRemove(sessionId, out _);
             }

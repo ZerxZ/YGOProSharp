@@ -87,6 +87,24 @@ public sealed class YGOProSharpServerHost : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
+    /// 在与 <see cref="CoreServer.Tick"/> 互斥的同步边界内安全读写服务端与房间状态（供 Web / MCP 等外部线程调用）。
+    /// </summary>
+    public void ExecuteSynchronized(Action action)
+    {
+        ThrowIfDisposed();
+        Server.ExecuteSynchronized(action);
+    }
+
+    /// <summary>
+    /// 在与 <see cref="CoreServer.Tick"/> 互斥的同步边界内安全读写服务端与房间状态并返回结果。
+    /// </summary>
+    public T ExecuteSynchronized<T>(Func<T> func)
+    {
+        ThrowIfDisposed();
+        return Server.ExecuteSynchronized(func);
+    }
+
+    /// <summary>
     /// 启动后台 Tick 循环（若尚未启动服务端，会自动按配置或 <paramref name="embedded"/> 参数启动）。
     /// </summary>
     public void StartBackgroundLoop(
@@ -243,6 +261,10 @@ public sealed class YGOProSharpServerHost : IDisposable, IAsyncDisposable
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             _logger.LogInformation("Server loop cancellation requested.");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unhandled exception escaped server loop.");
         }
         finally
         {

@@ -12,6 +12,7 @@ public class NetworkClient : INetworkTransport
     public event Action<byte[]>? DataReceived;
 
     private const int BufferSize = 4096;
+    private const int MaxPendingSendOperations = 512;
 
     private readonly byte[] _receiveBuffer = new byte[BufferSize];
     private readonly SemaphoreSlim _sendLock = new(1, 1);
@@ -21,7 +22,9 @@ public class NetworkClient : INetworkTransport
     private readonly ILogger<NetworkClient> _logger = AppLog.CreateLogger<NetworkClient>();
     private CancellationTokenSource? _receiveCancellation;
     private Task? _receiveTask;
-    private bool _isClosed;
+    private int _pendingSends;
+    private volatile bool _isClosed;
+    private volatile bool _isDisposed;
 
     public NetworkClient()
     {
@@ -73,11 +76,26 @@ public class NetworkClient : INetworkTransport
 
     public async Task SendAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
     {
-        Socket socket = _socket ?? throw new InvalidOperationException("Client is not connected.");
+        if (_isClosed || _isDisposed)
+            return;
 
-        await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        Socket socket = _socket ?? throw new InvalidOperationException("Client is not connected.");
+        if (Interlocked.Increment(ref _pendingSends) > MaxPendingSendOperations)
+        {
+            Interlocked.Decrement(ref _pendingSends);
+            IOException ex = new($"Outbound send queue exceeded limit ({MaxPendingSendOperations}).");
+            Close(ex);
+            throw ex;
+        }
+
+        bool lockAcquired = false;
         try
         {
+            await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            lockAcquired = true;
+            if (_isClosed)
+                return;
+
             if (_logger.IsEnabled(LogLevel.Debug))
                 _logger.LogDebug("Sending {ByteCount} bytes to {RemoteAddress}.", data.Length, RemoteIPAddress);
             if (_logger.IsEnabled(LogLevel.Trace))
@@ -92,6 +110,9 @@ public class NetworkClient : INetworkTransport
                 sent += bytesSent;
             }
         }
+        catch (ObjectDisposedException) when (_isClosed || _isDisposed)
+        {
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogError(ex, "Network send failed for {RemoteAddress}.", RemoteIPAddress);
@@ -100,7 +121,17 @@ public class NetworkClient : INetworkTransport
         }
         finally
         {
-            _sendLock.Release();
+            Interlocked.Decrement(ref _pendingSends);
+            if (lockAcquired)
+            {
+                try
+                {
+                    _sendLock.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
         }
     }
 
@@ -169,9 +200,14 @@ public class NetworkClient : INetworkTransport
 
     public void Dispose()
     {
+        if (_isDisposed)
+            return;
+
+        _isDisposed = true;
         Close();
         _receiveCancellation?.Dispose();
-        _sendLock.Dispose();
+        if (Volatile.Read(ref _pendingSends) == 0)
+            _sendLock.Dispose();
     }
 
     private async Task ReceiveLoopAsync(CancellationToken cancellationToken)

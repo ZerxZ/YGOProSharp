@@ -53,6 +53,7 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0 AS dotnet-builder
 WORKDIR /src
 
 COPY LICENSE ./
+COPY YGOProSharp.Generators/YGOProSharp.Generators.csproj YGOProSharp.Generators/
 COPY YGOProSharp.Abstractions/YGOProSharp.Abstractions.csproj YGOProSharp.Abstractions/
 COPY YGOProSharp.Core/YGOProSharp.Core.csproj YGOProSharp.Core/
 COPY YGOProSharp.Protocol/YGOProSharp.Protocol.csproj YGOProSharp.Protocol/
@@ -68,6 +69,7 @@ COPY YGOProSharp.Cli/YGOProSharp.Cli.csproj YGOProSharp.Cli/
 
 RUN dotnet restore YGOProSharp.Cli/YGOProSharp.Cli.csproj
 
+COPY YGOProSharp.Generators/ YGOProSharp.Generators/
 COPY YGOProSharp.Abstractions/ YGOProSharp.Abstractions/
 COPY YGOProSharp.Core/ YGOProSharp.Core/
 COPY YGOProSharp.Protocol/ YGOProSharp.Protocol/

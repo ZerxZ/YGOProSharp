@@ -52,11 +52,12 @@ public sealed class WebEndpointMappingGenerator : IIncrementalGenerator
                 if (item is null)
                     continue;
 
-                if (item.MissingAuthDiagnosticLocation is not null)
+                if (item.DiagnosticSpan is { } diag)
                 {
+                    Location diagLoc = Location.Create(diag.FilePath, diag.Span, diag.LineSpan);
                     spc.ReportDiagnostic(Diagnostic.Create(
                         MissingAuthAttributeRule,
-                        item.MissingAuthDiagnosticLocation,
+                        diagLoc,
                         item.Model.MethodName));
                     continue;
                 }
@@ -164,9 +165,16 @@ public sealed class WebEndpointMappingGenerator : IIncrementalGenerator
             parameters.Add(new EndpointParamModel(EscapeIdentifier(p.Name), fqType, isPrincipal));
         }
 
-        Location? diagLocation = null;
+        DiagnosticSpanInfo? diagSpan = null;
         if (usesPrincipal && !hasAdminAuth && !hasPortalAuth)
-            diagLocation = methodSyntax.Identifier.GetLocation();
+        {
+            Location loc = methodSyntax.Identifier.GetLocation();
+            FileLinePositionSpan lineSpan = loc.GetLineSpan();
+            diagSpan = new DiagnosticSpanInfo(
+                loc.SourceTree?.FilePath ?? string.Empty,
+                loc.SourceSpan,
+                lineSpan.Span);
+        }
 
         INamedTypeSymbol containingType = methodSymbol.ContainingType;
         string ns = containingType.ContainingNamespace is { IsGlobalNamespace: false } cns
@@ -185,17 +193,17 @@ public sealed class WebEndpointMappingGenerator : IIncrementalGenerator
             Group: group,
             HasAdminAuth: hasAdminAuth,
             AdminAllowMustChange: adminAllowMustChange,
-            AdminPermissions: adminPerms.ToArray(),
+            AdminPermissions: new EquatableArray<string>(adminPerms.ToArray()),
             HasPortalAuth: hasPortalAuth,
             PortalAllowMustChange: portalAllowMustChange,
-            RateLimitPolicies: rateLimits.ToArray(),
+            RateLimitPolicies: new EquatableArray<string>(rateLimits.ToArray()),
             UsesPrincipal: usesPrincipal,
             ExistingHttpContextParamName: existingHttpContextParamName,
-            Parameters: parameters.ToArray(),
+            Parameters: new EquatableArray<EndpointParamModel>(parameters.ToArray()),
             SourceFilePath: methodSyntax.SyntaxTree.FilePath ?? string.Empty,
             SourceSpanStart: methodSyntax.SpanStart);
 
-        return new EndpointExtractionResult(model, diagLocation);
+        return new EndpointExtractionResult(model, diagSpan);
     }
 
     private static string GenerateHostMappingsSource(EndpointModel hostSample, List<EndpointModel> endpoints)
@@ -376,6 +384,55 @@ public sealed class WebEndpointMappingGenerator : IIncrementalGenerator
         return sb.Length == 0 ? "Custom" : sb.ToString();
     }
 
+    private readonly struct EquatableArray<T>(T[]? items) : IEquatable<EquatableArray<T>>, IEnumerable<T>
+        where T : IEquatable<T>
+    {
+        private readonly T[] _items = items ?? Array.Empty<T>();
+
+        public int Length => _items.Length;
+
+        public T this[int index] => _items[index];
+
+        public bool Equals(EquatableArray<T> other)
+        {
+            T[] a = _items ?? Array.Empty<T>();
+            T[] b = other._items ?? Array.Empty<T>();
+            if (ReferenceEquals(a, b))
+                return true;
+            if (a.Length != b.Length)
+                return false;
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (!a[i].Equals(b[i]))
+                    return false;
+            }
+            return true;
+        }
+
+        public override bool Equals(object? obj) => obj is EquatableArray<T> other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            T[] a = _items ?? Array.Empty<T>();
+            unchecked
+            {
+                int hash = 17;
+                for (int i = 0; i < a.Length; i++)
+                    hash = (hash * 31) + a[i].GetHashCode();
+                return hash;
+            }
+        }
+
+        public IEnumerator<T> GetEnumerator() => ((IEnumerable<T>)(_items ?? Array.Empty<T>())).GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed record DiagnosticSpanInfo(
+        string FilePath,
+        TextSpan Span,
+        LinePositionSpan LineSpan);
+
     private sealed record EndpointParamModel(
         string Name,
         string FullyQualifiedType,
@@ -393,17 +450,17 @@ public sealed class WebEndpointMappingGenerator : IIncrementalGenerator
         string Group,
         bool HasAdminAuth,
         bool AdminAllowMustChange,
-        string[] AdminPermissions,
+        EquatableArray<string> AdminPermissions,
         bool HasPortalAuth,
         bool PortalAllowMustChange,
-        string[] RateLimitPolicies,
+        EquatableArray<string> RateLimitPolicies,
         bool UsesPrincipal,
         string? ExistingHttpContextParamName,
-        EndpointParamModel[] Parameters,
+        EquatableArray<EndpointParamModel> Parameters,
         string SourceFilePath,
         int SourceSpanStart);
 
     private sealed record EndpointExtractionResult(
         EndpointModel Model,
-        Location? MissingAuthDiagnosticLocation);
+        DiagnosticSpanInfo? DiagnosticSpan);
 }

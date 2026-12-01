@@ -277,6 +277,10 @@ public sealed class ArchitectureBoundaryTests
             ["YGOProSharp.Protocol", "YGOProSharp.Server", "YGOProSharp.NativeApi", "YGOProSharp.WindBot", "YGOProSharp.Web"],
             "Persistence upward dependency isolation");
 
+        string persistenceCsproj = File.ReadAllText(Path.Combine(persistenceDir, "YGOProSharp.Persistence.csproj"));
+        if (persistenceCsproj.Contains("Microsoft.Data.Sqlite", StringComparison.Ordinal))
+            throw new InvalidOperationException("YGOProSharp.Persistence.csproj must not directly reference Microsoft.Data.Sqlite (dual-DB isolation).");
+
         string agentBridgeDir = Path.Combine(root, "YGOProSharp.AgentBridge");
         AssertDoesNotContainAny(
             ProjectText(agentBridgeDir),

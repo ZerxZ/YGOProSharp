@@ -305,7 +305,8 @@ public sealed partial class WebControlHost
             overrides.RandomDeck = parsedRand;
         }
 
-        if (!game.ApplyLobbyRuleOverrides(overrides))
+        bool applied = _serverHost.ExecuteSynchronized(() => game.ApplyLobbyRuleOverrides(overrides));
+        if (!applied)
             return Results.BadRequest(new { success = false, message = "当前房间已离开大厅阶段或 Tag 席位不兼容，无法修改规则。" });
 
         await _store.Cache.FlushNamespaceAsync("rooms", ct).ConfigureAwait(false);
@@ -326,22 +327,26 @@ public sealed partial class WebControlHost
         if (!_serverHost.Server.TryGetRoom(roomName, out Game? game) || game is null)
             return Results.NotFound(new { message = $"房间 '{roomName}' 不存在。" });
 
-        bool ok;
-        if (body.Enabled)
+        (bool ok, bool isSd, int targetTurn) = _serverHost.ExecuteSynchronized(() =>
         {
-            ok = game.StartSuddenDeath(body.ExtraTurns ?? 4);
-            if (ok) game.BroadcastSystemMessage($"[Judge] 裁判 {principal.DisplayName} 已开启额外回合猝死规则（ED）。");
-        }
-        else
-        {
-            game.CancelSuddenDeath();
-            ok = true;
-            game.BroadcastSystemMessage($"[Judge] 裁判 {principal.DisplayName} 已取消额外回合猝死规则。");
-        }
+            bool res;
+            if (body.Enabled)
+            {
+                res = game.StartSuddenDeath(body.ExtraTurns ?? 4);
+                if (res) game.BroadcastSystemMessage($"[Judge] 裁判 {principal.DisplayName} 已开启额外回合猝死规则（ED）。");
+            }
+            else
+            {
+                game.CancelSuddenDeath();
+                res = true;
+                game.BroadcastSystemMessage($"[Judge] 裁判 {principal.DisplayName} 已取消额外回合猝死规则。");
+            }
+            return (res, game.IsSuddenDeath, game.SuddenDeathTargetTurn);
+        });
 
         await _store.Cache.FlushNamespaceAsync("rooms", ct).ConfigureAwait(false);
         await _store.AppendAuditAsync("panel_user", principal.UserId.ToString(), principal.Username, "room.sudden_death", RbacPermissions.RoomStartDeath, game.RoomName, http.GetRemoteIpNormalized(), ok ? "ok" : "error", null, ct).ConfigureAwait(false);
-        return Results.Ok(new { success = ok, isSuddenDeath = game.IsSuddenDeath, targetTurn = game.SuddenDeathTargetTurn });
+        return Results.Ok(new { success = ok, isSuddenDeath = isSd, targetTurn });
     }
 
     [HttpPost("/api/v1/rooms/{roomName}/chat")]
@@ -359,7 +364,7 @@ public sealed partial class WebControlHost
             return Results.BadRequest(new { message = "消息内容不能为空。" });
 
         string text = $"[裁判/{principal.DisplayName}] {body.Message.Trim()}";
-        game.BroadcastSystemMessage(text);
+        _serverHost.ExecuteSynchronized(() => game.BroadcastSystemMessage(text));
         _coordinator.GetOrCreateRoomState(game.RoomName).AddChat($"[裁判/{principal.DisplayName}]", (int)PlayerType.Yellow, body.Message.Trim());
         _eventHub.BroadcastEvent("room.chat", new { roomName = game.RoomName, sender = $"[裁判/{principal.DisplayName}]", senderType = (int)PlayerType.Yellow, message = body.Message.Trim(), timestampUtc = DateTime.UtcNow }, RbacPermissions.RoomView);
         await _store.AppendAuditAsync("panel_user", principal.UserId.ToString(), principal.Username, "room.shout", RbacPermissions.RoomShout, game.RoomName, http.GetRemoteIpNormalized(), "ok", body.Message.Trim(), ct).ConfigureAwait(false);
@@ -404,22 +409,29 @@ public sealed partial class WebControlHost
         if (!_serverHost.Server.TryGetRoom(roomName, out Game? game) || game is null)
             return Results.NotFound(new { message = $"房间 '{roomName}' 不存在。" });
 
-        Player? target = null;
-        if (body.SlotIndex.HasValue && body.SlotIndex.Value >= 0 && body.SlotIndex.Value < game.Players.Length)
-            target = game.Players[body.SlotIndex.Value];
-        else if (!string.IsNullOrWhiteSpace(body.PlayerName))
+        string? kickedName = _serverHost.ExecuteSynchronized(() =>
         {
-            string trimmedName = body.PlayerName.Trim();
-            target = game.Players.FirstOrDefault(p => p is not null && string.Equals(p.Name, trimmedName, StringComparison.OrdinalIgnoreCase))
-                     ?? RoomConfigHelper.SnapshotObservers(game).FirstOrDefault(o => string.Equals(o.Name, trimmedName, StringComparison.OrdinalIgnoreCase));
-        }
+            Player? target = null;
+            if (body.SlotIndex.HasValue && body.SlotIndex.Value >= 0 && body.SlotIndex.Value < game.Players.Length)
+                target = game.Players[body.SlotIndex.Value];
+            else if (!string.IsNullOrWhiteSpace(body.PlayerName))
+            {
+                string trimmedName = body.PlayerName.Trim();
+                target = game.Players.FirstOrDefault(p => p is not null && string.Equals(p.Name, trimmedName, StringComparison.OrdinalIgnoreCase))
+                         ?? RoomConfigHelper.SnapshotObservers(game).FirstOrDefault(o => string.Equals(o.Name, trimmedName, StringComparison.OrdinalIgnoreCase));
+            }
 
-        if (target is null)
+            if (target is null)
+                return null;
+
+            string name = target.Name ?? "Player";
+            game.RemovePlayer(target);
+            target.Disconnect();
+            return name;
+        });
+
+        if (kickedName is null)
             return Results.NotFound(new { message = "未找到目标玩家。" });
-
-        string kickedName = target.Name ?? "Player";
-        game.RemovePlayer(target);
-        target.Disconnect();
         await _store.Cache.FlushNamespaceAsync("rooms", ct).ConfigureAwait(false);
         await _store.AppendAuditAsync("panel_user", principal.UserId.ToString(), principal.Username, "room.kick", RbacPermissions.RoomKick, $"{game.RoomName}:{kickedName}", http.GetRemoteIpNormalized(), "ok", null, ct).ConfigureAwait(false);
         return Results.Ok(new { success = true, kicked = kickedName });
@@ -442,11 +454,11 @@ public sealed partial class WebControlHost
         if (!_serverHost.Server.IsMultiRoom)
             return Results.BadRequest(new { message = "单房间模式下不支持单独销毁默认房间。" });
 
-        foreach (Player? p in game.Players.ToArray())
-            p?.Disconnect();
-        foreach (Player obs in game.Observers.ToArray())
-            obs.Disconnect();
-        game.End();
+        _serverHost.ExecuteSynchronized(() =>
+        {
+            game.EndDuel(true);
+            _serverHost.Server.CloseGameRoom(game);
+        });
 
         await _store.Cache.FlushNamespaceAsync("rooms", ct).ConfigureAwait(false);
         await _store.AppendAuditAsync("panel_user", principal.UserId.ToString(), principal.Username, "room.close", RbacPermissions.RoomClose, game.RoomName, http.GetRemoteIpNormalized(), "ok", null, ct).ConfigureAwait(false);

@@ -17,8 +17,11 @@ public class BinaryClient
     protected int HeaderSize = 2;
     protected bool IsHeaderSizeIncluded = false;
 
+    private const int MaxPendingPacketCount = 4096;
+
     private readonly INetworkTransport _client;
     private readonly Queue<byte[]> _pendingPackets = new();
+    private readonly object _framerGate = new();
     private readonly PacketFramer _framer;
     private readonly ILogger<BinaryClient> _logger = AppLog.CreateLogger<BinaryClient>();
 
@@ -199,24 +202,36 @@ public class BinaryClient
 
                 if (_logger.IsEnabled(LogLevel.Debug))
                     _logger.LogDebug("Queued framed packet from {RemoteAddress}. Length={PacketLength}.", RemoteIPAddress, data.Length);
-                lock (_pendingPackets)
-                    _pendingPackets.Enqueue(data);
+                EnqueuePendingPacket(data);
                 return;
             }
 
-            _framer.Append(data);
-            while (_framer.TryReadPacket(out byte[] packet))
+            lock (_framerGate)
             {
-                if (_logger.IsEnabled(LogLevel.Debug))
-                    _logger.LogDebug("Queued packet from {RemoteAddress}. Length={PacketLength}.", RemoteIPAddress, packet.Length);
-                lock (_pendingPackets)
-                    _pendingPackets.Enqueue(packet);
+                _framer.Append(data);
+                while (_framer.TryReadPacket(out byte[] packet))
+                {
+                    if (_logger.IsEnabled(LogLevel.Debug))
+                        _logger.LogDebug("Queued packet from {RemoteAddress}. Length={PacketLength}.", RemoteIPAddress, packet.Length);
+                    EnqueuePendingPacket(packet);
+                }
             }
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to frame incoming data from {RemoteAddress}.", RemoteIPAddress);
             _client.Close(ex);
+        }
+    }
+
+    private void EnqueuePendingPacket(byte[] packet)
+    {
+        lock (_pendingPackets)
+        {
+            if (_pendingPackets.Count >= MaxPendingPacketCount)
+                throw new InvalidDataException($"Incoming packet queue exceeded limit ({MaxPendingPacketCount}).");
+
+            _pendingPackets.Enqueue(packet);
         }
     }
 }

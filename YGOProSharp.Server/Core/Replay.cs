@@ -22,6 +22,7 @@ namespace YGOProSharp.Server
         public const int MaxReplaySize = 0x20000;
 
         public bool Disabled { get; private set; }
+        public bool IsCompleted => _data.Length > 0;
         public ReplayHeader Header;
         public BinaryWriter Writer { get; private set; }
 

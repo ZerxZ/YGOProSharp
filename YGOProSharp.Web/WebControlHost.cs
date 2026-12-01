@@ -299,9 +299,16 @@ public sealed partial class WebControlHost : IAsyncDisposable, IDisposable
             return Results.BadRequest(new { message = "Expected WebSocket upgrade request." });
 
         AuthenticatedPrincipal? principal = null;
-        if (http.Request.Query.TryGetValue("ticket", out var ticketVals) && !string.IsNullOrWhiteSpace(ticketVals.ToString()))
+        string? wsTicket = null;
+        string subProtocol = http.Request.Headers.WebSocketSubProtocols.FirstOrDefault() ?? string.Empty;
+        if (subProtocol.StartsWith("ygp-ticket.", StringComparison.Ordinal))
+            wsTicket = subProtocol["ygp-ticket.".Length..].Trim();
+        else if (http.Request.Query.TryGetValue("ticket", out var ticketVals) && !string.IsNullOrWhiteSpace(ticketVals.ToString()))
+            wsTicket = ticketVals.ToString().Trim();
+
+        if (!string.IsNullOrWhiteSpace(wsTicket))
         {
-            string? rawSessionFromTicket = await _store.Cache.ConsumeOneTimeTicketAsync("ws", ticketVals.ToString(), ct).ConfigureAwait(false);
+            string? rawSessionFromTicket = await _store.Cache.ConsumeOneTimeTicketAsync("ws", wsTicket, ct).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(rawSessionFromTicket))
                 principal = await _store.ValidateSessionAsync(rawSessionFromTicket, ct).ConfigureAwait(false);
         }
@@ -314,7 +321,9 @@ public sealed partial class WebControlHost : IAsyncDisposable, IDisposable
         if (principal is null || principal.MustChangePassword || principal.IsPortalSessionOnly)
             return Results.Unauthorized();
 
-        using WebSocket ws = await http.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
+        using WebSocket ws = subProtocol.StartsWith("ygp-ticket.", StringComparison.Ordinal)
+            ? await http.WebSockets.AcceptWebSocketAsync(subProtocol).ConfigureAwait(false)
+            : await http.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
         await _eventHub.HandleConnectionAsync(ws, principal, ct).ConfigureAwait(false);
         return Results.Empty;
     }

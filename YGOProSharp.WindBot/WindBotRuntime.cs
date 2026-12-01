@@ -5,7 +5,7 @@ namespace WindBot;
 
 public static class WindBotRuntime
 {
-    public static Random Random { get; private set; } = new Random();
+    public static Random Random { get; private set; } = Random.Shared;
     public static bool UsePreErrataEffects { get; private set; }
     public static bool ServerMode { get; internal set; }
 
@@ -33,7 +33,7 @@ public static class WindBotRuntime
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        Random = options.Random ?? new Random();
+        Random = options.Random ?? Random.Shared;
         UsePreErrataEffects = options.UsePreErrataEffects;
         ServerMode = options.ServerMode;
         Locale = string.IsNullOrWhiteSpace(options.Locale) ? null : options.Locale.Trim();
@@ -41,7 +41,25 @@ public static class WindBotRuntime
         DuelStartChatDelayMilliseconds = Math.Max(0, options.DuelStartChatDelayMilliseconds);
         MaxQueuedChatMessages = Math.Max(1, options.MaxQueuedChatMessages);
         CardDatabase.Initialize(options.CardRepository);
+        if (options.LocalizedCardRepositories != null)
+        {
+            foreach (var pair in options.LocalizedCardRepositories)
+            {
+                if (!string.IsNullOrWhiteSpace(pair.Key) && pair.Value != null)
+                    CardDatabase.RegisterLocaleRepository(pair.Key, pair.Value);
+            }
+        }
+
         DecksManager.Init();
+
+        if (options.ExecutorProviders != null)
+        {
+            for (int i = 0; i < options.ExecutorProviders.Count; i++)
+            {
+                if (options.ExecutorProviders[i] != null)
+                    DecksManager.RegisterExecutorProvider(options.ExecutorProviders[i], options.PreferExternalDecks);
+            }
+        }
 
         if (options.LuaRuntime != null || options.LuaScriptProvider != null || options.PreferLuaDecks || options.ThrowOnLuaScriptError)
         {
@@ -79,15 +97,26 @@ public static class WindBotRuntime
 
     private static string ResolveResourcePath(string directory, string filename, string extension)
     {
-        string tryFilename = filename + "." + extension;
+        if (filename.Contains("..", StringComparison.Ordinal))
+            throw new ArgumentException($"Unsafe resource filename '{filename}'.", nameof(filename));
+
+        string expectedExt = "." + extension;
+        if (Path.IsPathRooted(filename))
+        {
+            if (string.Equals(Path.GetExtension(filename), expectedExt, StringComparison.OrdinalIgnoreCase) && File.Exists(filename))
+                return filename;
+            throw new FileNotFoundException($"Rooted WindBot resource '{filename}' was not found or has unexpected extension.", filename);
+        }
+
+        if (filename.IndexOfAny(['/', '\\', ':']) >= 0)
+            throw new ArgumentException($"Unsafe relative resource filename '{filename}'.", nameof(filename));
+
+        string tryFilename = filename.EndsWith(expectedExt, StringComparison.OrdinalIgnoreCase)
+            ? filename
+            : filename + expectedExt;
         string[] relativeCandidates =
         [
             Path.Combine(directory, tryFilename),
-            filename,
-            Path.Combine("..", filename),
-            Path.Combine("..", "deck", filename),
-            Path.Combine("..", tryFilename),
-            Path.Combine("..", "deck", tryFilename),
             Path.Combine("Data", "WindBot", directory, tryFilename),
             Path.Combine("Deck", tryFilename),
             Path.Combine("windbot", directory, tryFilename),

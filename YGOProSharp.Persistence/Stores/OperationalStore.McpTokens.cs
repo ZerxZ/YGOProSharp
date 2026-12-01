@@ -264,7 +264,7 @@ public sealed partial class OperationalStore
 
         token.LastUsedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        await _cache.FlushNamespaceAsync("auth", cancellationToken).ConfigureAwait(false);
+        await _cache.RemoveAsync("auth", $"mcp:{token.TokenSha256}", cancellationToken).ConfigureAwait(false);
         return (true, $"已更新决斗者档案（昵称：{token.PreferredPlayerName ?? "<未设定>"}，人设：{token.PersonaStyle ?? "默认"}）。", token.PreferredPlayerName, token.PersonaStyle);
     }
 

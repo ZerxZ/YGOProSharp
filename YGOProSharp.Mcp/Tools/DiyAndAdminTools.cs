@@ -183,7 +183,28 @@ public sealed class DiyAndAdminTools(McpRuntimeDependencies deps, DeckAndReplayA
             Priority = 100
         });
         deps.DiyManager.UpsertCard(pkgId, entry, luaScript);
-        return ToolOutcome.Ok(new { mode = "applied_directly", packageId = pkgId, cardId = entry.Id });
+        ServerReloadResult reload = deps.ServerHost.ExecuteSynchronized(() => deps.ServerHost.Server.ReloadAssets());
+        return ToolOutcome.Ok(new { mode = "applied_directly", packageId = pkgId, cardId = entry.Id, catalogVersion = reload.CatalogVersion });
+    }
+
+    [McpServerTool(Name = "diy_reload")]
+    [McpRoles(McpRoleCodes.DiyCreator, McpRoleCodes.Admin)]
+    [Description("热重载服务端 DIY 扩展包、卡库与预设卡组池（仅未开启审批门禁的 diy_creator 或 admin 可用）。")]
+    public ToolOutcome DiyReload()
+    {
+        ValidatedMcpToken caller = McpCallerScope.Current.Caller;
+        if (caller.RequireApproval && caller.McpRole != McpRoleCodes.Admin)
+            return ToolOutcome.Fail(new { message = "当前 Token 已启用审批门禁，无法直接触发全服热重载，请等待管理员审核通过提案。" });
+
+        ServerReloadResult reload = deps.ServerHost.ExecuteSynchronized(() => deps.ServerHost.Server.ReloadAssets());
+        return ToolOutcome.Ok(new
+        {
+            success = true,
+            reload.CatalogVersion,
+            reload.ScriptVersion,
+            reload.DatabaseCount,
+            reload.PresetDeckCount
+        });
     }
 
     [McpServerTool(Name = "deck_inspect")]
@@ -269,14 +290,40 @@ public sealed class DiyAndAdminTools(McpRuntimeDependencies deps, DeckAndReplayA
             using LuaDeckExecutor dryExec = new(dummyAi, dummyDuel, runtime, luaSource ?? string.Empty, $"{name}.lua", throwOnScriptError: true);
         }
 
+        McpCallerScope scope = McpCallerScope.Current;
+        ValidatedMcpToken caller = scope.Caller;
+        if (caller.RequireApproval)
+        {
+            string diffJson = JsonSerializer.Serialize(new
+            {
+                windbotLua = new
+                {
+                    scriptName = name,
+                    luaSource = luaSource ?? string.Empty
+                }
+            }, CompactJson);
+
+            DiyProposalEntity prop = await deps.Store.CreateDiyProposalAsync(
+                "windbot_lua",
+                $"[MCP:{caller.Name}] WindBot Lua {name}.lua",
+                diffJson,
+                caller.TokenId,
+                caller.Name,
+                "mcp_token",
+                caller.TokenId.ToString(),
+                scope.RemoteIp,
+                ct).ConfigureAwait(false);
+
+            return ToolOutcome.Ok(new { mode = "proposal_created", proposalId = prop.Id, status = prop.Status, scriptName = name });
+        }
+
         string luaDir = Path.Combine(Path.GetFullPath(deps.ServerHost.Server.Options.RootPath), "windbot", "Decks", "Lua");
         Directory.CreateDirectory(luaDir);
         string targetPath = Path.Combine(luaDir, $"{name}.lua");
         await File.WriteAllTextAsync(targetPath, luaSource ?? string.Empty, ct).ConfigureAwait(false);
 
-        McpCallerScope scope = McpCallerScope.Current;
-        await deps.Store.AppendAuditAsync("mcp_token", scope.Caller.TokenId.ToString(), scope.Caller.Name, "mcp.windbot_write_lua", scope.Caller.McpRole, name, scope.RemoteIp, "ok", null, ct).ConfigureAwait(false);
-        return ToolOutcome.Ok(new { success = true, scriptName = name, savedPath = $"windbot/Decks/Lua/{name}.lua" });
+        await deps.Store.AppendAuditAsync("mcp_token", caller.TokenId.ToString(), caller.Name, "mcp.windbot_write_lua", caller.McpRole, name, scope.RemoteIp, "ok", null, ct).ConfigureAwait(false);
+        return ToolOutcome.Ok(new { success = true, mode = "applied_directly", scriptName = name, savedPath = $"windbot/Decks/Lua/{name}.lua" });
     }
 
     [McpServerTool(Name = "windbot_simulate_match")]
@@ -295,13 +342,17 @@ public sealed class DiyAndAdminTools(McpRuntimeDependencies deps, DeckAndReplayA
         string effDeckA = string.IsNullOrWhiteSpace(deckA) ? "random" : deckA.Trim();
         string effDeckB = string.IsNullOrWhiteSpace(deckB) ? "random" : deckB.Trim();
 
+        HashSet<string> simRooms = new(StringComparer.OrdinalIgnoreCase);
         List<LuaThoughtEntry> capturedThoughts = new();
         void OnThought(LuaThoughtEntry entry)
         {
             lock (capturedThoughts)
             {
-                if (capturedThoughts.Count < 50)
-                    capturedThoughts.Add(entry);
+                if (capturedThoughts.Count >= 50)
+                    return;
+                if (!string.IsNullOrEmpty(entry.RoomInfo) && !simRooms.Contains(entry.RoomInfo))
+                    return;
+                capturedThoughts.Add(entry);
             }
         }
 
@@ -312,6 +363,11 @@ public sealed class DiyAndAdminTools(McpRuntimeDependencies deps, DeckAndReplayA
             for (int i = 0; i < count; i++)
             {
                 string simRoomName = $"Sim_{Guid.NewGuid():N}"[..11];
+                lock (capturedThoughts)
+                {
+                    simRooms.Add(simRoomName);
+                }
+
                 GameOptions opts = deps.ServerHost.Server.Options.Game with
                 {
                     Mode = 0,
@@ -319,31 +375,38 @@ public sealed class DiyAndAdminTools(McpRuntimeDependencies deps, DeckAndReplayA
                     RandomDeck = effDeckA == "random" && effDeckB == "random" ? RandomDeckMode.ChaosDraft : RandomDeckMode.None
                 };
 
-                if (!deps.ServerHost.Server.TryCreateRoom(simRoomName, out Game? simGame, opts) || simGame is null)
+                Game? simGame = deps.ServerHost.ExecuteSynchronized(() =>
+                    deps.ServerHost.Server.TryCreateRoom(simRoomName, out Game? g, opts) ? g : null);
+                if (simGame is null)
                     break;
 
-                deps.SpawnWindBotCallback(simGame, effDeckA, null, 1);
-                deps.SpawnWindBotCallback(simGame, effDeckB, null, 1);
-
-                DateTime waitEnd = DateTime.UtcNow + TimeSpan.FromSeconds(12);
-                while (DateTime.UtcNow < waitEnd && !ct.IsCancellationRequested)
+                try
                 {
-                    if (simGame.State == GameState.End || simGame.Winner >= 0)
-                        break;
-                    await Task.Delay(25, ct).ConfigureAwait(false);
+                    deps.SpawnWindBotCallback(simGame, effDeckA, null, 1);
+                    deps.SpawnWindBotCallback(simGame, effDeckB, null, 1);
+
+                    DateTime waitEnd = DateTime.UtcNow + TimeSpan.FromSeconds(12);
+                    while (DateTime.UtcNow < waitEnd && !ct.IsCancellationRequested)
+                    {
+                        if (simGame.State == GameState.End || simGame.Winner >= 0)
+                            break;
+                        await Task.Delay(25, ct).ConfigureAwait(false);
+                    }
+
+                    results.Add(new
+                    {
+                        gameIndex = i + 1,
+                        roomName = simRoomName,
+                        winnerSeat = simGame.Winner,
+                        turnCount = simGame.TurnCount,
+                        lp0 = simGame.LifePoints[0],
+                        lp1 = simGame.LifePoints[1]
+                    });
                 }
-
-                results.Add(new
+                finally
                 {
-                    gameIndex = i + 1,
-                    roomName = simRoomName,
-                    winnerSeat = simGame.Winner,
-                    turnCount = simGame.TurnCount,
-                    lp0 = simGame.LifePoints[0],
-                    lp1 = simGame.LifePoints[1]
-                });
-
-                CloseGameRoom(simGame);
+                    CloseGameRoom(simGame);
+                }
             }
         }
         finally
@@ -420,8 +483,9 @@ public sealed class DiyAndAdminTools(McpRuntimeDependencies deps, DeckAndReplayA
         if (noCheckDeck is not null)
             opts = opts with { NoCheckDeck = noCheckDeck.Value };
 
-        bool created = deps.ServerHost.Server.TryCreateRoom(rawInput, out Game? g, opts);
-        if (!created || g is null)
+        Game? g = deps.ServerHost.ExecuteSynchronized(() =>
+            deps.ServerHost.Server.TryCreateRoom(rawInput, out Game? createdGame, opts) ? createdGame : null);
+        if (g is null)
             return ToolOutcome.Fail(new { success = false, message = $"房间 '{rawInput}' 已存在或服务器已达房间上限。" });
 
         IReadOnlyList<string>? spawnedBots = null;
@@ -483,26 +547,33 @@ public sealed class DiyAndAdminTools(McpRuntimeDependencies deps, DeckAndReplayA
         if (!deps.ServerHost.Server.TryGetRoom(roomName?.Trim() ?? string.Empty, out Game? g) || g is null)
             return ToolOutcome.Fail(new { message = $"房间 '{roomName}' 不存在。" });
 
-        Player? target = null;
-        if (seatIndex is not null)
+        bool kicked = deps.ServerHost.ExecuteSynchronized(() =>
         {
-            int idx = seatIndex.Value;
-            if (idx >= 0 && idx < g.Players.Length)
-                target = g.Players[idx];
-        }
-        else if (!string.IsNullOrWhiteSpace(playerName))
-        {
-            string pName = playerName.Trim();
-            target = g.Players.FirstOrDefault(p => p is not null && string.Equals(p.Name, pName, StringComparison.OrdinalIgnoreCase))
-                     ?? g.Observers.FirstOrDefault(o => o is not null && string.Equals(o.Name, pName, StringComparison.OrdinalIgnoreCase));
-        }
+            Player? target = null;
+            if (seatIndex is not null)
+            {
+                int idx = seatIndex.Value;
+                if (idx >= 0 && idx < g.Players.Length)
+                    target = g.Players[idx];
+            }
+            else if (!string.IsNullOrWhiteSpace(playerName))
+            {
+                string pName = playerName.Trim();
+                target = g.Players.FirstOrDefault(p => p is not null && string.Equals(p.Name, pName, StringComparison.OrdinalIgnoreCase))
+                         ?? g.Observers.FirstOrDefault(o => o is not null && string.Equals(o.Name, pName, StringComparison.OrdinalIgnoreCase));
+            }
 
-        if (target is null)
-            return ToolOutcome.Fail(new { success = false, message = "未找到目标玩家或观众。" });
+            if (target is null)
+                return false;
 
-        g.RemovePlayer(target);
-        target.Disconnect();
-        return ToolOutcome.Ok(new { success = true });
+            g.RemovePlayer(target);
+            target.Disconnect();
+            return true;
+        });
+
+        return kicked
+            ? ToolOutcome.Ok(new { success = true })
+            : ToolOutcome.Fail(new { success = false, message = "未找到目标玩家或观众。" });
     }
 
     [McpServerTool(Name = "room_spawn_windbot")]
@@ -550,12 +621,8 @@ public sealed class DiyAndAdminTools(McpRuntimeDependencies deps, DeckAndReplayA
         }
     }
 
-    private static void CloseGameRoom(Game game)
+    private void CloseGameRoom(Game game)
     {
-        foreach (Player? p in game.Players.ToArray())
-            p?.Disconnect();
-        foreach (Player? obs in game.Observers.ToArray())
-            obs?.Disconnect();
-        game.End();
+        deps.ServerHost.ExecuteSynchronized(() => deps.ServerHost.Server.CloseGameRoom(game));
     }
 }

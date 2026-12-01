@@ -25,8 +25,9 @@ YGOProSharp 是一个实验性的 C# / .NET 项目，目标是把 YGOPro / OCGCo
 ```text
 YGOProSharp/
 ├── YGOProSharp.Abstractions/  # OCG 契约、DTO、provider 接口、AppLog
+├── YGOProSharp.Generators/    # 编译期增量源生成器（Web 路由映射与 Lua 执行器绑定）
 ├── YGOProSharp.Native/        # ocgcore runtime 二进制与 xmake 构建
-├── YGOProSharp.NativeApi/     # ocgapi.h 的安全托管封装
+├── YGOProSharp.NativeApi/     # ocgapi.h 的安全托管封装（含全局原生调用门控）
 ├── YGOProSharp.Core/          # 卡片、卡组、随机组卡引擎、DIY 包管理、热重载 provider
 ├── YGOProSharp.Protocol/      # CTOS/STOC、packet framing、socket/WS/内存传输
 ├── YGOProSharp.Server/        # 服务端配置、1v1/Match/2v2 房间状态机、随机发牌、ED 猝死、单卡沙盒
@@ -34,8 +35,8 @@ YGOProSharp/
 ├── YGOProSharp.AgentBridge/   # 受限视角协议决斗代理（1v1 / 2v2 战争迷雾与会话隔离）
 ├── YGOProSharp.Mcp/           # 标准 MCP Server（Streamable HTTP + stdio，按角色裁剪工具与 AI 自取昵称）
 ├── YGOProSharp.Web/           # 单端口融合 Web 门户 (:7912，`/` 默认玩家大厅，`/admin` 管理后台，`/mcp` AI 接入)
-├── YGOProSharp.Cli/           # 唯一命令行 host 和组合根（server / windbot / mcp）
-├── YGOProSharp.WindBot/       # 独立协议 Bot 客户端库（C# + xmake 风格 Lua 执行器）
+├── YGOProSharp.Cli/           # 唯一命令行 host 和组合根（server / windbot / mcp / reset-admin）
+├── YGOProSharp.WindBot/       # 独立协议 Bot 客户端库（C# + Lua + 多语言 JSON-RPC 执行器与 5 语种对话）
 ├── YGOProSharp.Tests/         # 行为测试、架构边界测试与端到端回归测试
 ├── web/                       # React + TypeScript + Vite 前端源码
 ├── Dockerfile                 # 四阶段非 root 净化容器构建
@@ -120,6 +121,7 @@ dotnet run --project YGOProSharp.Cli -c Release -- windbot LogLevel=Debug DbPath
 - [调用流程](docs/call-flow.md)
 - [服务端拆分说明](docs/server-migration.md)
 - [WindBot 适配说明](docs/windbot.md)
+- [WindBot 多语言 JSON-RPC 与多语种台词说明](docs/windbot-polyglot-and-i18n.md)
 - [AI MCP、Web 控制台与 DIY 上传规划](docs/ai-mcp-web-diy-plan.md)
 - [AI 决斗智能体 MCP v2、赛后复盘、卡组六维评分与双打协同规划](docs/ai-mcp-review-rating-tagforce-plan.md)
 - [开发代理规范](AGENTS.md)

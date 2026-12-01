@@ -32,10 +32,16 @@ dotnet run --project YGOProSharp.Cli/YGOProSharp.Cli.csproj -c Release -- server
 dotnet run --project YGOProSharp.Cli/YGOProSharp.Cli.csproj -c Release -- server RootPath=. DatabaseFile=cards.cdb ScriptDirectory=script Port=7911 Mode=2v2
 ```
 
-启动多房间服务端并同时开启三端口物理隔离的 **游戏服 (`7911`) + 后台管理面板 (`7912`) + 前台玩家用户面板 (`7913`)**（可选指定 `AdminUser` / `AdminPassword` 自定义管理员账号密码，密码最少 6 位字符；不填则默认账号 `admin` 并在首次建库时自动生成初始密码）：
+启动多房间服务端与单端口融合 Web 门户（默认在 `:7912` 同时挂载前台大厅 `/`、后台管理 `/admin` 与外部 AI `/mcp`；若显式传入 `PortalPort=7913` 也可拆分为双端口隔离模式）：
 
 ```bash
-dotnet run --project YGOProSharp.Cli/YGOProSharp.Cli.csproj -c Release -- server RootPath=. Port=7911 MultiRoom=true EnableWeb=true AdminPort=7912 PortalPort=7913 AdminUser=admin AdminPassword=123456
+dotnet run --project YGOProSharp.Cli/YGOProSharp.Cli.csproj -c Release -- server RootPath=. Port=7911 MultiRoom=true EnableWeb=true WebPort=7912 AdminUser=admin AdminPassword=ChangeMe123!
+```
+
+启动本地 `stdio` MCP 转发器（将标准输入输出桥接至运行中的 `:7912/mcp` 端点，全程零 `stdout` 日志污染）：
+
+```bash
+dotnet run --project YGOProSharp.Cli/YGOProSharp.Cli.csproj -c Release -- mcp Endpoint=http://127.0.0.1:7912/mcp Token=ygp_mcp_xxx
 ```
 
 启动 WindBot 客户端：

@@ -269,6 +269,7 @@ public sealed partial class OperationalStore
         List<AiDuelistMemoryEntity> overflow = await db.AiDuelistMemories
             .Where(m => m.TokenId == tokenId)
             .OrderByDescending(m => m.CreatedAt)
+            .ThenByDescending(m => m.Id)
             .Skip(50)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);

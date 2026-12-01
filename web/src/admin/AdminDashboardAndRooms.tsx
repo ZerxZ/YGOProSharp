@@ -25,7 +25,7 @@ import {
   Terminal,
   Video
 } from 'lucide-react';
-import { apiFetch, AuthUser, hasPerm, openAuthenticatedWebSocket } from '../api';
+import { apiFetch, AuthUser, hasPerm, subscribeAuthenticatedWebSocket } from '../api';
 import { BanlistOption, QuickCopyPill, RoomConfigurator } from '../RoomConfigurator';
 import { ReplayReviewPanel } from '../portal/ReplayReviewPanel';
 import { LpVersusBar, MobileBottomSheet, StatBox } from '../portal/portalTypes';
@@ -61,7 +61,6 @@ export function DashboardView({ user, notify }: { user: AuthUser; notify: (t: st
   const [logKeyword, setLogKeyword] = useState('');
   const [shoutText, setShoutText] = useState('');
   const [maintReason, setMaintReason] = useState('');
-  const wsRef = useRef<WebSocket | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -79,9 +78,7 @@ export function DashboardView({ user, notify }: { user: AuthUser; notify: (t: st
 
   useEffect(() => {
     load();
-    let active = true;
-    openAuthenticatedWebSocket((evt) => {
-      if (!active) return;
+    return subscribeAuthenticatedWebSocket((evt) => {
       if (evt.type === 'log.entry') {
         setLogs((prev) => [...prev.slice(-179), evt.data]);
       } else if (evt.type === 'cache.stats') {
@@ -89,16 +86,7 @@ export function DashboardView({ user, notify }: { user: AuthUser; notify: (t: st
       } else if (evt.type === 'room.created' || evt.type === 'room.updated' || evt.type === 'diy.reloaded') {
         load();
       }
-    })
-      .then((ws) => {
-        wsRef.current = ws;
-      })
-      .catch(() => {});
-
-    return () => {
-      active = false;
-      wsRef.current?.close();
-    };
+    });
   }, [load]);
 
   const toggleMaintenance = async () => {
@@ -665,9 +653,16 @@ export function RoomsView({ user, notify }: { user: AuthUser; notify: (t: string
   const loadRooms = useCallback(async () => {
     try {
       const res = await apiFetch('/api/v1/rooms');
-      setRooms(res.rooms || []);
+      const nextRooms: any[] = res.rooms || [];
+      setRooms(nextRooms);
       setBanlists(res.banlists || []);
       setBotDecks(res.availableBotDecks || []);
+      setSelectedRoom((prev: any) => {
+        if (!prev?.summary?.roomName) return prev;
+        const latestSummary = nextRooms.find((r) => r.roomName === prev.summary.roomName);
+        if (!latestSummary) return null;
+        return { ...prev, summary: latestSummary };
+      });
       if (hasPerm(user, 'duel_log:view') || hasPerm(user, 'duel_log:view_own')) {
         const rep = await apiFetch('/api/v1/replays?limit=30');
         setReplays(rep.records || []);

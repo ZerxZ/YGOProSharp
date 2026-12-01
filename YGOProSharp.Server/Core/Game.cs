@@ -40,7 +40,16 @@ namespace YGOProSharp.Server
         public bool EnablePriority { get; set; }
         public bool NoCheckDeck { get; set; }
         public bool NoShuffleDeck { get; set; }
-        public int MatchWins { get; set; }
+        private int _matchWins = 2;
+        public int MatchWins
+        {
+            get => _matchWins;
+            set
+            {
+                _matchWins = Math.Max(1, value);
+                EnsureMatchCapacity(_matchWins * 2 - 1);
+            }
+        }
         public RandomDeckMode RandomDeckMode { get; set; }
         public int ChaosMainDeckSize { get; set; } = 40;
         public bool IsSuddenDeath { get; private set; }
@@ -96,6 +105,42 @@ namespace YGOProSharp.Server
         private Deck?[]? _matchInitialRandomDecks;
 
         private bool _matchKill;
+        private int _forcedMatchWinner = -1;
+        private int _luaErrorFileCount;
+
+        private void EnsureMatchCapacity(int minSlots)
+        {
+            int targetLen = Math.Max(3, minSlots);
+            if (MatchResults is not null && MatchResults.Length < targetLen)
+            {
+                int[] nextResults = new int[targetLen];
+                Array.Copy(MatchResults, nextResults, MatchResults.Length);
+                MatchResults = nextResults;
+            }
+            if (MatchReasons is not null && MatchReasons.Length < targetLen)
+            {
+                int[] nextReasons = new int[targetLen];
+                Array.Copy(MatchReasons, nextReasons, MatchReasons.Length);
+                MatchReasons = nextReasons;
+            }
+        }
+
+        private void DisposeDuelSafely()
+        {
+            IDuelSession? duel = _duel;
+            _duel = null!;
+            if (duel is null)
+                return;
+
+            try
+            {
+                duel.End();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Error while disposing native duel session for room '{RoomName}'.", RoomName);
+            }
+        }
 
         public event Action<object, EventArgs>? OnNetworkReady;
         public event Action<object, EventArgs>? OnNetworkEnd;
@@ -182,8 +227,8 @@ namespace YGOProSharp.Server
             Observers = new List<Player>();
 
             int lfList = _options.Banlist;
-            if (lfList >= 0 && lfList < BanlistManager.Banlists.Count)
-                Banlist = BanlistManager.Banlists[lfList];
+            if (lfList >= 0 && BanlistManager.TryGetAt(lfList) is { } initialBanlist)
+                Banlist = initialBanlist;
 
             StartLp = _options.StartLp;
             LifePoints[0] = StartLp;
@@ -440,8 +485,8 @@ namespace YGOProSharp.Server
                 NoShuffleDeck = overrides.NoShuffleDeck.Value;
             if (overrides.NoBanlist == true)
                 Banlist = null!;
-            else if (overrides.BanlistIndex.HasValue && overrides.BanlistIndex.Value >= 0 && overrides.BanlistIndex.Value < BanlistManager.Banlists.Count)
-                Banlist = BanlistManager.Banlists[overrides.BanlistIndex.Value];
+            else if (overrides.BanlistIndex.HasValue && BanlistManager.TryGetAt(overrides.BanlistIndex.Value) is { } overrideBanlist)
+                Banlist = overrideBanlist;
 
             if (overrides.RandomDeck.HasValue)
                 RandomDeckMode = overrides.RandomDeck.Value;
@@ -520,8 +565,8 @@ namespace YGOProSharp.Server
 
             if (merged.Banlist < 0)
                 Banlist = null!;
-            else if (merged.Banlist < BanlistManager.Banlists.Count)
-                Banlist = BanlistManager.Banlists[merged.Banlist];
+            else if (BanlistManager.TryGetAt(merged.Banlist) is { } mergedBanlist)
+                Banlist = mergedBanlist;
 
             _extraScripts.Clear();
             _extraScripts.AddRange(merged.ExtraScripts);
@@ -552,8 +597,13 @@ namespace YGOProSharp.Server
 
         private void ApplyHostInfo(HostInfo hostInfo)
         {
-            if (BanlistManager.Banlists.Count > 0)
-                Banlist = BanlistManager.Banlists[BanlistManager.GetIndex(hostInfo.LfList)];
+            List<Banlist> banlists = BanlistManager.Banlists;
+            if (banlists.Count > 0)
+            {
+                int idx = BanlistManager.GetIndex(hostInfo.LfList);
+                if ((uint)idx < (uint)banlists.Count)
+                    Banlist = banlists[idx];
+            }
             Region = hostInfo.Region;
             MasterRule = hostInfo.MasterRule;
             Mode = hostInfo.Mode;
@@ -584,6 +634,7 @@ namespace YGOProSharp.Server
         public void Stop()
         {
             _logger.LogInformation("Game network is stopping.");
+            DisposeDuelSafely();
             if (OnNetworkEnd != null)
             {
                 OnNetworkEnd(this, EventArgs.Empty);
@@ -773,6 +824,30 @@ namespace YGOProSharp.Server
             {
                 roster[team * 2]?.Send(packet);
                 roster[team * 2 + 1]?.Send(packet);
+            }
+        }
+
+        /// <summary>
+        /// 按大厅固定队伍席位（0 队 = 槽位 0..1，1 队 = 槽位 2..3）投递同队私密消息，不受决斗先后手换边（<see cref="IsDuelSwapped"/>）影响。
+        /// </summary>
+        public void SendToLobbyTeam(BinaryWriter packet, int lobbyTeam)
+        {
+            if (lobbyTeam != 0 && lobbyTeam != 1)
+                return;
+
+            if (!IsTag)
+            {
+                if (lobbyTeam < Players.Length)
+                    Players[lobbyTeam]?.Send(packet);
+            }
+            else
+            {
+                int baseSlot = lobbyTeam * 2;
+                if (baseSlot + 1 < Players.Length)
+                {
+                    Players[baseSlot]?.Send(packet);
+                    Players[baseSlot + 1]?.Send(packet);
+                }
             }
         }
 
@@ -1468,9 +1543,41 @@ namespace YGOProSharp.Server
             win.Write((byte)reason);
             SendToAll(win);
 
-            MatchSaveResult(GetLobbyTeamFromDuelSide(winSide), reason);
+            int winLobbyTeam = GetLobbyTeamFromDuelSide(winSide);
+            bool abortMatch = reason == 4 || force;
+            if (abortMatch)
+                _forcedMatchWinner = winLobbyTeam;
 
-            EndDuel(reason == 4);
+            MatchSaveResult(winLobbyTeam, reason);
+
+            EndDuel(abortMatch);
+        }
+
+        internal bool IsCardHiddenFromPlayer(int viewerSide, int controler, int location, int sequence)
+        {
+            if (controler == viewerSide)
+                return false;
+            if ((location & (int)CardLocation.Overlay) != 0 || location == (int)CardLocation.Grave)
+                return false;
+            if (location == (int)CardLocation.Deck)
+                return true;
+            if (_duel is null)
+                return location == (int)CardLocation.Hand;
+
+            Span<byte> posBuf = stackalloc byte[32];
+            try
+            {
+                int len = _duel.QueryCard(controler, location, sequence, posBuf, (int)Query.Position);
+                if (len < 12)
+                    return location == (int)CardLocation.Hand;
+
+                int pos = BinaryPrimitives.ReadInt32LittleEndian(posBuf.Slice(8, 4));
+                return (pos & (int)CardPosition.FaceUp) == 0;
+            }
+            catch
+            {
+                return true;
+            }
         }
 
         public void RefreshAll()
@@ -1485,7 +1592,7 @@ namespace YGOProSharp.Server
 
         public void RequestField(Player player)
         {
-            if (State != GameState.Duel)
+            if (State != GameState.Duel || _duel is null)
             {
                 _logger.LogDebug("Ignoring field request from {PlayerName}: game state is {GameState}.", player.Name, State);
                 return;
@@ -1494,13 +1601,72 @@ namespace YGOProSharp.Server
             try
             {
                 _logger.LogDebug("Synchronizing current field for {PlayerName}.", player.Name);
-                InitNewSpectator(player);
+                int activeSide = player.Type == (int)PlayerType.Observer ? -1 : GetDuelSide(player);
+                if (activeSide is 0 or 1)
+                    SyncFieldForActivePlayer(player, activeSide);
+                else
+                    InitNewSpectator(player);
+
                 player.Send(GamePacketFactory.CreateFieldFinish());
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Failed to synchronize current field for {PlayerName}.", player.Name);
                 throw;
+            }
+        }
+
+        private void SyncFieldForActivePlayer(Player player, int duelSide)
+        {
+            BinaryWriter reload = GamePacketFactory.Create(GameMessage.ReloadField);
+            byte[] fieldInfo = ArrayPool<byte>.Shared.Rent(OcgCoreConstants.FieldInfoLength);
+            try
+            {
+                int fieldInfoLength = _duel.QueryFieldInfo(fieldInfo);
+                if (fieldInfoLength > 1)
+                    reload.Write(fieldInfo.AsSpan(1, fieldInfoLength - 1));
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(fieldInfo);
+            }
+            player.Send(reload);
+
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(OcgCoreConstants.MaxQueryResultLength);
+            try
+            {
+                ReadOnlySpan<CardLocation> zones =
+                [
+                    CardLocation.MonsterZone,
+                    CardLocation.SpellZone,
+                    CardLocation.Hand,
+                    CardLocation.Grave,
+                    CardLocation.Extra,
+                    CardLocation.Removed
+                ];
+
+                for (int p = 0; p < 2; p++)
+                {
+                    foreach (CardLocation loc in zones)
+                    {
+                        int length = _duel.QueryFieldCard(p, loc, buffer);
+                        ReadOnlySpan<byte> result = buffer.AsSpan(0, length);
+                        bool fullVisible = p == duelSide && (!IsTag || ReferenceEquals(CurPlayers[duelSide], player) || (loc != CardLocation.Hand && loc != CardLocation.Extra));
+
+                        using BinaryWriter update = GamePacketFactory.Create(GameMessage.UpdateData);
+                        update.Write((byte)p);
+                        update.Write((byte)loc);
+                        if (fullVisible)
+                            update.Write(result);
+                        else
+                            WritePublicCards(update, result);
+                        player.Send(update);
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
             }
         }
 
@@ -1657,7 +1823,23 @@ namespace YGOProSharp.Server
                 ReadOnlySpan<byte> result = buffer.AsSpan(0, length);
 
                 if (location == (int)CardLocation.Removed && result.Length > 15 && (result[15] & (int)CardPosition.FaceDown) != 0)
+                {
+                    using BinaryWriter ownerUpdate = GamePacketFactory.Create(GameMessage.UpdateCard);
+                    ownerUpdate.Write((byte)player);
+                    ownerUpdate.Write((byte)location);
+                    ownerUpdate.Write((byte)sequence);
+                    ownerUpdate.Write(result);
+                    CurPlayers[player]?.Send(ownerUpdate);
+
+                    using BinaryWriter maskedUpdate = GamePacketFactory.Create(GameMessage.UpdateCard);
+                    maskedUpdate.Write((byte)player);
+                    maskedUpdate.Write((byte)location);
+                    maskedUpdate.Write((byte)sequence);
+                    maskedUpdate.Write(8);
+                    maskedUpdate.Write(0);
+                    SendToAllBut(maskedUpdate, player);
                     return;
+                }
 
                 using BinaryWriter update = GamePacketFactory.Create(GameMessage.UpdateCard);
                 update.Write((byte)player);
@@ -1773,7 +1955,7 @@ namespace YGOProSharp.Server
                     SendToAll(packet);
                 }
 
-                _duel.End();
+                DisposeDuelSafely();
             }
 
             if (IsMatch && !force && !MatchIsEnd())
@@ -1783,13 +1965,14 @@ namespace YGOProSharp.Server
                 State = GameState.Side;
                 SideTimer = DateTime.UtcNow;
                 _logger.LogInformation("Entering side state for match. DuelCount={DuelCount}.", DuelCount);
-                SendToPlayers(GamePacketFactory.CreateDeckCount(
-                    Players[0]?.Deck?.Main.Count ?? 0,
-                    Players[0]?.Deck?.Extra.Count ?? 0,
-                    Players[0]?.Deck?.Side.Count ?? 0,
-                    Players[1]?.Deck?.Main.Count ?? 0,
-                    Players[1]?.Deck?.Extra.Count ?? 0,
-                    Players[1]?.Deck?.Side.Count ?? 0));
+                int p0Main = Players[0]?.Deck?.Main.Count ?? 0;
+                int p0Extra = Players[0]?.Deck?.Extra.Count ?? 0;
+                int p0Side = Players[0]?.Deck?.Side.Count ?? 0;
+                int p1Main = Players[1]?.Deck?.Main.Count ?? 0;
+                int p1Extra = Players[1]?.Deck?.Extra.Count ?? 0;
+                int p1Side = Players[1]?.Deck?.Side.Count ?? 0;
+                Players[0]?.Send(GamePacketFactory.CreateDeckCount(p0Main, p0Extra, p0Side, p1Main, p1Extra, p1Side));
+                Players[1]?.Send(GamePacketFactory.CreateDeckCount(p1Main, p1Extra, p1Side, p0Main, p0Extra, p0Side));
                 SendToPlayers(GamePacketFactory.Create(StocMessage.ChangeSide));
                 SendToObservers(GamePacketFactory.Create(StocMessage.WaitingSide));
             }
@@ -1805,6 +1988,7 @@ namespace YGOProSharp.Server
             if (State == GameState.End)
                 return;
 
+            DisposeDuelSafely();
             State = GameState.End;
             _logger.LogInformation("Game ended. Room={RoomName}, Winner={Winner}, DuelCount={DuelCount}.", RoomName, Winner, DuelCount);
 
@@ -1912,7 +2096,9 @@ namespace YGOProSharp.Server
                 _startplayer = IsTag ? (1 - player) * 2 : (1 - player);
             else
                 _startplayer = IsTag ? (_startplayer == 0 ? 2 : 0) : (1 - _startplayer);
-            MatchResults[DuelCount] = player;
+
+            EnsureMatchCapacity(DuelCount + 1);
+            MatchResults[DuelCount] = Math.Clamp(player, 0, 2);
             MatchReasons[DuelCount++] = reason;
             _logger.LogInformation("Duel result saved. Winner={Winner}, Reason={Reason}, DuelCount={DuelCount}.", player, reason, DuelCount);
             
@@ -1932,10 +2118,14 @@ namespace YGOProSharp.Server
             if (_matchKill)
                 return true;
             int[] wins = new int[3];
-            for (int i = 0; i < DuelCount; i++)
-                wins[MatchResults[i]]++;
-            int maxDuels = Math.Max(1, MatchWins * 2 - 1);
-            return wins[0] >= MatchWins || wins[1] >= MatchWins || wins[0] + wins[1] + wins[2] >= maxDuels;
+            for (int i = 0; i < DuelCount && i < MatchResults.Length; i++)
+            {
+                int res = MatchResults[i];
+                if ((uint)res < 3u)
+                    wins[res]++;
+            }
+            int safetyMaxDuels = Math.Max(9, MatchWins * 4);
+            return wins[0] >= MatchWins || wins[1] >= MatchWins || DuelCount >= safetyMaxDuels;
         }
 
         public void MatchSide()
@@ -2055,7 +2245,7 @@ namespace YGOProSharp.Server
             if (CurrentPlayer == 1)
             {
                 turn = GamePacketFactory.Create(GameMessage.NewTurn);
-                turn.Write((byte)0);
+                turn.Write((byte)1);
                 player.Send(turn);
             }
 
@@ -2064,7 +2254,8 @@ namespace YGOProSharp.Server
             try
             {
                 int fieldInfoLength = _duel.QueryFieldInfo(fieldInfo);
-                reload.Write(fieldInfo.AsSpan(1, fieldInfoLength - 1));
+                if (fieldInfoLength > 1)
+                    reload.Write(fieldInfo.AsSpan(1, fieldInfoLength - 1));
             }
             finally
             {
@@ -2077,15 +2268,27 @@ namespace YGOProSharp.Server
         
         private void HandleError(string error)
         {
-            _logger.LogError("Native/Lua error: {NativeError}", error);
+            string safeError = error ?? string.Empty;
+            _logger.LogError("Native/Lua error: {NativeError}", safeError);
+            string chatError = safeError.Length > 220 ? safeError[..220] + "..." : safeError;
             BinaryWriter packet = GamePacketFactory.Create(StocMessage.Chat);
             packet.Write((short)PlayerType.Observer);
-            packet.WriteUnicode(error, error.Length + 1);
+            packet.WriteUnicode(chatError, chatError.Length + 1);
             SendToAll(packet);
 
-            string errorFile = "lua_" + DateTime.UtcNow.ToString("yyyy-MM-dd_HH-mm-ss") + ".txt";
-            File.WriteAllText(errorFile, error);
-            _logger.LogError("Native/Lua error details were written to {ErrorFile}.", errorFile);
+            if (System.Threading.Interlocked.Increment(ref _luaErrorFileCount) <= 8)
+            {
+                try
+                {
+                    string errorFile = $"lua_{DateTime.UtcNow:yyyy-MM-dd_HH-mm-ss_fff}_{Guid.NewGuid().ToString("N")[..6]}.txt";
+                    File.WriteAllText(errorFile, safeError);
+                    _logger.LogError("Native/Lua error details were written to {ErrorFile}.", errorFile);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Unable to write Lua error dump file in current working directory.");
+                }
+            }
         }
 
         private void AssignRandomDecksBeforeDuelStart(Random rand)
@@ -2205,14 +2408,24 @@ namespace YGOProSharp.Server
 
         private void CalculateWinner()
         {
+            if (_forcedMatchWinner >= 0)
+            {
+                Winner = _forcedMatchWinner;
+                return;
+            }
+
             int winner = -1;
             if (DuelCount > 0)
             {
                 if (!_matchKill && DuelCount != 1)
                 {
                     int[] wins = new int[3];
-                    for (int i = 0; i < DuelCount; i++)
-                        wins[MatchResults[i]]++;
+                    for (int i = 0; i < DuelCount && i < MatchResults.Length; i++)
+                    {
+                        int res = MatchResults[i];
+                        if ((uint)res < 3u)
+                            wins[res]++;
+                    }
                     if (wins[0] > wins[1])
                         winner = 0;
                     else if (wins[1] > wins[0])

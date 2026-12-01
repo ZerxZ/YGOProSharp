@@ -16,7 +16,7 @@ public sealed record BufferedLogEntry(
 /// </summary>
 public sealed partial class LogRingBuffer
 {
-    [GeneratedRegex(@"(?i)(One-time initial password:|Temporary reset password:)\s*\S+", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?i)(One-time initial password:|with one-time password:|Temporary reset password:)\s*\S+", RegexOptions.CultureInvariant)]
     private static partial Regex BootstrapPasswordRegex();
 
     [GeneratedRegex(@"\bygp_(?:mcp|sess|adm_sess|usr_sess)_[A-Za-z0-9_\-]+", RegexOptions.CultureInvariant)]
@@ -25,7 +25,7 @@ public sealed partial class LogRingBuffer
     [GeneratedRegex(@"(?i)(Bearer\s+)[A-Za-z0-9_\-\.~+/=]{8,}", RegexOptions.CultureInvariant)]
     private static partial Regex BearerHeaderRegex();
 
-    [GeneratedRegex(@"(?i)([?&](?:key|token|password|secret)=)[^&\s""']+", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?i)([?&](?:key|token|password|secret|ticket)=)[^&\s""']+", RegexOptions.CultureInvariant)]
     private static partial Regex QuerySecretRegex();
 
     private readonly object _gate = new();

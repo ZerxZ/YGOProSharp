@@ -112,20 +112,23 @@ export function McpHubView({ user: _user, notify }: { user: AuthUser; notify: (t
   }, [tokens, statusFilter, tokenSearch]);
 
   const mcpUrl = `${window.location.origin}/mcp`;
-  const directMcpUrl = `${mcpUrl}?key=${newlyIssuedRaw ? encodeURIComponent(newlyIssuedRaw) : '<粘贴签发的_ygp_mcp_Token>'}`;
+  const tokenPlaceholder = newlyIssuedRaw || '<粘贴签发的_ygp_mcp_Token>';
   const sampleConfig = JSON.stringify(
     {
       mcpServers: {
         ygoprosharp: {
           type: 'streamable-http',
-          url: directMcpUrl
+          url: mcpUrl,
+          headers: {
+            Authorization: `Bearer ${tokenPlaceholder}`
+          }
         }
       }
     },
     null,
     2
   );
-  const cliSnippet = `claude mcp add --transport http ygoprosharp "${directMcpUrl}"`;
+  const cliSnippet = `claude mcp add --transport http ygoprosharp "${mcpUrl}" --header "Authorization: Bearer ${tokenPlaceholder}"`;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start text-xs animate-fade-in">
@@ -194,8 +197,8 @@ export function McpHubView({ user: _user, notify }: { user: AuthUser; notify: (t
               <Alert.Content className="space-y-2">
                 <Alert.Title className="text-xs font-semibold">明文 Token 仅展示一次，请立即复制保存</Alert.Title>
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-lg bg-background border border-border font-mono text-[11px]">
-                  <span className="break-all text-emerald-400">{directMcpUrl}</span>
-                  <QuickCopyPill text={directMcpUrl} label="复制直连 URL" onCopied={() => notify('已复制直连 URL')} />
+                  <span className="break-all text-emerald-400">Authorization: Bearer {newlyIssuedRaw}</span>
+                  <QuickCopyPill text={sampleConfig} label="复制 MCP JSON" onCopied={() => notify('已复制标准 Bearer MCP JSON')} />
                 </div>
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 font-mono text-[11px] text-muted">
                   <span className="break-all">纯 Token: {newlyIssuedRaw}</span>
@@ -392,7 +395,7 @@ export function McpHubView({ user: _user, notify }: { user: AuthUser; notify: (t
             {[
               { role: 'player', desc: '仅限受控协议座位视角：可建娱乐房、进房出牌、发搭档战术信号，严禁透视对手暗牌或牌堆顺序。' },
               { role: 'spectator', desc: '公开观战与赛后全视角复盘（duel_get_post_game_review / 写入复盘评分），对局进行中受战争迷雾限制。' },
-              { role: 'deck_coach', desc: '卡库检索、卡组构筑与六维雷达打分、提交 DIY 新卡提案（需后台审批后生效）。' },
+              { role: 'diy_creator', desc: '卡库检索、卡组构筑与六维雷达打分、提交 DIY 新卡提案或 WindBot Lua 脚本（支持审批门禁）。' },
               { role: 'admin', desc: '房间巡检、召唤内置 WindBot、维护公告广播；同样不可透视进行中对局暗牌。' }
             ].map((item) => (
               <Surface key={item.role} variant="secondary" className="p-3 rounded-lg border border-border space-y-1">
@@ -499,8 +502,9 @@ export function SecurityView({
         })
       });
       const createdName = res.user?.username || newUsername || '新账号';
-      if (res.generatedPassword) {
-        setOneTimePwBanner(`账号 ${createdName} 创建成功，一次性初始密码：${res.generatedPassword}`);
+      const generatedPw = res.oneTimePassword ?? res.generatedPassword;
+      if (generatedPw) {
+        setOneTimePwBanner(`账号 ${createdName} 创建成功，一次性初始密码：${generatedPw}`);
       } else {
         setOneTimePwBanner('');
         notify(`账号 ${createdName} 创建成功（已应用自定义密码，可直接登录）`);

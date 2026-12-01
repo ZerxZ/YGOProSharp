@@ -155,6 +155,7 @@ public sealed partial class UserPortalHost
     }
 
     [HttpPost("/api/portal/diy/inspect-ypk", Group = "PortalCore")]
+    [RateLimit(WebRateLimitPolicies.PortalDiyProposal)]
     private async Task<IResult> InspectPortalYpkAsync(HttpContext http, CancellationToken ct)
     {
         if (!http.Request.HasFormContentType)
@@ -169,8 +170,8 @@ public sealed partial class UserPortalHost
         if (ext is not (".ypk" or ".zip"))
             return Results.BadRequest(new { message = "仅支持 .ypk 或 .zip 格式。" });
 
-        if (file.Length > 256L * 1024 * 1024)
-            return Results.BadRequest(new { message = "单个 .ypk 文件不能超过 256MB。" });
+        if (file.Length > 64L * 1024 * 1024)
+            return Results.BadRequest(new { message = "前台在线预检的单个 .ypk 文件不能超过 64MB。" });
 
         await using Stream uploadStream = file.OpenReadStream();
         (string previewToken, DiyYpkInspectionReport report) = _diyManager.SavePreviewYpk(uploadStream, file.FileName);
@@ -239,6 +240,11 @@ public sealed partial class UserPortalHost
     {
         if (!DiyPackageManager.IsValidPackageId(id) || cardId <= 0)
             return Results.BadRequest();
+
+        bool isEnabled = _diyManager.ListPackages(enabledOnly: true)
+            .Any(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase));
+        if (!isEnabled)
+            return Results.NotFound();
 
         var img = _diyManager.TryReadCardImage(id, cardId);
         if (img is null)
@@ -388,6 +394,11 @@ public sealed partial class UserPortalHost
             if (parsed.Main.Count < 40)
                 return Results.BadRequest(new { message = $"主卡组至少需要 40 张卡片（当前解析到 {parsed.Main.Count} 张）。" });
 
+            (string? rawPortalToken, _) = WebSecurityExtensions.ExtractSessionToken(http, _options.SessionCookieName);
+            YGOProSharp.Persistence.AuthenticatedPrincipal? portalUser = !string.IsNullOrWhiteSpace(rawPortalToken)
+                ? await _store.ValidateSessionAsync(rawPortalToken, ct).ConfigureAwait(false)
+                : null;
+
             TournamentDeckEntity saved = await _store.SubmitPlayerTournamentDeckAsync(
                 string.IsNullOrWhiteSpace(body.TournamentTag) ? "default" : body.TournamentTag.Trim(),
                 body.PlayerName.Trim(),
@@ -396,7 +407,9 @@ public sealed partial class UserPortalHost
                 parsed.Extra.Count,
                 parsed.Side.Count,
                 http.GetRemoteIpNormalized() ?? "unknown",
-                ct).ConfigureAwait(false);
+                ct,
+                vpass: body.Vpass,
+                authenticatedUsername: portalUser?.Username).ConfigureAwait(false);
 
             return Results.Ok(new
             {

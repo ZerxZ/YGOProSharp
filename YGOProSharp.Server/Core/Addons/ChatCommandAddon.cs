@@ -168,19 +168,26 @@ public sealed class ChatCommandAddon : AddonBase
                 return;
             }
 
+            List<Banlist> banlists = BanlistManager.Banlists;
+            if (banlists.Count == 0)
+            {
+                ctx.Reply("[Banlists] 当前未加载任何禁限表。");
+                return;
+            }
+
             int page = 1;
             if (ctx.Arguments.Count > 0 && int.TryParse(ctx.Arguments[0], out int parsedPage) && parsedPage >= 1)
                 page = parsedPage;
 
             const int pageSize = 8;
-            int totalPages = (BanlistManager.Banlists.Count + pageSize - 1) / pageSize;
+            int totalPages = (banlists.Count + pageSize - 1) / pageSize;
             page = Math.Clamp(page, 1, totalPages);
             int start = (page - 1) * pageSize;
-            int end = Math.Min(start + pageSize, BanlistManager.Banlists.Count);
+            int end = Math.Min(start + pageSize, banlists.Count);
 
             List<string> items = new();
             for (int i = start; i < end; i++)
-                items.Add($"{i + 1}:{BanlistManager.Banlists[i].Name}");
+                items.Add($"{i + 1}:{banlists[i].Name}");
 
             ctx.Reply($"[Banlists {page}/{totalPages}] {string.Join(" | ", items)}（用 /banlist <编号|名称|none> 切换）");
         }, "/banlists [页码]", "查询", "lf", "lflist");
@@ -283,7 +290,7 @@ public sealed class ChatCommandAddon : AddonBase
                 ? $"[PartnerTactic|{effectiveStance}|{ctx.Player.Name}] 搭档「{ctx.Player.Name}」切换双打方针为【{stanceLabel}】"
                 : $"[PartnerTactic|{effectiveStance}|{ctx.Player.Name}] 搭档「{ctx.Player.Name}」指示【{stanceLabel}】：{note}";
             pkt.WriteUnicode(formatted, formatted.Length + 1);
-            ctx.Game.SendToTeam(pkt, team);
+            ctx.Game.SendToLobbyTeam(pkt, team);
         }, "/partner <agg|control|setup|otk|def|balanced> [备注]", "双打", "p", "tactic", "tag");
 
         RegisterCommand("randdeck", "在大厅为自己单独申请服务端随机卡组（免改本地 .ydk）", ctx =>
@@ -427,16 +434,17 @@ public sealed class ChatCommandAddon : AddonBase
                 return;
             }
 
+            List<Banlist> banlists = BanlistManager.Banlists;
             Banlist? target = null;
             if (int.TryParse(arg, NumberStyles.Integer, CultureInfo.InvariantCulture, out int idx) &&
-                idx >= 1 && idx <= BanlistManager.Banlists.Count)
+                idx >= 1 && idx <= banlists.Count)
             {
-                target = BanlistManager.Banlists[idx - 1];
+                target = banlists[idx - 1];
             }
             else
             {
                 target = BanlistManager.FindByName(arg)
-                    ?? BanlistManager.Banlists.FirstOrDefault(b => b.Name.Contains(arg, StringComparison.OrdinalIgnoreCase));
+                    ?? banlists.FirstOrDefault(b => b.Name.Contains(arg, StringComparison.OrdinalIgnoreCase));
             }
 
             if (target is null)

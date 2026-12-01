@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import {
   Alert,
   Button,
@@ -22,7 +22,7 @@ import {
   LogOut,
   Shield
 } from 'lucide-react';
-import { apiFetch, AuthUser, hasPerm, setCsrfToken } from './api';
+import { apiFetch, AuthUser, hasPerm, setCsrfToken, subscribeAuthenticatedWebSocket } from './api';
 import { SurfaceInfo, UserPortalApp } from './PortalView';
 import { DashboardView, RoomsView } from './admin/AdminDashboardAndRooms';
 import { StudioView } from './admin/AdminStudioView';
@@ -40,7 +40,6 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('dashboard');
   const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null);
   const [adminLogs, setAdminLogs] = useState<ConsoleLogEntry[]>([]);
-  const wsRef = useRef<WebSocket | null>(null);
 
   const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
 
@@ -106,32 +105,22 @@ export default function App() {
 
   useEffect(() => {
     if (shouldRenderPortal || !user || user.mustChangePassword) return;
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws/events`);
-    ws.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(ev.data);
-        const now = new Date().toLocaleTimeString('zh-CN', { hour12: false });
-        setAdminLogs((prev) =>
-          [
-            {
-              id: `${Date.now()}-${Math.random()}`,
-              time: now,
-              level: 'info' as const,
-              source: String(msg.type || 'event'),
-              message: JSON.stringify(msg.payload ?? msg).slice(0, 180)
-            },
-            ...prev
-          ].slice(0, 50)
-        );
-      } catch {
-        // ignore malformed frames
-      }
-    };
-    wsRef.current = ws;
-    return () => {
-      wsRef.current?.close();
-    };
+    return subscribeAuthenticatedWebSocket((msg) => {
+      const now = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+      const detail = msg.data ?? msg;
+      setAdminLogs((prev) =>
+        [
+          {
+            id: `${Date.now()}-${Math.random()}`,
+            time: now,
+            level: 'info' as const,
+            source: String(msg.type || 'event'),
+            message: (typeof detail === 'string' ? detail : JSON.stringify(detail)).slice(0, 180)
+          },
+          ...prev
+        ].slice(0, 50)
+      );
+    });
   }, [shouldRenderPortal, user]);
 
   const handleLogout = async () => {
@@ -241,6 +230,7 @@ export default function App() {
 
   const visibleTabs = tabs.filter((t) => t.show);
   const currentTabObj = visibleTabs.find((t) => t.key === activeTab) || visibleTabs[0];
+  const effectiveTab: TabKey = currentTabObj?.key || 'security';
 
   return (
     <WorkspaceShell
@@ -269,7 +259,7 @@ export default function App() {
         shortLabel: t.shortLabel,
         icon: t.icon
       }))}
-      activeNavKey={activeTab}
+      activeNavKey={effectiveTab}
       onSelectNav={(k) => {
         setActiveTab(k as TabKey);
         window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -344,11 +334,11 @@ export default function App() {
         ) : null
       }
     >
-      {activeTab === 'dashboard' && <DashboardView user={user} notify={notify} />}
-      {activeTab === 'rooms' && <RoomsView user={user} notify={notify} />}
-      {activeTab === 'studio' && <StudioView user={user} notify={notify} />}
-      {activeTab === 'mcp' && <McpHubView user={user} notify={notify} />}
-      {activeTab === 'security' && <SecurityView user={user} notify={notify} onRefreshMe={refreshMe} />}
+      {effectiveTab === 'dashboard' && <DashboardView user={user} notify={notify} />}
+      {effectiveTab === 'rooms' && <RoomsView user={user} notify={notify} />}
+      {effectiveTab === 'studio' && <StudioView user={user} notify={notify} />}
+      {effectiveTab === 'mcp' && <McpHubView user={user} notify={notify} />}
+      {effectiveTab === 'security' && <SecurityView user={user} notify={notify} onRefreshMe={refreshMe} />}
     </WorkspaceShell>
   );
 }

@@ -1398,15 +1398,26 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
                         const matchedImg = imagesInProp.find(
                           (im: any) => Number(im.CardId ?? im.cardId) === cid
                         );
-                        const imgB64 = matchedImg?.Base64Data ?? matchedImg?.base64Data;
+                        const imgB64 = String(matchedImg?.Base64Data ?? matchedImg?.base64Data ?? '').trim();
+                        const imgSrc = !imgB64
+                          ? ''
+                          : imgB64.startsWith('data:')
+                            ? imgB64
+                            : imgB64.startsWith('/9j/')
+                              ? `data:image/jpeg;base64,${imgB64}`
+                              : imgB64.startsWith('UklGR')
+                                ? `data:image/webp;base64,${imgB64}`
+                                : imgB64.startsWith('R0lGOD')
+                                  ? `data:image/gif;base64,${imgB64}`
+                                  : `data:image/png;base64,${imgB64}`;
                         const ft = resolveCardFrameTheme(ctype);
 
                         return (
                           <div key={`${cid}-${idx}`} className="rounded-lg bg-background border border-border p-3 space-y-2">
                             <div className="flex items-start gap-3">
-                              {imgB64 && (
+                              {imgSrc && (
                                 <img
-                                  src={`data:image/png;base64,${imgB64}`}
+                                  src={imgSrc}
                                   alt={cname}
                                   className="w-14 h-14 rounded-md object-cover border border-border shrink-0"
                                 />

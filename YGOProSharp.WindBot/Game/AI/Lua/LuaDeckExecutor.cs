@@ -218,7 +218,8 @@ namespace WindBot.Game.AI.Lua
                 Duel?.Turn ?? 0,
                 Duel?.Phase.ToString() ?? "Lobby",
                 clean,
-                DateTime.UtcNow);
+                DateTime.UtcNow,
+                AI?.Game?.RoomInfo);
 
             if (_thoughts.Count >= 64)
                 _thoughts.RemoveAt(0);
@@ -226,6 +227,23 @@ namespace WindBot.Game.AI.Lua
 
             Logger.DebugWriteLine($"[Thought:{ScriptChunkName} T{entry.Turn} {entry.Phase}] {clean}");
             ThoughtEmitted?.Invoke(entry);
+            GlobalThoughtEmitted?.Invoke(entry);
+        }
+
+        internal static void EmitExternalThought(string sourceName, int turn, string phase, string summary, string roomInfo = null)
+        {
+            if (string.IsNullOrWhiteSpace(summary))
+                return;
+
+            LuaThoughtEntry entry = new LuaThoughtEntry(
+                string.IsNullOrWhiteSpace(sourceName) ? "PolyglotDeck" : sourceName,
+                turn,
+                phase ?? "Lobby",
+                summary.Trim(),
+                DateTime.UtcNow,
+                roomInfo);
+
+            Logger.DebugWriteLine($"[Thought:{entry.ScriptChunkName} T{entry.Turn} {entry.Phase}] {entry.Summary}");
             GlobalThoughtEmitted?.Invoke(entry);
         }
 
@@ -327,6 +345,7 @@ namespace WindBot.Game.AI.Lua
             _context.SetGlobal("Util", Util);
             _context.SetGlobal("Bot", Bot);
             _context.SetGlobal("Enemy", Enemy);
+            _context.SetGlobal("I18n", new LuaI18nHelper(AI?.Game));
 
             BindGeneratedEnumGlobals();
         }
@@ -647,7 +666,8 @@ namespace WindBot.Game.AI.Lua
         int Turn,
         string Phase,
         string Summary,
-        DateTime TimestampUtc);
+        DateTime TimestampUtc,
+        string RoomInfo = null);
 
     public sealed record ExternalAgentDecisionRequest(
         string ScriptChunkName,

@@ -40,6 +40,8 @@ namespace WindBot.Game
         private string _externalAddressHost;
 
         private string _roomInfo;
+        public string RoomInfo => _roomInfo;
+        internal bool IsInMemoryTransport => _customTransport is InMemoryNetworkTransport;
 
         private readonly object _chatQueueLock = new();
         private readonly Queue<string> _pendingChats = new();
@@ -120,6 +122,41 @@ namespace WindBot.Game
             _chatIntervalMilliseconds = Math.Max(0, Info.ChatIntervalMilliseconds ?? WindBotRuntime.ChatIntervalMilliseconds);
             _duelStartChatDelayMilliseconds = Math.Max(0, Info.DuelStartChatDelayMilliseconds ?? WindBotRuntime.DuelStartChatDelayMilliseconds);
             _maxQueuedChatMessages = Math.Max(1, Info.MaxQueuedChatMessages ?? WindBotRuntime.MaxQueuedChatMessages);
+        }
+
+        /// <summary>
+        /// 当前客户端绑定的专属卡片文本仓库。
+        /// </summary>
+        public INamedCardRepository CardRepository => _cardRepository;
+
+        /// <summary>
+        /// 按当前 Bot 的 <see cref="Locale"/> 与绑定卡库解析本地化卡名。
+        /// </summary>
+        public string ResolveCardName(int cardId, string fallbackName = null)
+        {
+            string effectiveLocale = string.IsNullOrWhiteSpace(Locale) ? WindBotRuntime.Locale : Locale;
+            if (cardId <= 0)
+                return !string.IsNullOrEmpty(fallbackName) ? fallbackName : AI.WindBotLocalization.GetFacedownMonsterName(effectiveLocale);
+
+            // 1. 若在 CardDatabase 中为该 Locale 注册了专属多语种卡库，优先命中对应语种卡名
+            if (!string.IsNullOrWhiteSpace(effectiveLocale) &&
+                CardDatabase.TryGetLocaleRepository(effectiveLocale, out INamedCardRepository localeRepo) &&
+                localeRepo.TryGetCard(cardId, out NamedCard localized) &&
+                !string.IsNullOrEmpty(localized.Name))
+            {
+                return localized.Name;
+            }
+
+            // 2. 退回当前客户端显式持有的卡库
+            if (_cardRepository != null &&
+                _cardRepository.TryGetCard(cardId, out NamedCard directCard) &&
+                !string.IsNullOrEmpty(directCard.Name))
+            {
+                return directCard.Name;
+            }
+
+            // 3. 退回全局默认卡库
+            return CardDatabase.GetLocalizedName(cardId, effectiveLocale, fallbackName);
         }
 
         internal void SetDeckContext(string executorName)

@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Json.Nodes;
 
 namespace YGOProSharp.Mcp;
 
@@ -23,7 +24,7 @@ public static class McpStdioRelay
         ArgumentNullException.ThrowIfNull(outputStream);
 
         using HttpClient http = customHandler is null ? new HttpClient() : new HttpClient(customHandler, disposeHandler: false);
-        http.Timeout = TimeSpan.FromSeconds(45);
+        http.Timeout = TimeSpan.FromSeconds(150);
         if (!string.IsNullOrWhiteSpace(rawToken))
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", rawToken.Trim());
         http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
@@ -49,33 +50,73 @@ public static class McpStdioRelay
             if (trimmed.Length == 0)
                 continue;
 
-            using HttpRequestMessage req = new(HttpMethod.Post, endpointUri)
+            try
             {
-                Content = new StringContent(trimmed, utf8NoBom, "application/json")
-            };
-            if (!string.IsNullOrWhiteSpace(sessionId))
-                req.Headers.TryAddWithoutValidation("Mcp-Session-Id", sessionId);
+                using HttpRequestMessage req = new(HttpMethod.Post, endpointUri)
+                {
+                    Content = new StringContent(trimmed, utf8NoBom, "application/json")
+                };
+                if (!string.IsNullOrWhiteSpace(sessionId))
+                    req.Headers.TryAddWithoutValidation("Mcp-Session-Id", sessionId);
 
-            using HttpResponseMessage res = await http.SendAsync(req, cancellationToken).ConfigureAwait(false);
-            if (res.Headers.TryGetValues("Mcp-Session-Id", out IEnumerable<string>? sidVals))
-            {
-                string? sid = sidVals.FirstOrDefault();
-                if (!string.IsNullOrWhiteSpace(sid))
-                    sessionId = sid;
+                using HttpResponseMessage res = await http.SendAsync(req, cancellationToken).ConfigureAwait(false);
+                if (res.Headers.TryGetValues("Mcp-Session-Id", out IEnumerable<string>? sidVals))
+                {
+                    string? sid = sidVals.FirstOrDefault();
+                    if (!string.IsNullOrWhiteSpace(sid))
+                        sessionId = sid;
+                }
+
+                if ((int)res.StatusCode == 202)
+                    continue;
+
+                string body = await res.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(body))
+                    continue;
+
+                if (string.Equals(res.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (string sseLine in body.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        if (sseLine.StartsWith("data:", StringComparison.Ordinal))
+                        {
+                            string dataPayload = sseLine[5..].Trim();
+                            if (dataPayload.Length > 0)
+                                await writer.WriteLineAsync(dataPayload.AsMemory(), cancellationToken).ConfigureAwait(false);
+                        }
+                    }
+                }
+                else
+                {
+                    // 压平为单行 NDJSON 帧写回 stdout
+                    string singleLine = body.Replace("\r", string.Empty).Replace("\n", " ");
+                    await writer.WriteLineAsync(singleLine.AsMemory(), cancellationToken).ConfigureAwait(false);
+                }
             }
-
-            if ((int)res.StatusCode == 202)
-                continue;
-
-            string body = await res.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(body))
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
             {
-                // 压平为单行 NDJSON 帧写回 stdout
-                string singleLine = body.Replace("\r", string.Empty).Replace("\n", " ");
-                await writer.WriteLineAsync(singleLine.AsMemory(), cancellationToken).ConfigureAwait(false);
+                JsonNode? reqId = TryExtractRequestId(trimmed);
+                if (reqId is not null)
+                {
+                    JsonObject errFrame = McpServerEngine.BuildJsonRpcError(reqId, -32000, $"MCP HTTP upstream relay error: {ex.Message}");
+                    await writer.WriteLineAsync(errFrame.ToJsonString().AsMemory(), cancellationToken).ConfigureAwait(false);
+                }
             }
         }
 
         return 0;
+    }
+
+    private static JsonNode? TryExtractRequestId(string rawJson)
+    {
+        try
+        {
+            if (JsonNode.Parse(rawJson) is JsonObject obj && obj.TryGetPropertyValue("id", out JsonNode? id) && id is not null)
+                return id.DeepClone();
+        }
+        catch
+        {
+        }
+        return null;
     }
 }

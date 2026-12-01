@@ -818,6 +818,22 @@ public sealed partial class WebControlHost
         if (!ok)
             return Results.BadRequest(new { success = false, message = msg });
 
+        // 审批完成（通过并落盘或驳回）后及时清理暂存 .ypk，避免占用磁盘空间
+        if (updated is not null && !string.IsNullOrWhiteSpace(updated.DiffJson))
+        {
+            try
+            {
+                DiyProposalPayloadDto? pDto = JsonSerializer.Deserialize<DiyProposalPayloadDto>(
+                    updated.DiffJson,
+                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                if (!string.IsNullOrWhiteSpace(pDto?.StagedYpkFileName))
+                    _diyManager.DeleteStagedProposalYpk(pDto.StagedYpkFileName);
+            }
+            catch
+            {
+            }
+        }
+
         if (reloadResult is not null)
             _eventHub.BroadcastEvent("diy.reloaded", reloadResult, RbacPermissions.DashboardView);
 
@@ -953,6 +969,27 @@ public sealed partial class WebControlHost
     {
         try
         {
+            if (string.Equals(proposal.PackageId, "windbot_lua", StringComparison.OrdinalIgnoreCase))
+            {
+                using JsonDocument doc = JsonDocument.Parse(proposal.DiffJson);
+                if (!doc.RootElement.TryGetProperty("windbotLua", out JsonElement wbElem))
+                    return (false, "提案缺少 windbotLua 载荷。");
+
+                string? scriptName = wbElem.TryGetProperty("scriptName", out JsonElement nProp) ? nProp.GetString()?.Trim() : null;
+                string luaSource = wbElem.TryGetProperty("luaSource", out JsonElement sProp) ? (sProp.GetString() ?? string.Empty) : string.Empty;
+                if (string.IsNullOrWhiteSpace(scriptName) || !DiyPackageManager.IsValidPackageId(scriptName))
+                    return (false, "非法 WindBot 脚本名。");
+
+                LuaScriptSecurityAudit luaAudit = DiyPackageManager.AuditLuaScript(luaSource);
+                if (!luaAudit.IsSafe)
+                    return (false, string.Join("; ", luaAudit.Violations));
+
+                string luaDir = Path.Combine(Path.GetFullPath(_serverHost.Server.Options.RootPath), "windbot", "Decks", "Lua");
+                Directory.CreateDirectory(luaDir);
+                File.WriteAllText(Path.Combine(luaDir, $"{scriptName}.lua"), luaSource);
+                return (true, null);
+            }
+
             if (!DiyPackageManager.IsValidPackageId(proposal.PackageId))
                 return (false, $"非法包 ID '{proposal.PackageId}'。");
 

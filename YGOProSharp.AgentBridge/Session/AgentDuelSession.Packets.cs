@@ -93,7 +93,10 @@ public sealed partial class AgentDuelSession
                 _lastError = ex.Message;
             AddEventLocked("与房间的连接已断开。");
             PulseSignalLocked();
+            WakePumpLocked();
         }
+
+        TryCancelPumpNoThrow();
     }
 
     private void HandlePacketReceived(BinaryReader packet)
@@ -280,8 +283,11 @@ public sealed partial class AgentDuelSession
                 case StocMessage.DuelEnd:
                     _state = AgentSessionState.DuelEnded;
                     _pendingPrompt = null;
+                    _lastSubmittedPrompt = null;
                     AddEventLocked("整场对局已结束（STOC_DUEL_END）。");
                     PulseSignalLocked();
+                    WakePumpLocked();
+                    TryCancelPumpNoThrow();
                     break;
 
                 case StocMessage.ErrorMsg:
@@ -444,6 +450,7 @@ public sealed partial class AgentDuelSession
                     _ => "Draw"
                 };
                 _pendingPrompt = null;
+                _lastSubmittedPrompt = null;
                 AddEventLocked($"本局胜负已分：{_duelResult}（reason=0x{reason:X}）。");
                 PulseSignalLocked();
                 break;
@@ -451,7 +458,9 @@ public sealed partial class AgentDuelSession
 
             case GameMessage.Retry:
             {
-                _lastError = "服务端返回 MSG_RETRY（上次动作响应参数不被引擎接受，请重新查看当前待响应提示）。";
+                if (_pendingPrompt is null && _lastSubmittedPrompt is not null)
+                    _pendingPrompt = _lastSubmittedPrompt;
+                _lastError = "服务端返回 MSG_RETRY（上次动作响应参数不被引擎接受，已恢复待响应提示，请重新选择合法参数）。";
                 AddEventLocked(_lastError);
                 PulseSignalLocked();
                 break;
@@ -473,6 +482,7 @@ public sealed partial class AgentDuelSession
                 _currentTurnPlayer = GetLocalPlayer(packet.ReadByte());
                 _teammateSurrenderPending = false;
                 _echoedChainSignature = null;
+                _lastSubmittedPrompt = null;
                 _lastError = null;
                 AddEventLocked($"=== 第 {_turnCount} 回合（{(_currentTurnPlayer == 0 ? "我方回合" : "对方回合")}）===");
                 break;
@@ -483,6 +493,7 @@ public sealed partial class AgentDuelSession
                 _phase = (DuelPhase)packet.ReadInt16();
                 _selectHint = 0;
                 _echoedChainSignature = null;
+                _lastSubmittedPrompt = null;
                 _lastError = null;
                 AddEventLocked($"进入阶段：{_phase}");
                 break;
@@ -681,6 +692,97 @@ public sealed partial class AgentDuelSession
                 break;
             }
 
+            case GameMessage.ShuffleExtra:
+            {
+                int p = GetLocalPlayer(packet.ReadByte());
+                int count = packet.ReadByte();
+                SideTracker side = GetSide(p);
+                for (int i = 0; i < count; i++)
+                {
+                    int code = packet.ReadInt32();
+                    if (i < side.Extra.Count)
+                        side.Extra[i].Code = code;
+                }
+                break;
+            }
+
+            case GameMessage.ShuffleSetCard:
+            {
+                CardLocation loc = (CardLocation)packet.ReadByte();
+                int count = packet.ReadByte();
+                TrackedCard?[] moved = new TrackedCard?[count];
+                for (int i = 0; i < count; i++)
+                {
+                    int con = GetLocalPlayer(packet.ReadByte());
+                    packet.ReadByte();
+                    int seq = packet.ReadByte();
+                    packet.ReadByte();
+                    moved[i] = GetSide(con).RemoveCard(loc, seq);
+                    if (moved[i] is not null)
+                        moved[i]!.Code = 0;
+                }
+                for (int i = 0; i < count; i++)
+                {
+                    int con = GetLocalPlayer(packet.ReadByte());
+                    packet.ReadByte();
+                    int seq = packet.ReadByte();
+                    int pos = packet.ReadByte();
+                    if (seq >= 0 && moved[i] is not null)
+                        GetSide(con).AddCard(loc, seq, pos, moved[i]!);
+                }
+                break;
+            }
+
+            case GameMessage.SwapGraveDeck:
+            {
+                int p = GetLocalPlayer(packet.ReadByte());
+                SideTracker side = GetSide(p);
+                List<TrackedCard> oldGrave = side.Grave.ToList();
+                List<TrackedCard> oldDeck = side.Deck.ToList();
+                side.Deck.Clear();
+                side.Grave.Clear();
+                for (int i = 0; i < oldGrave.Count; i++)
+                {
+                    TrackedCard c = oldGrave[i];
+                    c.Location = CardLocation.Deck;
+                    c.Sequence = i;
+                    c.Code = 0;
+                    side.Deck.Add(c);
+                }
+                for (int i = 0; i < oldDeck.Count; i++)
+                {
+                    TrackedCard c = oldDeck[i];
+                    c.Location = CardLocation.Grave;
+                    c.Sequence = i;
+                    side.Grave.Add(c);
+                }
+                break;
+            }
+
+            case GameMessage.Swap:
+            {
+                int code1 = packet.ReadInt32();
+                int c1 = GetLocalPlayer(packet.ReadByte());
+                CardLocation l1 = (CardLocation)packet.ReadByte();
+                int s1 = packet.ReadByte();
+                int p1 = packet.ReadByte();
+                int code2 = packet.ReadInt32();
+                int c2 = GetLocalPlayer(packet.ReadByte());
+                CardLocation l2 = (CardLocation)packet.ReadByte();
+                int s2 = packet.ReadByte();
+                int p2 = packet.ReadByte();
+
+                TrackedCard card1 = GetSide(c1).RemoveCard(l1, s1) ?? new TrackedCard { Code = code1 };
+                TrackedCard card2 = GetSide(c2).RemoveCard(l2, s2) ?? new TrackedCard { Code = code2 };
+                if (code1 != 0)
+                    card1.Code = code1;
+                if (code2 != 0)
+                    card2.Code = code2;
+                GetSide(c2).AddCard(l2, s2, p2, card1);
+                GetSide(c1).AddCard(l1, s1, p1, card2);
+                break;
+            }
+
             case GameMessage.Chaining:
             {
                 int code = packet.ReadInt32();
@@ -865,6 +967,7 @@ public sealed partial class AgentDuelSession
                 break;
 
             case GameMessage.AnnounceCard:
+            case GameMessage.AnnounceCardFilter:
                 ParseAnnounceCardLocked(packet, cardRepo);
                 break;
 

@@ -100,7 +100,7 @@ internal static class McpCatalogContent
         return new ListResourcesResult { Resources = resources };
     }
 
-    public static ReadResourceResult? TryReadResource(string uri, ValidatedMcpToken caller, McpRuntimeDependencies deps)
+    public static async Task<ReadResourceResult?> TryReadResourceAsync(string uri, ValidatedMcpToken caller, McpRuntimeDependencies deps, CancellationToken ct = default)
     {
         string mime = "text/markdown";
         string text;
@@ -131,7 +131,7 @@ internal static class McpCatalogContent
             case "ygopro://replays/recent":
             {
                 mime = "application/json";
-                var recs = deps.Store.ListDuelRecordsAsync(15).GetAwaiter().GetResult();
+                var recs = await deps.Store.ListDuelRecordsAsync(15, cancellationToken: ct).ConfigureAwait(false);
                 var safeList = recs.Select(static r => new
                 {
                     duelId = r.Id,
@@ -159,7 +159,7 @@ internal static class McpCatalogContent
             case "ygopro://decks/evaluations":
             {
                 mime = "application/json";
-                var evals = deps.Store.ListDeckEvaluationsAsync(15).GetAwaiter().GetResult();
+                var evals = await deps.Store.ListDeckEvaluationsAsync(15, cancellationToken: ct).ConfigureAwait(false);
                 text = JsonSerializer.Serialize(evals.Select(Services.DeckAndReplayAppService.FormatDeckEvaluationDto), PrettyJsonOpts);
                 break;
             }

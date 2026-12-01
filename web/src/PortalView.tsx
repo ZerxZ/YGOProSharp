@@ -312,28 +312,60 @@ export function UserPortalApp({
     refreshPortalAuth();
     loadLobby();
     pushLog('YGOProSharp.Portal', '已连接实时决斗大厅工作台，等待对局广播...');
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws/public`);
-    ws.onmessage = (ev) => {
-      try {
-        const parsed = JSON.parse(ev.data);
-        const typeStr = String(parsed.type || 'lobby.sync');
-        const summaryStr =
-          parsed.payload?.summary ||
-          parsed.payload?.message ||
-          parsed.payload?.roomName ||
-          '大厅状态已同步';
-        pushLog(typeStr, String(summaryStr), typeStr.includes('chat') ? 'chat' : 'event');
-      } catch {
-        pushLog('ws.public', '收到大厅状态更新');
-      }
-      loadLobby();
-      if (selectedRoomNameRef.current) {
-        openRoomDetail(selectedRoomNameRef.current, false);
-      }
+
+    let disposed = false;
+    let attempt = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleRefresh = () => {
+      if (debounceTimer) return;
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        if (disposed) return;
+        loadLobby();
+        if (selectedRoomNameRef.current) {
+          openRoomDetail(selectedRoomNameRef.current, false);
+        }
+      }, 280);
     };
-    wsRef.current = ws;
+
+    const connectPublicWs = () => {
+      if (disposed) return;
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${window.location.host}/ws/public`);
+      wsRef.current = ws;
+      ws.onopen = () => {
+        attempt = 0;
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const parsed = JSON.parse(ev.data);
+          const typeStr = String(parsed.type || 'lobby.sync');
+          const evtData = parsed.data ?? parsed.payload;
+          const summaryStr =
+            evtData?.summary ||
+            evtData?.message ||
+            evtData?.roomName ||
+            '大厅状态已同步';
+          pushLog(typeStr, String(summaryStr), typeStr.includes('chat') ? 'chat' : 'event');
+        } catch {
+          pushLog('ws.public', '收到大厅状态更新');
+        }
+        scheduleRefresh();
+      };
+      ws.onclose = () => {
+        if (disposed) return;
+        const delayMs = Math.min(15000, 1000 * Math.pow(2, Math.min(attempt++, 4)));
+        retryTimer = setTimeout(connectPublicWs, delayMs);
+      };
+    };
+
+    connectPublicWs();
     return () => {
+      disposed = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      if (debounceTimer) clearTimeout(debounceTimer);
       wsRef.current?.close();
     };
   }, [loadLobby, openRoomDetail, pushLog, refreshPortalAuth]);

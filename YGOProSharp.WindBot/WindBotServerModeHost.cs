@@ -41,7 +41,12 @@ namespace WindBot
 
             using HttpListener mainServer = new HttpListener();
             mainServer.AuthenticationSchemes = AuthenticationSchemes.Anonymous;
-            mainServer.Prefixes.Add("http://+:" + _serverPort + "/");
+            bool allowRemoteBind = string.Equals(
+                Environment.GetEnvironmentVariable("WINDBOT_ALLOW_REMOTE_HTTP"),
+                "true",
+                StringComparison.OrdinalIgnoreCase);
+            string bindHost = allowRemoteBind ? "+" : "127.0.0.1";
+            mainServer.Prefixes.Add("http://" + bindHost + ":" + _serverPort + "/");
             mainServer.Start();
             using CancellationTokenRegistration registration = cancellationToken.Register(mainServer.Stop);
             Logger.WriteLine("WindBot server start successed.");
@@ -63,6 +68,12 @@ namespace WindBot
                         if (info == null)
                         {
                             context.Response.StatusCode = 400;
+                            continue;
+                        }
+
+                        if (!IsAllowedOutboundHost(info.Host))
+                        {
+                            context.Response.StatusCode = 403;
                             continue;
                         }
 
@@ -111,10 +122,16 @@ namespace WindBot
             if (query == null)
                 return null;
 
+            string rawDeck = query["deck"];
+            string rawDeckFile = query["deckfile"];
+            string rawDialog = query["dialog"];
+            if (IsUnsafeResourceParam(rawDeck) || IsUnsafeResourceParam(rawDeckFile) || IsUnsafeResourceParam(rawDialog))
+                return null;
+
             WindBotInfo info = new WindBotInfo
             {
                 Name = query["name"],
-                Deck = query["deck"],
+                Deck = rawDeck,
                 Host = query["host"]
             };
 
@@ -215,6 +232,50 @@ namespace WindBot
                 return null;
 
             return info;
+        }
+
+        private static bool IsUnsafeResourceParam(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+                return false;
+            return value.Contains("..", StringComparison.Ordinal) ||
+                   Path.IsPathRooted(value) ||
+                   value.IndexOfAny(['/', '\\', ':']) >= 0;
+        }
+
+        private static bool IsAllowedOutboundHost(string rawHost)
+        {
+            if (string.IsNullOrWhiteSpace(rawHost))
+                return false;
+
+            string allowEnv = Environment.GetEnvironmentVariable("WINDBOT_ALLOW_OUTBOUND_HOSTS");
+            if (string.Equals(allowEnv, "*", StringComparison.Ordinal))
+                return true;
+
+            string checkHost = rawHost.Trim();
+            if ((checkHost.StartsWith("ws://", StringComparison.OrdinalIgnoreCase) ||
+                 checkHost.StartsWith("wss://", StringComparison.OrdinalIgnoreCase)) &&
+                Uri.TryCreate(checkHost, UriKind.Absolute, out Uri wsUri))
+            {
+                checkHost = wsUri.Host;
+            }
+
+            if (string.Equals(checkHost, "localhost", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (IPAddress.TryParse(checkHost, out IPAddress ip) && IPAddress.IsLoopback(ip))
+                return true;
+
+            if (!string.IsNullOrWhiteSpace(allowEnv))
+            {
+                foreach (string allowed in allowEnv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (string.Equals(allowed, checkHost, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+
+            return false;
         }
 
         public static IReadOnlyList<WindBotInfo> LoadBotList(string botListPath)

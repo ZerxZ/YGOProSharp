@@ -9,23 +9,17 @@ namespace YGOProSharp.Protocol.Utils
     {
         private const int StackAllocThreshold = 1024;
 
-        // 固定长度 UTF-16 字符串（fixed length UTF-16 string），优先 stackalloc 零堆分配写入。
+        // 固定长度 UTF-16 字符串（fixed length UTF-16 string），优先 stackalloc 零堆分配写入；超长时安全截断不抛异常。
         public static void WriteUnicode(this BinaryWriter writer, string text, int len)
         {
             int byteLength = len * sizeof(char);
             if (byteLength <= 0)
                 return;
 
-            ReadOnlySpan<char> source = text.AsSpan();
+            ReadOnlySpan<char> source = (text ?? string.Empty).AsSpan();
             int maxChars = Math.Max(0, len - 1);
             if (source.Length > maxChars)
-            {
-#if DEBUG
-                throw new ArgumentException("String '" + text + "' is too long for fixed length " + len + ".");
-#else
                 source = source[..maxChars];
-#endif
-            }
 
             byte[]? rented = byteLength > StackAllocThreshold ? ArrayPool<byte>.Shared.Rent(byteLength) : null;
             try
@@ -43,22 +37,16 @@ namespace YGOProSharp.Protocol.Utils
             }
         }
 
-        // 可变长度 UTF-16 字符串（variable length UTF-16 string），含结尾 '\0'。
+        // 可变长度 UTF-16 字符串（variable length UTF-16 string），含结尾 '\0'；超长时安全截断不抛异常。
         public static void WriteUnicodeAutoLength(this BinaryWriter writer, string text, int maxlen)
         {
             if (maxlen <= 0)
                 return;
 
-            ReadOnlySpan<char> source = text.AsSpan();
+            ReadOnlySpan<char> source = (text ?? string.Empty).AsSpan();
             int maxChars = maxlen - 1;
             if (source.Length > maxChars)
-            {
-#if DEBUG
-                throw new ArgumentException("String '" + text + "' is too long for max length " + maxlen + ".");
-#else
                 source = source[..maxChars];
-#endif
-            }
 
             int byteLength = (source.Length + 1) * sizeof(char);
             byte[]? rented = byteLength > StackAllocThreshold ? ArrayPool<byte>.Shared.Rent(byteLength) : null;
@@ -125,15 +113,11 @@ namespace YGOProSharp.Protocol.Utils
                 Span<byte> buffer = rented is not null ? rented.AsSpan(0, byteLength) : stackalloc byte[byteLength];
                 buffer.Clear();
 
-                ReadOnlySpan<char> source = text.AsSpan();
+                ReadOnlySpan<char> source = (text ?? string.Empty).AsSpan();
                 int maxPayload = byteLength - 1;
                 if (!source.IsEmpty && maxPayload > 0)
                 {
                     int encodedCount = Encoding.UTF8.GetByteCount(source);
-#if DEBUG
-                    if (encodedCount > maxPayload)
-                        throw new ArgumentException("String '" + text + "' is too long for fixed UTF-8 length " + byteLength + ".");
-#endif
                     if (encodedCount <= maxPayload)
                     {
                         Encoding.UTF8.GetBytes(source, buffer[..maxPayload]);

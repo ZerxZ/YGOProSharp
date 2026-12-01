@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using WindBot.Game.AI.Lua;
+using WindBot.Game.AI.Polyglot;
 using YGOProSharp.Abstractions.Scripting;
 using YGOProSharp.Core.Cards;
 
@@ -8,9 +9,26 @@ namespace WindBot;
 public sealed class WindBotRuntimeOptions
 {
     public INamedCardRepository CardRepository { get; init; } = EmptyNamedCardRepository.Instance;
+
+    /// <summary>
+    /// 可选的多语种卡片库映射（键为 <c>zh-CN</c>、<c>zh-TW</c>、<c>ja-JP</c>、<c>en-US</c>、<c>ko-KR</c> 等区域标识），
+    /// 允许同一进程内的不同 Bot 按各自 <see cref="WindBotInfo.Locale"/> 输出对应语言的卡名与提示。
+    /// </summary>
+    public IReadOnlyDictionary<string, INamedCardRepository> LocalizedCardRepositories { get; init; }
+
     public int TickDelayMilliseconds { get; init; } = 30;
     public WindBotInfo DefaultBot { get; init; } = new WindBotInfo();
     public Random Random { get; init; }
+
+    /// <summary>
+    /// 可选的多语言卡组 AI 执行器提供者列表（如跨进程 JSON-RPC、Python/TS/Go/Wasm 等外部执行器）。
+    /// </summary>
+    public IReadOnlyList<IDeckExecutorProvider> ExecutorProviders { get; init; }
+
+    /// <summary>
+    /// 当多语言扩展卡组与内置 C# 卡组同名时，是否默认优先使用扩展执行器。
+    /// </summary>
+    public bool PreferExternalDecks { get; init; }
 
     /// <summary>
     /// 可选的泛用 Lua 运行时实现（如外部适配的 XLua、MoonSharp、NLua、Lua-CSharp）。

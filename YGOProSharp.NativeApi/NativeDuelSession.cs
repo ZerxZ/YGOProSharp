@@ -41,27 +41,45 @@ public sealed class NativeDuelSession : IDuelSession
 
     public void InitPlayers(int startLp, int startHand, int drawCount)
     {
-        ThrowIfDisposed();
-        OcgCoreImports.SetPlayerInfo(_handle, 0, startLp, startHand, drawCount);
-        OcgCoreImports.SetPlayerInfo(_handle, 1, startLp, startHand, drawCount);
+        lock (NativeOcgRuntime.NativeCallGate)
+        {
+            ThrowIfDisposed();
+            using (_runtime.EnterCallScope())
+            {
+                OcgCoreImports.SetPlayerInfo(_handle, 0, startLp, startHand, drawCount);
+                OcgCoreImports.SetPlayerInfo(_handle, 1, startLp, startHand, drawCount);
+            }
+        }
     }
 
     public void AddCard(int cardId, int owner, CardLocation location)
     {
-        ThrowIfDisposed();
-        OcgCoreImports.NewCard(_handle, (uint)cardId, (byte)owner, (byte)owner, (byte)location, 0, (byte)CardPosition.FaceDownDefence);
+        lock (NativeOcgRuntime.NativeCallGate)
+        {
+            ThrowIfDisposed();
+            using (_runtime.EnterCallScope())
+                OcgCoreImports.NewCard(_handle, (uint)cardId, (byte)owner, (byte)owner, (byte)location, 0, (byte)CardPosition.FaceDownDefence);
+        }
     }
 
     public void AddTagCard(int cardId, int owner, CardLocation location)
     {
-        ThrowIfDisposed();
-        OcgCoreImports.NewTagCard(_handle, (uint)cardId, (byte)owner, (byte)location);
+        lock (NativeOcgRuntime.NativeCallGate)
+        {
+            ThrowIfDisposed();
+            using (_runtime.EnterCallScope())
+                OcgCoreImports.NewTagCard(_handle, (uint)cardId, (byte)owner, (byte)location);
+        }
     }
 
     public void Start(int options)
     {
-        ThrowIfDisposed();
-        OcgCoreImports.StartDuel(_handle, (uint)options);
+        lock (NativeOcgRuntime.NativeCallGate)
+        {
+            ThrowIfDisposed();
+            using (_runtime.EnterCallScope())
+                OcgCoreImports.StartDuel(_handle, (uint)options);
+        }
     }
 
     public unsafe int Process()
@@ -71,22 +89,44 @@ public sealed class NativeDuelSession : IDuelSession
         int fail = 0;
         while (true)
         {
-            uint processResult = OcgCoreImports.Process(_handle);
-            int length = (int)(processResult & 0xFFFF);
+            uint processResult;
+            int length;
+            lock (NativeOcgRuntime.NativeCallGate)
+            {
+                ThrowIfDisposed();
+                using (_runtime.EnterCallScope())
+                {
+                    processResult = OcgCoreImports.Process(_handle);
+                    length = (int)(processResult & OcgCoreConstants.ProcessorBufferLenMask);
+
+                    if (length > 0)
+                    {
+                        if (length > _messageBuffer.Length)
+                            throw new InvalidOperationException($"Native message length {length} exceeds buffer size {_messageBuffer.Length}.");
+
+                        fixed (byte* buffer = _messageBuffer)
+                            OcgCoreImports.GetMessage(_handle, buffer);
+                    }
+                }
+            }
+
+            bool isEnd = (processResult & OcgCoreConstants.ProcessorEndFlag) != 0;
 
             if (length > 0)
             {
-                if (length > _messageBuffer.Length)
-                    throw new InvalidOperationException($"Native message length {length} exceeds buffer size {_messageBuffer.Length}.");
-
                 fail = 0;
-                fixed (byte* buffer = _messageBuffer)
-                    OcgCoreImports.GetMessage(_handle, buffer);
 
                 // message 解释交回核心层 GameAnalyser；本类只管理 native buffer。
+                // 注意：当 GameAnalyser 内联自动响应（如空连锁 SetResponse(-1) 返回 0）时，必须继续循环调用 Process 推进状态机！
                 int result = HandleMessages(_messageBuffer.AsMemory(0, length));
                 if (result != 0)
-                    return result;
+                    return isEnd && result == 1 ? 2 : result;
+                if (isEnd)
+                    return 2;
+            }
+            else if (isEnd)
+            {
+                return 2;
             }
             else if (++fail == 10)
             {
@@ -97,73 +137,109 @@ public sealed class NativeDuelSession : IDuelSession
 
     public void SetResponse(int response)
     {
-        ThrowIfDisposed();
-        OcgCoreImports.SetResponseInt(_handle, response);
+        lock (NativeOcgRuntime.NativeCallGate)
+        {
+            ThrowIfDisposed();
+            using (_runtime.EnterCallScope())
+                OcgCoreImports.SetResponseInt(_handle, response);
+        }
     }
 
     public unsafe void SetResponse(ReadOnlySpan<byte> response)
     {
-        ThrowIfDisposed();
-        if (!TryCopyResponse(response, _responseBuffer))
-            return;
+        lock (NativeOcgRuntime.NativeCallGate)
+        {
+            ThrowIfDisposed();
+            if (!TryCopyResponse(response, _responseBuffer))
+                return;
 
-        fixed (byte* buffer = _responseBuffer)
-            OcgCoreImports.SetResponseBytes(_handle, buffer);
+            using (_runtime.EnterCallScope())
+            fixed (byte* buffer = _responseBuffer)
+                OcgCoreImports.SetResponseBytes(_handle, buffer);
+        }
     }
 
     public int QueryFieldCount(int player, CardLocation location)
     {
-        ThrowIfDisposed();
-        return OcgCoreImports.QueryFieldCount(_handle, (byte)player, (byte)location);
+        lock (NativeOcgRuntime.NativeCallGate)
+        {
+            ThrowIfDisposed();
+            using (_runtime.EnterCallScope())
+                return OcgCoreImports.QueryFieldCount(_handle, (byte)player, (byte)location);
+        }
     }
 
     public unsafe int QueryFieldCard(int player, CardLocation location, Span<byte> destination, int flag = 0xFFFFFF & ~(int)Query.ReasonCard, bool useCache = false)
     {
-        ThrowIfDisposed();
+        lock (NativeOcgRuntime.NativeCallGate)
+        {
+            ThrowIfDisposed();
 
-        int length;
-        fixed (byte* buffer = _queryBuffer)
-            length = OcgCoreImports.QueryFieldCard(_handle, (byte)player, (byte)location, (uint)flag, buffer, useCache ? 1 : 0);
+            int length;
+            using (_runtime.EnterCallScope())
+            fixed (byte* buffer = _queryBuffer)
+            {
+                Array.Clear(_queryBuffer);
+                length = OcgCoreImports.QueryFieldCard(_handle, (byte)player, (byte)location, (uint)flag, buffer, useCache ? 1 : 0);
+            }
 
-        CopyQueryResult(_queryBuffer, length, destination, nameof(QueryFieldCard));
-        return length;
+            CopyQueryResult(_queryBuffer, length, destination, nameof(QueryFieldCard));
+            return length;
+        }
     }
 
     public unsafe int QueryCard(int player, int location, int sequence, Span<byte> destination, int flag = 0xFFFFFF & ~(int)Query.ReasonCard, bool useCache = false)
     {
-        ThrowIfDisposed();
+        lock (NativeOcgRuntime.NativeCallGate)
+        {
+            ThrowIfDisposed();
 
-        int length;
-        fixed (byte* buffer = _queryBuffer)
-            length = OcgCoreImports.QueryCard(_handle, (byte)player, (byte)location, (byte)sequence, (uint)flag, buffer, useCache ? 1 : 0);
+            int length;
+            using (_runtime.EnterCallScope())
+            fixed (byte* buffer = _queryBuffer)
+            {
+                Array.Clear(_queryBuffer, 0, Math.Min(1024, _queryBuffer.Length));
+                length = OcgCoreImports.QueryCard(_handle, (byte)player, (byte)location, (byte)sequence, (uint)flag, buffer, useCache ? 1 : 0);
+            }
 
-        CopyQueryResult(_queryBuffer, length, destination, nameof(QueryCard));
-        return length;
+            CopyQueryResult(_queryBuffer, length, destination, nameof(QueryCard));
+            return length;
+        }
     }
 
     public unsafe int QueryFieldInfo(Span<byte> destination)
     {
-        ThrowIfDisposed();
-        if (destination.Length < OcgCoreConstants.FieldInfoLength)
-            throw new ArgumentException($"Destination buffer must be at least {OcgCoreConstants.FieldInfoLength} bytes.", nameof(destination));
+        lock (NativeOcgRuntime.NativeCallGate)
+        {
+            ThrowIfDisposed();
 
-        fixed (byte* buffer = _queryBuffer)
-            OcgCoreImports.QueryFieldInfo(_handle, buffer);
+            int length;
+            using (_runtime.EnterCallScope())
+            fixed (byte* buffer = _queryBuffer)
+            {
+                Array.Clear(_queryBuffer, 0, Math.Min(OcgCoreConstants.FieldInfoLength, _queryBuffer.Length));
+                length = OcgCoreImports.QueryFieldInfo(_handle, buffer);
+            }
 
-        _queryBuffer.AsSpan(0, OcgCoreConstants.FieldInfoLength).CopyTo(destination);
-        return OcgCoreConstants.FieldInfoLength;
+            CopyQueryResult(_queryBuffer, length, destination, nameof(QueryFieldInfo));
+            return length;
+        }
     }
 
     public int PreloadScript(string scriptName)
     {
-        ThrowIfDisposed();
-        try
+        lock (NativeOcgRuntime.NativeCallGate)
         {
-            return OcgCoreImports.PreloadScript(_handle, scriptName);
-        }
-        catch (Exception exception) when (NativeOcgErrors.IsNativeRuntimeFailure(exception))
-        {
-            throw NativeOcgErrors.CreateRuntimeFailure(exception);
+            ThrowIfDisposed();
+            try
+            {
+                using (_runtime.EnterCallScope())
+                    return OcgCoreImports.PreloadScript(_handle, scriptName);
+            }
+            catch (Exception exception) when (NativeOcgErrors.IsNativeRuntimeFailure(exception))
+            {
+                throw NativeOcgErrors.CreateRuntimeFailure(exception);
+            }
         }
     }
 
@@ -174,28 +250,39 @@ public sealed class NativeDuelSession : IDuelSession
 
     public void Dispose()
     {
-        if (_disposed)
-            return;
+        lock (NativeOcgRuntime.NativeCallGate)
+        {
+            if (_disposed)
+                return;
 
-        _disposed = true;
-        // 释放 handle 前先 unregister，避免滞后的 native callback 解析到已释放 session。
-        _runtime.Unregister(NativeHandle);
-        _handle.Dispose();
+            _disposed = true;
+            // 释放 handle 前先 unregister，避免滞后的 native callback 解析到已释放 session。
+            _runtime.Unregister(NativeHandle);
+            _handle.Dispose();
+        }
     }
 
     internal unsafe void OnMessage(uint messageType)
     {
-        ThrowIfDisposed();
+        byte[] snapshot;
+        lock (NativeOcgRuntime.NativeCallGate)
+        {
+            if (_disposed)
+                return;
 
-        fixed (byte* buffer = _logBuffer)
-            OcgCoreImports.GetLogMessage(_handle, buffer);
+            Array.Clear(_logBuffer);
+            fixed (byte* buffer = _logBuffer)
+                OcgCoreImports.GetLogMessage(_handle, buffer);
 
-        ReadOnlySpan<byte> messageBytes = _logBuffer;
-        int terminator = messageBytes.IndexOf((byte)0);
-        if (terminator >= 0)
-            messageBytes = messageBytes[..terminator];
+            ReadOnlySpan<byte> messageBytes = _logBuffer;
+            int terminator = messageBytes.IndexOf((byte)0);
+            if (terminator >= 0)
+                messageBytes = messageBytes[..terminator];
 
-        _errorHandler?.Invoke(Encoding.UTF8.GetString(messageBytes));
+            snapshot = messageBytes.ToArray();
+        }
+
+        _errorHandler?.Invoke(Encoding.UTF8.GetString(snapshot));
     }
 
     public static bool TryCopyResponse(ReadOnlySpan<byte> response, Span<byte> destination)

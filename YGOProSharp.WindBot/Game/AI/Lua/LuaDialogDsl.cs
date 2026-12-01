@@ -502,10 +502,7 @@ namespace WindBot.Game.AI.Lua
 
         internal static string NormalizeLocale(string locale)
         {
-            if (string.IsNullOrWhiteSpace(locale))
-                return null;
-
-            return locale.Trim().Replace('_', '-');
+            return WindBotLocalization.NormalizeLocale(locale);
         }
 
         /// <summary>

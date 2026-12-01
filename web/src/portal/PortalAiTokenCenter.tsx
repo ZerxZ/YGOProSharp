@@ -156,20 +156,23 @@ export function PortalAiTokenCenter({
   };
 
   const mcpUrl = `${window.location.origin}/mcp`;
-  const directMcpUrl = `${mcpUrl}?key=${newlyIssuedRaw ? encodeURIComponent(newlyIssuedRaw) : '<粘贴你的_ygp_mcp_Token>'}`;
+  const tokenPlaceholder = newlyIssuedRaw || '<粘贴你的_ygp_mcp_Token>';
   const mcpConfigJson = JSON.stringify(
     {
       mcpServers: {
         ygoprosharp: {
           type: 'streamable-http',
-          url: directMcpUrl
+          url: mcpUrl,
+          headers: {
+            Authorization: `Bearer ${tokenPlaceholder}`
+          }
         }
       }
     },
     null,
     2
   );
-  const claudeCliCmd = `claude mcp add --transport http ygoprosharp "${directMcpUrl}"`;
+  const claudeCliCmd = `claude mcp add --transport http ygoprosharp "${mcpUrl}" --header "Authorization: Bearer ${tokenPlaceholder}"`;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start text-xs animate-fade-in">
@@ -272,8 +275,8 @@ export function PortalAiTokenCenter({
                   令牌签发成功（明文仅展示一次，请立即复制保存）
                 </Alert.Title>
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-lg bg-background border border-border font-mono text-[11px]">
-                  <span className="break-all text-emerald-400">{directMcpUrl}</span>
-                  <QuickCopyPill text={directMcpUrl} label="复制直连 URL" onCopied={() => notify('已复制 MCP 直连 URL')} />
+                  <span className="break-all text-emerald-400">Authorization: Bearer {newlyIssuedRaw}</span>
+                  <QuickCopyPill text={mcpConfigJson} label="复制 MCP JSON" onCopied={() => notify('已复制标准 Bearer MCP 配置 JSON')} />
                 </div>
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 font-mono text-[11px] text-muted">
                   <span className="break-all">纯 Token: {newlyIssuedRaw}</span>
@@ -415,7 +418,7 @@ export function PortalAiTokenCenter({
           <div className="font-bold text-sm flex items-center gap-1.5">
             <Terminal className="w-4 h-4 text-emerald-400" /> 外部 AI 客户端接入向导
           </div>
-          <QuickCopyPill text={directMcpUrl} label="复制直连 URL" onCopied={() => notify('已复制 streamable-http URL')} />
+          <QuickCopyPill text={mcpConfigJson} label="复制 MCP JSON" onCopied={() => notify('已复制标准 Bearer MCP JSON')} />
         </div>
 
         <Tabs

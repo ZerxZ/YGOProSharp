@@ -44,6 +44,18 @@ namespace WindBot.Game
             _dialogs?.Dispose();
         }
 
+        public Dialogs Dialogs => _dialogs;
+
+        private string ResolveDialogCardName(ClientCard card, bool allowFacedownFallback = false)
+        {
+            if (card == null || card.Id <= 0)
+                return allowFacedownFallback ? _dialogs.FacedownMonsterName : null;
+
+            return Game != null
+                ? Game.ResolveCardName(card.Id, card.Name)
+                : (card.Name ?? $"#{card.Id}");
+        }
+
         private void CheckSurrender()
         {
             foreach (CardExecutor exec in Executor.Executors)
@@ -185,7 +197,7 @@ namespace WindBot.Game
         /// </summary>
         public void OnDirectAttack(ClientCard card)
         {
-            _dialogs.SendOnDirectAttack(card.Name);
+            _dialogs.SendOnDirectAttack(ResolveDialogCardName(card));
             CheckSurrender();
         }
 
@@ -306,7 +318,7 @@ namespace WindBot.Game
                     ClientCard card = battle.ActivableCards[i];
                     if (ShouldExecute(exec, card, ExecutorType.Activate, battle.ActivableDescs[i]))
                     {
-                        _dialogs.SendChaining(card.Name);
+                        _dialogs.SendChaining(ResolveDialogCardName(card));
                         return new BattlePhaseAction(BattlePhaseAction.BattleAction.Activate, card.ActionIndex);
                     }
                 }
@@ -518,7 +530,7 @@ namespace WindBot.Game
                     ClientCard card = cards[i];
                     if (ShouldExecute(exec, card, ExecutorType.Activate, descs[i], timing))
                     {
-                        _dialogs.SendChaining(card.Name);
+                        _dialogs.SendChaining(ResolveDialogCardName(card));
                         return i;
                     }
                 }
@@ -528,7 +540,7 @@ namespace WindBot.Game
                 if (forces[i])
                 {
                     // If the card is forced, we have to activate it.
-                    _dialogs.SendChaining(cards[i].Name);
+                    _dialogs.SendChaining(ResolveDialogCardName(cards[i]));
                     return i;
                 }
             }
@@ -626,7 +638,7 @@ namespace WindBot.Game
                     ClientCard card = main.ActivableCards[i];
                     if (ShouldExecute(exec, card, ExecutorType.Activate, main.ActivableDescs[i]))
                     {
-                        _dialogs.SendActivate(card.Name);
+                        _dialogs.SendActivate(ResolveDialogCardName(card));
                         return new MainPhaseAction(MainPhaseAction.MainAction.Activate, card.ActionActivateIndex[main.ActivableDescs[i]]);
                     }
                 }
@@ -652,7 +664,7 @@ namespace WindBot.Game
                         _selectingPendulumSummon = card.HasType(CardType.Pendulum)
                             && (card == leftScale || card == rightScale);
                         if (!_selectingPendulumSummon)
-                            _dialogs.SendSummon(card.Name);
+                            _dialogs.SendSummon(ResolveDialogCardName(card));
                         return new MainPhaseAction(MainPhaseAction.MainAction.SpSummon, card.ActionIndex);
                     }
                 }
@@ -660,7 +672,7 @@ namespace WindBot.Game
                 {
                     if (ShouldExecute(exec, card, ExecutorType.Summon))
                     {
-                        _dialogs.SendSummon(card.Name);
+                        _dialogs.SendSummon(ResolveDialogCardName(card));
                         return new MainPhaseAction(MainPhaseAction.MainAction.Summon, card.ActionIndex);
                     }
                     if (ShouldExecute(exec, card, ExecutorType.SummonOrSet))
@@ -670,7 +682,7 @@ namespace WindBot.Game
                             _dialogs.SendSetMonster();
                             return new MainPhaseAction(MainPhaseAction.MainAction.SetMonster, card.ActionIndex);
                         }
-                        _dialogs.SendSummon(card.Name);
+                        _dialogs.SendSummon(ResolveDialogCardName(card));
                         return new MainPhaseAction(MainPhaseAction.MainAction.Summon, card.ActionIndex);
                     }
                 }
@@ -1578,14 +1590,15 @@ namespace WindBot.Game
 
         public BattlePhaseAction Attack(ClientCard attacker, ClientCard defender)
         {
+            string attackerName = ResolveDialogCardName(attacker);
             if (defender != null)
             {
-                string cardName = defender.Name ?? "monster";
-                _dialogs.SendAttack(attacker.Name, cardName);
+                string cardName = ResolveDialogCardName(defender) ?? "monster";
+                _dialogs.SendAttack(attackerName, cardName);
             }
             else
             {
-                _dialogs.SendDirectAttack(attacker.Name);
+                _dialogs.SendDirectAttack(attackerName);
             }
             _pendingAttacker = attacker;
             _pendingAttackTarget = defender;

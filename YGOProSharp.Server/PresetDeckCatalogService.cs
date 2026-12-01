@@ -55,10 +55,7 @@ public sealed class PresetDeckCatalogService
         if (room is null)
             return (null, true, true, true, false);
 
-        int region = room.Region;
-        bool ocg = region != 1;
-        bool tcg = region != 0;
-        bool allowCustom = region >= 3;
+        (bool ocg, bool tcg, bool allowCustom) = DefaultDeckValidator.ResolveRegionFlags(room.Region);
         return (room.Banlist, ocg, tcg, allowCustom, room.NoCheckDeck);
     }
 

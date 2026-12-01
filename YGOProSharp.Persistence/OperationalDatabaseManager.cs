@@ -1,6 +1,5 @@
 using System.Data.Common;
 using System.Diagnostics;
-using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -124,13 +123,20 @@ public sealed class OperationalDatabaseManager
         {
             PanelUserEntity firstAdmin = await db.PanelUsers
                 .Include(u => u.UserRoles)
+                .ThenInclude(ur => ur.Role)
                 .Where(u => u.Enabled && u.UserRoles.Any(ur => ur.Role.Code == BuiltInRoleCodes.SuperAdmin))
                 .OrderBy(u => u.CreatedAt)
                 .FirstAsync(cancellationToken)
                 .ConfigureAwait(false);
 
-            if (string.IsNullOrWhiteSpace(explicitAdminUser) && string.IsNullOrWhiteSpace(configuredPassword))
+            // 已有超级管理员时：若未显式传入重置密码，且用户名未指定或仅为默认占位值 "admin"，则绝不篡改现有超管也不提权同名普通玩家！
+            if (string.IsNullOrWhiteSpace(configuredPassword) &&
+                (string.IsNullOrWhiteSpace(explicitAdminUser) ||
+                 string.Equals(explicitAdminUser.Trim(), "admin", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(explicitAdminUser.Trim(), firstAdmin.Username, StringComparison.OrdinalIgnoreCase)))
+            {
                 return new BootstrapAdminResult(false, firstAdmin.Username, null, firstAdmin.MustChangePassword);
+            }
 
             PanelUserEntity targetAdmin = firstAdmin;
             if (!string.IsNullOrWhiteSpace(explicitAdminUser))
@@ -139,11 +145,21 @@ public sealed class OperationalDatabaseManager
                 string normTarget = trimmedTarget.ToLowerInvariant();
                 PanelUserEntity? matchedByName = await db.PanelUsers
                     .Include(u => u.UserRoles)
+                    .ThenInclude(ur => ur.Role)
                     .FirstOrDefaultAsync(u => u.NormalizedUsername == normTarget, cancellationToken)
                     .ConfigureAwait(false);
 
                 if (matchedByName is not null && matchedByName.Id != firstAdmin.Id)
                 {
+                    bool matchedIsAlreadySuperAdmin = matchedByName.UserRoles.Any(ur => ur.Role?.Code == BuiltInRoleCodes.SuperAdmin);
+                    if (!matchedIsAlreadySuperAdmin && string.IsNullOrWhiteSpace(configuredPassword))
+                    {
+                        _logger.LogWarning(
+                            "Refused to elevate existing non-admin account '{TargetUser}' to super_admin without an explicit bootstrap password.",
+                            trimmedTarget);
+                        return new BootstrapAdminResult(false, firstAdmin.Username, null, firstAdmin.MustChangePassword);
+                    }
+
                     targetAdmin = matchedByName;
                     targetAdmin.Enabled = true;
                     if (superAdminRole is not null && targetAdmin.UserRoles.All(ur => ur.RoleId != superAdminRole.Id))
@@ -307,6 +323,22 @@ public sealed class OperationalDatabaseManager
         }
 
         await db.Database.MigrateAsync(ct).ConfigureAwait(false);
+        await EnsureFilteredSoftDeleteIndexesAsync(db, ct).ConfigureAwait(false);
+    }
+
+    private static async Task EnsureFilteredSoftDeleteIndexesAsync(OperationalDbContext db, CancellationToken ct)
+    {
+        const string sql = """
+            DROP INDEX IF EXISTS "IX_panel_roles_Code";
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_panel_roles_Code" ON "panel_roles" ("Code") WHERE "DeletedAt" IS NULL;
+            DROP INDEX IF EXISTS "IX_panel_users_NormalizedUsername";
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_panel_users_NormalizedUsername" ON "panel_users" ("NormalizedUsername") WHERE "DeletedAt" IS NULL;
+            DROP INDEX IF EXISTS "IX_player_profiles_NormalizedName";
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_player_profiles_NormalizedName" ON "player_profiles" ("NormalizedName") WHERE "DeletedAt" IS NULL;
+            DROP INDEX IF EXISTS "IX_tournament_decks_TournamentTag_NormalizedPlayerName";
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_tournament_decks_TournamentTag_NormalizedPlayerName" ON "tournament_decks" ("TournamentTag", "NormalizedPlayerName") WHERE "DeletedAt" IS NULL;
+            """;
+        await db.Database.ExecuteSqlRawAsync(sql, ct).ConfigureAwait(false);
     }
 
     private static async Task<bool> TableExistsAsync(OperationalDbContext db, string tableName, CancellationToken ct)
@@ -318,9 +350,13 @@ public sealed class OperationalDatabaseManager
         try
         {
             await using DbCommand cmd = conn.CreateCommand();
+            DbParameter param = cmd.CreateParameter();
+            param.ParameterName = "@t";
+            param.Value = tableName;
+            cmd.Parameters.Add(param);
             cmd.CommandText = db.Database.IsSqlite()
-                ? $"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '{tableName}' LIMIT 1;"
-                : $"SELECT 1 FROM information_schema.tables WHERE table_name = '{tableName}' LIMIT 1;";
+                ? "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = @t LIMIT 1;"
+                : "SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = @t LIMIT 1;";
             object? res = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
             return res is not null && res != DBNull.Value;
         }
@@ -416,26 +452,35 @@ public sealed class OperationalDatabaseManager
         if (options.DbProvider != OperationalDbProvider.Sqlite)
             return options.ConnectionString;
 
-        SqliteConnectionStringBuilder builder = new(options.ConnectionString);
-        if (!string.IsNullOrWhiteSpace(builder.DataSource) &&
-            !string.Equals(builder.DataSource, ":memory:", StringComparison.OrdinalIgnoreCase) &&
-            builder.Mode != SqliteOpenMode.Memory)
+        DbConnectionStringBuilder builder = new()
         {
-            string fullPath = Path.GetFullPath(builder.DataSource);
+            ConnectionString = options.ConnectionString
+        };
+
+        string? dataSource = TryGetConnValue(builder, "Data Source") ?? TryGetConnValue(builder, "DataSource");
+        string? mode = TryGetConnValue(builder, "Mode");
+        if (!string.IsNullOrWhiteSpace(dataSource) &&
+            !string.Equals(dataSource, ":memory:", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(mode, "Memory", StringComparison.OrdinalIgnoreCase))
+        {
+            string fullPath = Path.GetFullPath(dataSource);
             string? dir = Path.GetDirectoryName(fullPath);
             if (!string.IsNullOrWhiteSpace(dir))
                 Directory.CreateDirectory(dir);
-            builder.DataSource = fullPath;
+            builder["Data Source"] = fullPath;
         }
 
-        if (!options.ConnectionString.Contains("Pooling=", StringComparison.OrdinalIgnoreCase))
-            builder.Pooling = false;
+        if (TryGetConnValue(builder, "Pooling") is null)
+            builder["Pooling"] = "False";
 
-        if (builder.DefaultTimeout <= 0)
-            builder.DefaultTimeout = 5;
+        if (TryGetConnValue(builder, "Default Timeout") is null && TryGetConnValue(builder, "DefaultTimeout") is null)
+            builder["Default Timeout"] = 5;
 
-        return builder.ToString();
+        return builder.ConnectionString;
     }
+
+    private static string? TryGetConnValue(DbConnectionStringBuilder builder, string key) =>
+        builder.TryGetValue(key, out object? val) && val is not null ? val.ToString() : null;
 
     private static DbContextOptions<OperationalDbContext> BuildDbContextOptions(
         OperationalDbProvider provider,

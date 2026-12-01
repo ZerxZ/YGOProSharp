@@ -209,12 +209,15 @@ public sealed class ReloadableScriptProvider : IScriptProvider, IDisposable
 
     public event Action<long>? Reloaded;
 
+    private const int MaxRetainedRetiredGenerations = 1;
+
     public long Reload(IScriptProvider nextProvider, bool disposePreviousImmediately = false)
     {
         ArgumentNullException.ThrowIfNull(nextProvider);
 
         IScriptProvider previous;
         long nextVersion;
+        List<IDisposable>? overflowRetired = null;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -225,10 +228,26 @@ public sealed class ReloadableScriptProvider : IScriptProvider, IDisposable
             if (!ReferenceEquals(previous, nextProvider) && previous is IDisposable disposable)
             {
                 if (disposePreviousImmediately)
+                {
                     disposable.Dispose();
+                }
                 else
+                {
                     _retired.Add(disposable);
+                    while (_retired.Count > MaxRetainedRetiredGenerations)
+                    {
+                        overflowRetired ??= new List<IDisposable>();
+                        overflowRetired.Add(_retired[0]);
+                        _retired.RemoveAt(0);
+                    }
+                }
             }
+        }
+
+        if (overflowRetired is not null)
+        {
+            for (int i = 0; i < overflowRetired.Count; i++)
+                overflowRetired[i].Dispose();
         }
 
         Reloaded?.Invoke(nextVersion);

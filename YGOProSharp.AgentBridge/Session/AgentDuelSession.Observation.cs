@@ -283,6 +283,8 @@ public sealed partial class AgentDuelSession
         string? chainSignature = null,
         bool allowAutoForced = true)
     {
+        _lastSubmittedPrompt = null;
+
         // [fast] 唯一合法选项自动确认（严守 choices == 1 && min <= 1 && max <= 1，不误触多格选择或换副卡组）
         if (allowAutoForced && _autoConfirmSingleForced && choices.Count == 1 && minSelect <= 1 && maxSelect <= 1)
         {
@@ -624,11 +626,12 @@ public sealed partial class AgentDuelSession
             _disposed = true;
             _state = AgentSessionState.Disconnected;
             _pendingPrompt = null;
+            _lastSubmittedPrompt = null;
             PulseSignalLocked();
             WakePumpLocked();
         }
 
-        _pumpCts.Cancel();
+        TryCancelPumpNoThrow();
         try
         {
             _client.Connected -= HandleConnected;
@@ -639,7 +642,24 @@ public sealed partial class AgentDuelSession
         catch
         {
         }
-        _pumpCts.Dispose();
+        try
+        {
+            _pumpCts.Dispose();
+        }
+        catch
+        {
+        }
+    }
+
+    private void TryCancelPumpNoThrow()
+    {
+        try
+        {
+            _pumpCts.Cancel();
+        }
+        catch
+        {
+        }
     }
 
     private readonly record struct BoardDigest(

@@ -792,11 +792,24 @@ export function RoomConfigurator({
           {Array.isArray(createdResult.issuedPlayerTokens) && createdResult.issuedPlayerTokens.length > 0 && (
             <div className="space-y-2 pt-2.5 border-t border-emerald-800/50">
               <div className="text-emerald-300 font-semibold">
-                已签发本房专属 AI 令牌（仅展示一次！复制「MCP 直连 URL」粘贴到外部 AI 客户端即可上桌）：
+                已签发本房专属 AI 令牌（仅展示一次！复制「MCP 配置 JSON」粘贴到外部 AI 客户端即可上桌）：
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                 {createdResult.issuedPlayerTokens.map((t: any, idx: number) => {
-                  const directMcpUrl = `${window.location.origin}/mcp?key=${encodeURIComponent(t.rawToken)}`;
+                  const mcpEndpoint = `${window.location.origin}/mcp`;
+                  const bearerConfigJson = JSON.stringify(
+                    {
+                      mcpServers: {
+                        ygoprosharp: {
+                          type: 'streamable-http',
+                          url: mcpEndpoint,
+                          headers: { Authorization: `Bearer ${t.rawToken}` }
+                        }
+                      }
+                    },
+                    null,
+                    2
+                  );
                   const nickBadge = t.preferredPlayerName ? `昵称: ${t.preferredPlayerName}` : '待 AI 进房自取名';
                   return (
                     <div
@@ -810,13 +823,13 @@ export function RoomConfigurator({
                         </span>
                       </div>
                       <div className="text-[11px] text-emerald-300 break-all bg-slate-900/90 p-2 rounded-lg border border-slate-800">
-                        {directMcpUrl}
+                        Authorization: Bearer {t.rawToken}
                       </div>
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <QuickCopyPill
-                          text={directMcpUrl}
-                          label="复制 MCP 直连 URL"
-                          onCopied={() => notify(`已复制令牌 #${idx + 1} 的直连 URL`)}
+                          text={bearerConfigJson}
+                          label="复制 MCP 配置 JSON"
+                          onCopied={() => notify(`已复制令牌 #${idx + 1} 的标准 Bearer MCP 配置`)}
                         />
                         <QuickCopyPill
                           text={t.rawToken}

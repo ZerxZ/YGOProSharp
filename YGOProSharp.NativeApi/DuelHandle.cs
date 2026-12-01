@@ -19,8 +19,15 @@ internal sealed class DuelHandle : SafeHandle
 
     protected override bool ReleaseHandle()
     {
-        OcgCoreImports.EndDuel(handle);
-        handle = IntPtr.Zero;
+        lock (NativeOcgRuntime.NativeCallGate)
+        {
+            if (handle != IntPtr.Zero)
+            {
+                OcgCoreImports.EndDuel(handle);
+                handle = IntPtr.Zero;
+            }
+        }
+
         return true;
     }
 }

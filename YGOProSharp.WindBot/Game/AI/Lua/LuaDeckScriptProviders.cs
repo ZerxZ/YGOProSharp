@@ -158,36 +158,64 @@ namespace WindBot.Game.AI.Lua
 
         private string ResolvePath(string scriptName)
         {
+            if (scriptName.Contains("..", StringComparison.Ordinal))
+                return null;
+
             string withExtension = scriptName.EndsWith(".lua", StringComparison.OrdinalIgnoreCase)
                 ? scriptName
                 : scriptName + ".lua";
 
             if (Path.IsPathRooted(scriptName))
             {
-                if (File.Exists(scriptName))
-                    return scriptName;
-                if (File.Exists(withExtension))
-                    return withExtension;
+                if (File.Exists(scriptName) && IsWithinSearchDirectories(scriptName))
+                    return Path.GetFullPath(scriptName);
+                if (File.Exists(withExtension) && IsWithinSearchDirectories(withExtension))
+                    return Path.GetFullPath(withExtension);
                 return null;
             }
 
-            if (File.Exists(scriptName))
-                return Path.GetFullPath(scriptName);
-            if (File.Exists(withExtension))
-                return Path.GetFullPath(withExtension);
-
             foreach (string directory in _searchDirectories)
             {
+                if (string.IsNullOrWhiteSpace(directory))
+                    continue;
+
                 string direct = Path.Combine(directory, scriptName);
-                if (File.Exists(direct))
+                if (File.Exists(direct) && IsWithinDirectory(direct, directory))
                     return Path.GetFullPath(direct);
 
                 string extended = Path.Combine(directory, withExtension);
-                if (File.Exists(extended))
+                if (File.Exists(extended) && IsWithinDirectory(extended, directory))
                     return Path.GetFullPath(extended);
             }
 
             return null;
+        }
+
+        private bool IsWithinSearchDirectories(string candidatePath)
+        {
+            foreach (string directory in _searchDirectories)
+            {
+                if (!string.IsNullOrWhiteSpace(directory) && IsWithinDirectory(candidatePath, directory))
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool IsWithinDirectory(string candidatePath, string baseDirectory)
+        {
+            try
+            {
+                string fullCandidate = Path.GetFullPath(candidatePath);
+                string fullBase = Path.GetFullPath(baseDirectory)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    + Path.DirectorySeparatorChar;
+                StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                return fullCandidate.StartsWith(fullBase, cmp);
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static string[] CreateDefaultSearchDirectories()

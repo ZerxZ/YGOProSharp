@@ -1,5 +1,7 @@
 using WindBot;
+using WindBot.Game.AI;
 using WindBot.Game.AI.Lua;
+using WindBot.Game.AI.Polyglot;
 using YGOProSharp.Abstractions.Scripting;
 using YGOProSharp.Core;
 using YGOProSharp.Core.Cards;
@@ -201,11 +203,21 @@ public static class CliOptionsFactory
             ? CreateLuaDialogScriptProvider(configuration)
             : null;
 
+        bool enablePolyglotDecks = configuration.GetBool("EnablePolyglotDecks", true);
+        IReadOnlyList<IDeckExecutorProvider>? executorProviders = enablePolyglotDecks
+            ? [CreatePolyglotDeckProvider(configuration)]
+            : null;
+
+        IReadOnlyDictionary<string, INamedCardRepository> localizedRepos = DiscoverLocalizedCardRepositories(configuration);
+
         return new WindBotRuntimeOptions
         {
             CardRepository = cardRepository,
+            LocalizedCardRepositories = localizedRepos.Count > 0 ? localizedRepos : null,
             TickDelayMilliseconds = configuration.GetInt("TickDelayMilliseconds", 30),
             DefaultBot = CreateWindBotInfo(configuration),
+            ExecutorProviders = executorProviders,
+            PreferExternalDecks = configuration.GetBool("PreferExternalDecks", false),
             Locale = configuration.GetString("BotLocale") ?? configuration.GetString("Locale"),
             ChatIntervalMilliseconds = configuration.GetInt("ChatIntervalMs", 800),
             DuelStartChatDelayMilliseconds = configuration.GetInt("DuelStartChatDelayMs", 4000),
@@ -259,6 +271,73 @@ public static class CliOptionsFactory
         directories.Add("LuaDialogs");
         directories.Add(Path.Combine(AppContext.BaseDirectory, "LuaDialogs"));
         return new FileSystemLuaDialogScriptProvider(directories.Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
+    }
+
+    private static JsonRpcDeckExecutorProvider CreatePolyglotDeckProvider(CliConfiguration configuration)
+    {
+        List<string> manifestDirs = new();
+        AddSplitPaths(manifestDirs, configuration.GetString("PolyglotDeckDir"));
+        AddSplitPaths(manifestDirs, configuration.GetString("PolyglotDeckDirs"));
+
+        manifestDirs.Add(Path.Combine("Decks", "Polyglot"));
+        manifestDirs.Add(Path.Combine(AppContext.BaseDirectory, "Decks", "Polyglot"));
+        manifestDirs.Add(Path.Combine("windbot", "Decks", "Polyglot"));
+
+        string? endpoint = configuration.GetString("RpcDeckEndpoint")
+                           ?? Environment.GetEnvironmentVariable("YGOPRO_WINDBOT_RPC_ENDPOINT");
+        int timeoutMs = configuration.GetInt("RpcDeckTimeoutMs", 1500);
+        bool allowProcess = configuration.GetBool("AllowProcessPolyglot", false);
+
+        return new JsonRpcDeckExecutorProvider(
+            kind: "jsonrpc",
+            manifestDirectories: manifestDirs.Distinct(StringComparer.OrdinalIgnoreCase),
+            allowProcessTransport: allowProcess,
+            defaultEndpoint: endpoint,
+            defaultTimeoutMilliseconds: timeoutMs);
+    }
+
+    private static Dictionary<string, INamedCardRepository> DiscoverLocalizedCardRepositories(CliConfiguration configuration)
+    {
+        Dictionary<string, INamedCardRepository> result = new(StringComparer.OrdinalIgnoreCase);
+        string dbFileName = Path.GetFileName(configuration.GetString("DbPath", "cards.cdb") ?? "cards.cdb");
+        if (string.IsNullOrWhiteSpace(dbFileName))
+            dbFileName = "cards.cdb";
+
+        string[] roots =
+        [
+            Path.Combine("Data", "locales"),
+            Path.Combine(AppContext.BaseDirectory, "Data", "locales")
+        ];
+
+        SqliteCardDatabaseManager? dbManager = null;
+        foreach (string localesRoot in roots)
+        {
+            if (!Directory.Exists(localesRoot))
+                continue;
+
+            foreach (string localeDir in Directory.EnumerateDirectories(localesRoot))
+            {
+                string localeTag = WindBotLocalization.NormalizeLocale(Path.GetFileName(localeDir));
+                if (string.IsNullOrEmpty(localeTag) || result.ContainsKey(localeTag))
+                    continue;
+
+                string candidateDb = Path.Combine(localeDir, dbFileName);
+                if (!File.Exists(candidateDb))
+                    continue;
+
+                try
+                {
+                    dbManager ??= new SqliteCardDatabaseManager();
+                    result[localeTag] = dbManager.LoadNamedCards(candidateDb);
+                }
+                catch
+                {
+                    // 忽略损坏的附加本地化卡库，回退默认卡库
+                }
+            }
+        }
+
+        return result;
     }
 
     private static int ParseMode(string? raw)

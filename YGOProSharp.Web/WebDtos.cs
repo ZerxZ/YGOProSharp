@@ -61,7 +61,7 @@ public sealed record KickPlayerRequestDto(int? SlotIndex, string? PlayerName);
 
 public sealed record CreateBanRequestDto(string? TargetType, string? TargetValue, string? Reason, int? DurationMinutes);
 
-public sealed record UpsertTournamentDeckDto(string? TournamentTag, string? PlayerName, string? YdkContent);
+public sealed record UpsertTournamentDeckDto(string? TournamentTag, string? PlayerName, string? YdkContent, string? Vpass = null);
 
 public sealed record UploadPoolDeckDto(string? Name, string? Category, string? YdkContent, string[]? Tags);
 

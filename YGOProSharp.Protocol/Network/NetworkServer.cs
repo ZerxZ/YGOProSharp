@@ -47,6 +47,16 @@ public class NetworkServer : IDisposable
         _logger.LogInformation("Network server listener closing.");
         _acceptCancellation?.Cancel();
         _listener.Stop();
+
+        NetworkClient[] pending;
+        lock (_acceptedClients)
+        {
+            pending = _acceptedClients.ToArray();
+            _acceptedClients.Clear();
+        }
+
+        for (int i = 0; i < pending.Length; i++)
+            pending[i].Dispose();
     }
 
     public void Update()

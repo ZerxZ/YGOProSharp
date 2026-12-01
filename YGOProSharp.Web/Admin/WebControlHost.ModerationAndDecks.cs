@@ -96,14 +96,27 @@ public sealed partial class WebControlHost
         CancellationToken ct)
     {
         IReadOnlyList<DuelRecordEntity> records = await _store.ListDuelRecordsAsync(limit ?? 50, beforeId, q, ct).ConfigureAwait(false);
+        if (!principal.HasPermission(RbacPermissions.DuelLogView))
+        {
+            records = records
+                .Where(r => r.Players.Any(p => string.Equals(p.PlayerName, principal.Username, StringComparison.OrdinalIgnoreCase)))
+                .ToArray();
+        }
         object[] sanitized = records.Select(r => SanitizeDuelRecord(r, principal)).ToArray();
         return Results.Ok(new { records = sanitized });
     }
 
     [HttpGet("/api/v1/replays/{id:long}/detail")]
     [AdminAuth(RbacPermissions.DuelLogView, RbacPermissions.DuelLogViewOwn)]
-    private async Task<IResult> GetAdminReplayDetailAsync(long id, CancellationToken ct)
+    private async Task<IResult> GetAdminReplayDetailAsync(AuthenticatedPrincipal principal, long id, CancellationToken ct)
     {
+        if (!principal.HasPermission(RbacPermissions.DuelLogView))
+        {
+            DuelRecordEntity? rec = await _store.GetDuelRecordByIdAsync(id, ct).ConfigureAwait(false);
+            if (rec is null || !rec.Players.Any(p => string.Equals(p.PlayerName, principal.Username, StringComparison.OrdinalIgnoreCase)))
+                return Results.Json(new { message = "仅可查看本人参与的对局详情。" }, statusCode: StatusCodes.Status403Forbidden);
+        }
+
         object? detail = await _mcpEngine.AppService.GetArchivedReplayDetailAsync(id, includeFullExtraAndAllMain: true, ct).ConfigureAwait(false);
         return detail is null
             ? Results.NotFound(new { message = $"未找到已完结归档的对局记录 R#{id}（进行中对局不开放全视角复盘）。" })

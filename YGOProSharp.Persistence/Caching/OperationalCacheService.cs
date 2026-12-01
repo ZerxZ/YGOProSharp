@@ -328,6 +328,9 @@ public sealed class OperationalCacheService : IAsyncDisposable, IDisposable
             }
         }
 
+        if (_memoryRateBuckets.Count > 4096)
+            _memoryRateBuckets.Clear();
+
         SlidingWindowBucket localBucket = _memoryRateBuckets.GetOrAdd(fullKey, static _ => new SlidingWindowBucket());
         return localBucket.CheckAndRecord(nowMs, windowMs, safeLimit);
     }
@@ -414,9 +417,14 @@ public sealed class OperationalCacheService : IAsyncDisposable, IDisposable
             }
             else if (command.StartsWith("all:", StringComparison.Ordinal) && long.TryParse(command.AsSpan(4), out long allGen))
             {
-                long current = Interlocked.Read(ref _globalGeneration);
-                if (allGen > current)
-                    Interlocked.Exchange(ref _globalGeneration, allGen);
+                while (true)
+                {
+                    long current = Interlocked.Read(ref _globalGeneration);
+                    if (allGen <= current)
+                        break;
+                    if (Interlocked.CompareExchange(ref _globalGeneration, allGen, current) == current)
+                        break;
+                }
             }
         });
     }

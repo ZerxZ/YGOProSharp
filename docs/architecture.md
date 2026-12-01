@@ -6,26 +6,29 @@ YGOProSharp 当前按 `Core / Protocol / Server` 拆分。拆分目标不是改�
 
 ```text
 YGOProSharp.Abstractions  -> OCG 契约、DTO、provider 接口、AppLog
-YGOProSharp.Native        -> ocgcore runtime 二进制
-YGOProSharp.NativeApi     -> ocgapi.h 的托管封装
-YGOProSharp.Core          -> 卡片、卡组、禁限表、脚本 provider、OCG message reader
-YGOProSharp.Protocol      -> CTOS/STOC、packet framing、socket client/server
-YGOProSharp.Server        -> 服务端 typed options、房间、玩家、Game、Replay、Addon
-YGOProSharp.Cli           -> 唯一命令行入口和组合根
-YGOProSharp.WindBot       -> 外部协议 Bot 客户端库
-YGOProSharp.Tests         -> 行为测试与架构边界测试
+YGOProSharp.Generators    -> 编译期 Roslyn 增量源生成器（Web 路由特性映射与 Lua 执行器绑定）
+YGOProSharp.Native        -> ocgcore runtime 二进制与 LuaLS 声明
+YGOProSharp.NativeApi     -> ocgapi.h 的安全托管封装与进程级调用门控
+YGOProSharp.Core          -> 卡片、卡组、禁限表、DIY 包审计、脚本 provider、OCG message reader
+YGOProSharp.Protocol      -> CTOS/STOC、packet framing、socket/WebSocket/内存传输
+YGOProSharp.Server        -> 服务端 typed options、1v1/Match/2v2 房间状态机、Game、Replay、Addon
+YGOProSharp.Persistence   -> 运营数据库（SQLite WAL / PostgreSQL）与多级缓存（HybridCache L1 + Redis L2）
+YGOProSharp.AgentBridge   -> 受限视角协议决斗代理（严格执行 1v1 / 2v2 战争迷雾）
+YGOProSharp.Mcp           -> 标准 MCP Server（Streamable HTTP / stdio，按角色最小暴露工具）
+YGOProSharp.Web           -> 单端口融合 Web 控制面与前台玩家大厅（:7912）
+YGOProSharp.Cli           -> 唯一命令行入口和组合根（server / windbot / mcp / reset-admin）
+YGOProSharp.WindBot       -> 独立协议 Bot 客户端库（C# / Lua / Polyglot JSON-RPC 执行器）
+YGOProSharp.Tests         -> 行为测试、架构边界测试与安全回归测试
 ```
 
 依赖方向固定为：
 
 ```text
-Cli -> Server -> Core
-              -> Protocol
-              -> NativeApi -> Native
+Cli -> Web -> Mcp -> AgentBridge -> Core + Protocol + Abstractions
+                  -> Persistence -> Abstractions
+                  -> Server -> Core + Protocol + NativeApi -> Native
 
-Cli -> WindBot -> Core
-               -> Protocol
-               -> Abstractions
+Cli -> WindBot -> Core + Protocol + Abstractions
 
 Core -> Abstractions
 Protocol -> Abstractions

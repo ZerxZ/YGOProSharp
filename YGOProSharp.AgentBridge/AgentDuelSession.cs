@@ -156,9 +156,10 @@ public sealed partial class AgentDuelSession : IDisposable
     private int _echoedChainTurn = -1;
     private DuelPhase _echoedChainPhase = DuelPhase.Draw;
 
-    // 当前待响应动作票据
+    // 当前待响应动作票据（保留最近一次已提交票据以在收到 MSG_RETRY 时无损恢复，杜绝永久死锁）
     private long _nextPromptId;
     private PendingPromptInternal? _pendingPrompt;
+    private PendingPromptInternal? _lastSubmittedPrompt;
 
     public AgentDuelSession(
         string sessionId,
@@ -221,6 +222,15 @@ public sealed partial class AgentDuelSession : IDisposable
         {
             lock (_sync)
                 return !_disposed && _client.IsConnected && _state != AgentSessionState.Disconnected;
+        }
+    }
+
+    public bool IsEnded
+    {
+        get
+        {
+            lock (_sync)
+                return _disposed || _state is AgentSessionState.DuelEnded or AgentSessionState.Disconnected;
         }
     }
 
@@ -754,6 +764,7 @@ public sealed partial class AgentDuelSession : IDisposable
             actionDesc = errOrDesc;
             _lastError = null;
             revBefore = _stateRevision;
+            _lastSubmittedPrompt = current;
             if (ReferenceEquals(_pendingPrompt, current))
                 _pendingPrompt = null;
 
@@ -810,6 +821,18 @@ public sealed partial class AgentDuelSession : IDisposable
         lock (_sync)
         {
             _client.Update();
+            if (_lastError is not null && _pendingPrompt is not null && _pendingPrompt.PublicPrompt.PromptId == handledId)
+            {
+                return BuildActionResultLocked(
+                    false,
+                    _lastError,
+                    handledId,
+                    detail,
+                    advanceCursor: true,
+                    appliedSteps: 0,
+                    stopReason: "engine_retry");
+            }
+
             return BuildActionResultLocked(
                 true,
                 $"已提交动作：{actionDesc}",

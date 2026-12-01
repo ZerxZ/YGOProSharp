@@ -77,8 +77,13 @@ public sealed partial class OperationalStore
         if (await db.PanelUsers.AnyAsync(u => u.NormalizedUsername == normalizedUsername, cancellationToken).ConfigureAwait(false))
             return (false, $"用户名 '{trimmedUsername}' 已存在。", null, null);
 
+        string[] normalizedRoleCodes = roleCodes
+            .Where(static c => !string.IsNullOrWhiteSpace(c))
+            .Select(static c => c.Trim().ToLowerInvariant())
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
         List<PanelRoleEntity> targetRoles = await db.PanelRoles
-            .Where(r => roleCodes.Contains(r.Code))
+            .Where(r => normalizedRoleCodes.Contains(r.Code))
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
@@ -215,9 +220,20 @@ public sealed partial class OperationalStore
                 t.OwnerUsername = trimmedNewUser;
         }
 
-        List<PanelRoleEntity> nextRoles = roleCodes is not null
-            ? await db.PanelRoles.Where(r => roleCodes.Contains(r.Code)).ToListAsync(cancellationToken).ConfigureAwait(false)
-            : user.UserRoles.Select(static ur => ur.Role).ToList();
+        List<PanelRoleEntity> nextRoles;
+        if (roleCodes is not null)
+        {
+            string[] normalizedNextCodes = roleCodes
+                .Where(static c => !string.IsNullOrWhiteSpace(c))
+                .Select(static c => c.Trim().ToLowerInvariant())
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            nextRoles = await db.PanelRoles.Where(r => normalizedNextCodes.Contains(r.Code)).ToListAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            nextRoles = user.UserRoles.Select(static ur => ur.Role).ToList();
+        }
 
         if (nextRoles.Count == 0)
             return (false, "用户至少需要保留一个角色。");
@@ -280,6 +296,24 @@ public sealed partial class OperationalStore
                 .ConfigureAwait(false);
             foreach (McpTokenEntity t in tokens)
                 t.RevokedAt = now;
+        }
+        else if (roleCodes is not null || updateOverride)
+        {
+            // 用户角色降权时，自动吊销超出新权限范围的已签发 MCP Token
+            IReadOnlyList<string> allowedMcpRoles = RbacPolicyEvaluator.GetAllowedMcpRolesToIssue(
+                nextRoles.Select(static r => r.Code).ToArray(),
+                nextEffective);
+            HashSet<string> allowedSet = new(allowedMcpRoles, StringComparer.OrdinalIgnoreCase);
+            DateTime now = DateTime.UtcNow;
+            List<McpTokenEntity> activeTokens = await db.McpTokens
+                .Where(t => t.OwnerUserId == user.Id && t.RevokedAt == null)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+            foreach (McpTokenEntity t in activeTokens)
+            {
+                if (!allowedSet.Contains(t.McpRole))
+                    t.RevokedAt = now;
+            }
         }
 
         db.AuditLogs.Add(new AuditLogEntity

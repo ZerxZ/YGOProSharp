@@ -97,6 +97,8 @@ public sealed class McpServerEngine
         {
             if (batch.Count == 0)
                 return BuildJsonRpcError(null, -32600, "Invalid Request: empty batch.");
+            if (batch.Count > 20)
+                return BuildJsonRpcError(null, -32600, "Invalid Request: batch size exceeds maximum of 20.");
 
             JsonArray responses = [];
             foreach (JsonNode? item in batch)
@@ -141,7 +143,7 @@ public sealed class McpServerEngine
                 "tools/list" => HandleToolsList(idNode, caller),
                 "tools/call" => await HandleToolsCallAsync(idNode, @params, caller, remoteIp, cancellationToken).ConfigureAwait(false),
                 "resources/list" => BuildProtocolResult(idNode, McpCatalogContent.ListResources(caller)),
-                "resources/read" => HandleResourcesRead(idNode, @params, caller),
+                "resources/read" => await HandleResourcesReadAsync(idNode, @params, caller, cancellationToken).ConfigureAwait(false),
                 "prompts/list" => BuildProtocolResult(idNode, McpCatalogContent.ListPrompts(caller)),
                 "prompts/get" => HandlePromptsGet(idNode, @params, caller),
                 _ => BuildJsonRpcError(idNode, -32601, $"Method '{method}' not found.")
@@ -275,13 +277,13 @@ public sealed class McpServerEngine
         }
     }
 
-    private JsonObject HandleResourcesRead(JsonNode? idNode, JsonObject? @params, ValidatedMcpToken caller)
+    private async Task<JsonObject> HandleResourcesReadAsync(JsonNode? idNode, JsonObject? @params, ValidatedMcpToken caller, CancellationToken ct)
     {
         string? uri = @params?["uri"]?.GetValue<string>();
         if (string.IsNullOrWhiteSpace(uri))
             return BuildJsonRpcError(idNode, -32602, "Missing resource 'uri'.");
 
-        ReadResourceResult? result = McpCatalogContent.TryReadResource(uri, caller, _deps);
+        ReadResourceResult? result = await McpCatalogContent.TryReadResourceAsync(uri, caller, _deps, ct).ConfigureAwait(false);
         return result is null
             ? BuildJsonRpcError(idNode, -32602, $"Resource '{uri}' not found or unauthorized.")
             : BuildProtocolResult(idNode, result);

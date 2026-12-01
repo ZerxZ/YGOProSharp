@@ -45,15 +45,15 @@ public class NamedCard : Card
 
     public bool HasSetcode(int setcode)
     {
-        long value = Setcode;
-        int lowBits = setcode & 0xFFF;
-        int highBits = setcode & 0xF000;
+        ulong value = unchecked((ulong)Setcode);
+        ulong lowBits = (ulong)(setcode & 0xFFF);
+        ulong highBits = (ulong)(setcode & 0xF000);
 
-        while (value > 0)
+        while (value != 0)
         {
-            long segment = value & 0xFFFF;
+            ulong segment = value & 0xFFFFUL;
             value >>= 16;
-            if ((segment & 0xFFF) == lowBits && (segment & 0xF000 & highBits) == highBits)
+            if ((segment & 0xFFFUL) == lowBits && (segment & 0xF000UL & highBits) == highBits)
                 return true;
         }
 

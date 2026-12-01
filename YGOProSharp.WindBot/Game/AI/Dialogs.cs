@@ -96,9 +96,10 @@ namespace WindBot.Game.AI
             _duel = duel;
 
             string dialogName = string.IsNullOrWhiteSpace(game.Dialog) ? "default" : game.Dialog.Trim();
-            string effectiveLocale = LuaDialogDsl.NormalizeLocale(
+            string effectiveLocale = WindBotLocalization.NormalizeLocale(
                 string.IsNullOrWhiteSpace(game.Locale) ? WindBotRuntime.Locale : game.Locale);
             Locale = effectiveLocale ?? string.Empty;
+            _facedownmonstername = WindBotLocalization.GetFacedownMonsterName(Locale);
 
             bool explicitLua = dialogName.EndsWith(".lua", StringComparison.OrdinalIgnoreCase);
 
@@ -149,7 +150,19 @@ namespace WindBot.Game.AI
             if (jsonData != null)
             {
                 ResolvedDialogName = resolvedJsonName ?? dialogName;
-                ApplyDialogsData(jsonData);
+                // 若加载的是角色定制对话，先垫底同语种通用台词包（如 ja-JP.json -> default.json），再覆盖角色非 null 项
+                if (!string.Equals(ResolvedDialogName, "default", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(ResolvedDialogName, effectiveLocale, StringComparison.OrdinalIgnoreCase))
+                {
+                    DialogsData baseLocaleData = TryReadLocalizedJsonDialog("default", effectiveLocale, out _);
+                    if (baseLocaleData != null)
+                        ApplyDialogsData(baseLocaleData, overwriteOnlyNonNull: false);
+                    ApplyDialogsData(jsonData, overwriteOnlyNonNull: true);
+                }
+                else
+                {
+                    ApplyDialogsData(jsonData, overwriteOnlyNonNull: false);
+                }
                 return;
             }
 
@@ -188,13 +201,13 @@ namespace WindBot.Game.AI
 
         public void SendSorry()
         {
-            InternalSendMessageForced(new[] { "Sorry, an error occurs." });
+            InternalSendMessageForced(new[] { WindBotLocalization.GetSorryMessage(Locale) });
         }
 
         public void SendDeckSorry(string card)
         {
             if (card == "DECK")
-                InternalSendMessageForced(new[] { "Deck illegal. Please check the database of your YGOPro and WindBot." });
+                InternalSendMessageForced(new[] { WindBotLocalization.GetDeckIllegalMessage(Locale) });
             else
                 DispatchEvent(LuaDialogHookNames.DeckError, _deckerror, forced: true, card);
         }
@@ -454,26 +467,48 @@ namespace WindBot.Game.AI
             }
         }
 
-        private void ApplyDialogsData(DialogsData data)
+        private void ApplyDialogsData(DialogsData data, bool overwriteOnlyNonNull = false)
         {
             if (data == null)
                 return;
 
-            _welcome = data.welcome ?? Array.Empty<string>();
-            _deckerror = data.deckerror ?? Array.Empty<string>();
-            _duelstart = data.duelstart ?? Array.Empty<string>();
-            _newturn = data.newturn ?? Array.Empty<string>();
-            _endturn = data.endturn ?? Array.Empty<string>();
-            _directattack = data.directattack ?? Array.Empty<string>();
-            _attack = data.attack ?? Array.Empty<string>();
-            _ondirectattack = data.ondirectattack ?? Array.Empty<string>();
-            _facedownmonstername = string.IsNullOrEmpty(data.facedownmonstername) ? "monster" : data.facedownmonstername;
-            _activate = data.activate ?? Array.Empty<string>();
-            _summon = data.summon ?? Array.Empty<string>();
-            _setmonster = data.setmonster ?? Array.Empty<string>();
-            _chaining = data.chaining ?? Array.Empty<string>();
-            _surrender = data.surrender ?? Array.Empty<string>();
-            _custom = data.custom ?? Array.Empty<string>();
+            if (!overwriteOnlyNonNull)
+            {
+                _welcome = data.welcome ?? Array.Empty<string>();
+                _deckerror = data.deckerror ?? Array.Empty<string>();
+                _duelstart = data.duelstart ?? Array.Empty<string>();
+                _newturn = data.newturn ?? Array.Empty<string>();
+                _endturn = data.endturn ?? Array.Empty<string>();
+                _directattack = data.directattack ?? Array.Empty<string>();
+                _attack = data.attack ?? Array.Empty<string>();
+                _ondirectattack = data.ondirectattack ?? Array.Empty<string>();
+                _facedownmonstername = string.IsNullOrEmpty(data.facedownmonstername)
+                    ? WindBotLocalization.GetFacedownMonsterName(Locale)
+                    : data.facedownmonstername;
+                _activate = data.activate ?? Array.Empty<string>();
+                _summon = data.summon ?? Array.Empty<string>();
+                _setmonster = data.setmonster ?? Array.Empty<string>();
+                _chaining = data.chaining ?? Array.Empty<string>();
+                _surrender = data.surrender ?? Array.Empty<string>();
+                _custom = data.custom ?? Array.Empty<string>();
+                return;
+            }
+
+            if (data.welcome != null) _welcome = data.welcome;
+            if (data.deckerror != null) _deckerror = data.deckerror;
+            if (data.duelstart != null) _duelstart = data.duelstart;
+            if (data.newturn != null) _newturn = data.newturn;
+            if (data.endturn != null) _endturn = data.endturn;
+            if (data.directattack != null) _directattack = data.directattack;
+            if (data.attack != null) _attack = data.attack;
+            if (data.ondirectattack != null) _ondirectattack = data.ondirectattack;
+            if (!string.IsNullOrEmpty(data.facedownmonstername)) _facedownmonstername = data.facedownmonstername;
+            if (data.activate != null) _activate = data.activate;
+            if (data.summon != null) _summon = data.summon;
+            if (data.setmonster != null) _setmonster = data.setmonster;
+            if (data.chaining != null) _chaining = data.chaining;
+            if (data.surrender != null) _surrender = data.surrender;
+            if (data.custom != null) _custom = data.custom;
         }
 
         private void ApplyLuaDialogDefinitions(LuaDialogScript script)

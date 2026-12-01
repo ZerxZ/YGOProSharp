@@ -265,16 +265,57 @@ namespace YGOProSharp.Server
                 case GameMessage.TagSwap:
                     OnTagSwap(cmsg);
                     break;
+                case GameMessage.ReloadField:
+                    OnReloadField(cmsg);
+                    break;
+                case GameMessage.AiName:
+                case GameMessage.ShowHint:
+                    OnDebugStringMessage(cmsg);
+                    break;
                 default:
-                    throw new Exception("[GameAnalyser] Unhandled packet id: " + msg);
+                    _logger.LogWarning("[GameAnalyser] Unhandled packet id {GameMessage}; draining remaining {RemainingBytes} bytes.", msg, cmsg.Reader.Remaining);
+                    cmsg.Reader.Skip(cmsg.Reader.Remaining);
+                    break;
             }
             return 0;
+        }
+
+        private void OnReloadField(CoreMessage msg)
+        {
+            msg.Reader.Skip(1); // duel_rule
+            for (int p = 0; p < 2; p++)
+            {
+                msg.Reader.Skip(4); // lp
+                for (int m = 0; m < 7; m++)
+                {
+                    if (msg.Reader.ReadByte() != 0)
+                        msg.Reader.Skip(2);
+                }
+                for (int s = 0; s < 8; s++)
+                {
+                    if (msg.Reader.ReadByte() != 0)
+                        msg.Reader.Skip(1);
+                }
+                msg.Reader.Skip(6); // main, hand, grave, remove, extra, extra_p
+            }
+            int chainCount = msg.Reader.ReadByte();
+            msg.Reader.Skip(chainCount * 15);
+            SendToAll(msg);
+            Game.RefreshAll();
+        }
+
+        private void OnDebugStringMessage(CoreMessage msg)
+        {
+            int len = msg.Reader.ReadUInt16();
+            msg.Reader.Skip(len + 1);
+            SendToAll(msg);
         }
 
         private void OnRetry()
         {
             int player = Game.WaitForResponse();
-            Game.CurPlayers[player].Send(GamePacketFactory.Create(GameMessage.Retry));
+            if ((uint)player < (uint)Game.CurPlayers.Length)
+                Game.CurPlayers[player]?.Send(GamePacketFactory.Create(GameMessage.Retry));
 
             Game.Replay.End();
         }
@@ -295,7 +336,9 @@ namespace YGOProSharp.Server
                 case 3:
                 case 4:
                 case 5:
-                    Game.CurPlayers[player].Send(packet);
+                case 11:
+                    if ((uint)player < (uint)Game.CurPlayers.Length)
+                        Game.CurPlayers[player]?.Send(packet);
                     break;
                 case 6:
                 case 7:
@@ -304,10 +347,7 @@ namespace YGOProSharp.Server
                     Game.SendToAllBut(packet, player);
                     break;
                 case 10:
-                    if (Game.IsTag)
-                        Game.CurPlayers[player].Send(packet);
-                    else
-                        Game.SendToAll(packet);
+                    Game.SendToAll(packet);
                     break;
             }
         }
@@ -378,9 +418,23 @@ namespace YGOProSharp.Server
             SendToPlayer(msg, player);
         }
 
+        private static bool ShouldMaskSelectCardCode(int viewerSide, int controler, int location, int pos)
+        {
+            if (controler == viewerSide)
+                return false;
+            if ((location & (int)CardLocation.Overlay) != 0 || location == (int)CardLocation.Grave)
+                return false;
+            if (location == (int)CardLocation.Deck)
+                return true;
+            if (location == (int)CardLocation.Hand)
+                return (pos & (int)CardPosition.FaceUp) == 0;
+            return (pos & (int)CardPosition.FaceDown) != 0;
+        }
+
         private void OnSelectCard(CoreMessage msg)
         {
             using BinaryWriter packet = GamePacketFactory.Create(msg.Message);
+            bool isTribute = msg.Message == GameMessage.SelectTribute;
 
             int player = msg.Reader.ReadByte();
             packet.Write((byte)player);
@@ -395,16 +449,20 @@ namespace YGOProSharp.Server
                 int pl = msg.Reader.ReadByte();
                 int loc = msg.Reader.ReadByte();
                 int seq = msg.Reader.ReadByte();
-                int pos = msg.Reader.ReadByte();
-                packet.Write(pl == player ? code : 0);
+                int posOrParam = msg.Reader.ReadByte();
+                bool mask = isTribute
+                    ? Game.IsCardHiddenFromPlayer(player, pl, loc, seq)
+                    : ShouldMaskSelectCardCode(player, pl, loc, posOrParam);
+                packet.Write(mask ? 0 : code);
                 packet.Write((byte)pl);
                 packet.Write((byte)loc);
                 packet.Write((byte)seq);
-                packet.Write((byte)pos);
+                packet.Write((byte)posOrParam);
             }
 
             Game.WaitForResponse(player);
-            Game.CurPlayers[player].Send(packet);
+            if ((uint)player < (uint)Game.CurPlayers.Length)
+                Game.CurPlayers[player]?.Send(packet);
         }
 
         private void OnSelectUnselect(CoreMessage msg)
@@ -425,7 +483,7 @@ namespace YGOProSharp.Server
                 int loc = msg.Reader.ReadByte();
                 int seq = msg.Reader.ReadByte();
                 int pos = msg.Reader.ReadByte();
-                packet.Write(pl == player ? code : 0);
+                packet.Write(ShouldMaskSelectCardCode(player, pl, loc, pos) ? 0 : code);
                 packet.Write((byte)pl);
                 packet.Write((byte)loc);
                 packet.Write((byte)seq);
@@ -442,7 +500,7 @@ namespace YGOProSharp.Server
                 int loc = msg.Reader.ReadByte();
                 int seq = msg.Reader.ReadByte();
                 int pos = msg.Reader.ReadByte();
-                packet.Write(pl == player ? code : 0);
+                packet.Write(ShouldMaskSelectCardCode(player, pl, loc, pos) ? 0 : code);
                 packet.Write((byte)pl);
                 packet.Write((byte)loc);
                 packet.Write((byte)seq);
@@ -450,7 +508,8 @@ namespace YGOProSharp.Server
             }
 
             Game.WaitForResponse(player);
-            Game.CurPlayers[player].Send(packet);
+            if ((uint)player < (uint)Game.CurPlayers.Length)
+                Game.CurPlayers[player]?.Send(packet);
         }
 
         private int OnSelectChain(CoreMessage msg)
@@ -491,15 +550,48 @@ namespace YGOProSharp.Server
 
         private void OnSelectSum(CoreMessage msg)
         {
-            msg.Reader.Skip(1);
+            using BinaryWriter packet = GamePacketFactory.Create(msg.Message);
+            byte mode = msg.Reader.ReadByte();
             int player = msg.Reader.ReadByte();
-            msg.Reader.Skip(6);
-            int count = msg.Reader.ReadByte();
-            msg.Reader.Skip(count * 11);
-            count = msg.Reader.ReadByte();
-            msg.Reader.Skip(count * 11);
+            packet.Write(mode);
+            packet.Write((byte)player);
+            packet.Write(msg.Reader.ReadSpan(6));
+
+            int mustCount = msg.Reader.ReadByte();
+            packet.Write((byte)mustCount);
+            for (int i = 0; i < mustCount; i++)
+            {
+                int code = msg.Reader.ReadInt32();
+                int pl = msg.Reader.ReadByte();
+                int loc = msg.Reader.ReadByte();
+                int seq = msg.Reader.ReadByte();
+                int sumParam = msg.Reader.ReadInt32();
+                packet.Write(Game.IsCardHiddenFromPlayer(player, pl, loc, seq) ? 0 : code);
+                packet.Write((byte)pl);
+                packet.Write((byte)loc);
+                packet.Write((byte)seq);
+                packet.Write(sumParam);
+            }
+
+            int selectCount = msg.Reader.ReadByte();
+            packet.Write((byte)selectCount);
+            for (int i = 0; i < selectCount; i++)
+            {
+                int code = msg.Reader.ReadInt32();
+                int pl = msg.Reader.ReadByte();
+                int loc = msg.Reader.ReadByte();
+                int seq = msg.Reader.ReadByte();
+                int sumParam = msg.Reader.ReadInt32();
+                packet.Write(Game.IsCardHiddenFromPlayer(player, pl, loc, seq) ? 0 : code);
+                packet.Write((byte)pl);
+                packet.Write((byte)loc);
+                packet.Write((byte)seq);
+                packet.Write(sumParam);
+            }
+
             Game.WaitForResponse(player);
-            SendToPlayer(msg, player);
+            if ((uint)player < (uint)Game.CurPlayers.Length)
+                Game.CurPlayers[player]?.Send(packet);
         }
 
         private void OnSortCard(CoreMessage msg)
@@ -532,15 +624,29 @@ namespace YGOProSharp.Server
             int player = msg.Reader.ReadByte();
             msg.Reader.Skip(1); // skip_panel
             int count = msg.Reader.ReadByte();
-            msg.Reader.Skip(count * 7);
+            bool hasHandCard = false;
+            for (int i = 0; i < count; i++)
+            {
+                msg.Reader.Skip(5); // code(4) + controller(1)
+                CardLocation loc = (CardLocation)msg.Reader.ReadByte();
+                if (loc == CardLocation.Hand)
+                    hasHandCard = true;
+                msg.Reader.Skip(1); // sequence(1)
+            }
 
             ReadOnlySpan<byte> buffer = msg.CreateBufferSpan();
             using BinaryWriter packet = GamePacketFactory.Create(msg.Message);
             packet.Write(buffer);
-            if (count > 0 && (CardLocation)buffer[8] == CardLocation.Hand)
-                Game.SendToAll(packet);
-            else
-                Game.CurPlayers[player].Send(packet);
+            if (hasHandCard)
+            {
+                // 严禁将手牌确认广播给观战者或 2v2 非当前执子队友，仅发给当前交战双方执子玩家。
+                Game.CurPlayers[0]?.Send(packet);
+                Game.CurPlayers[1]?.Send(packet);
+            }
+            else if ((uint)player < (uint)Game.CurPlayers.Length)
+            {
+                Game.CurPlayers[player]?.Send(packet);
+            }
         }
 
         private void OnShuffleHand(CoreMessage msg)
@@ -574,7 +680,7 @@ namespace YGOProSharp.Server
 
             SendToPlayer(msg, player);
             Game.SendToAllBut(packet, player);
-            Game.RefreshHand(player);
+            Game.RefreshExtra(player);
         }
 
         private void OnSwapGraveDeck(CoreMessage msg)
@@ -634,18 +740,29 @@ namespace YGOProSharp.Server
             int cs = raw[10];
             int cp = raw[11];
 
-            SendToPlayer(msg, cc);
-            using BinaryWriter packet = GamePacketFactory.Create(msg.Message);
-            packet.Write(raw);
-            if (!Convert.ToBoolean((cl & ((int)CardLocation.Grave + (int)CardLocation.Overlay))) && Convert.ToBoolean((cl & ((int)CardLocation.Deck + (int)CardLocation.Hand)))
-                || Convert.ToBoolean((cp & (int)CardPosition.FaceDown)))
+            using BinaryWriter maskedPacket = GamePacketFactory.Create(msg.Message);
+            maskedPacket.Write(raw);
+            bool hideFromOthers = (!Convert.ToBoolean((cl & ((int)CardLocation.Grave + (int)CardLocation.Overlay))) && Convert.ToBoolean((cl & ((int)CardLocation.Deck + (int)CardLocation.Hand))))
+                || Convert.ToBoolean((cp & (int)CardPosition.FaceDown));
+            if (hideFromOthers)
             {
-                packet.BaseStream.Position = 2;
-                packet.Write(0);
+                maskedPacket.BaseStream.Position = 2;
+                maskedPacket.Write(0);
             }
-            Game.SendToAllBut(packet, cc);
 
-            if (cl != 0 && (cl & 0x80) == 0 && (cl != pl || pc != cc))
+            // 若对手未公开卡洗入己方牌堆，己方也不可透视该卡号。
+            if (cl == (int)CardLocation.Deck && pc != cc && (cp & (int)CardPosition.FaceUp) == 0)
+            {
+                if ((uint)cc < (uint)Game.CurPlayers.Length)
+                    Game.CurPlayers[cc]?.Send(maskedPacket);
+            }
+            else
+            {
+                SendToPlayer(msg, cc);
+            }
+            Game.SendToAllBut(maskedPacket, cc);
+
+            if (cl != 0 && cl != (int)CardLocation.Deck && (cl & 0x80) == 0 && (cl != pl || pc != cc))
                 Game.RefreshSingle(cc, cl, cs);
         }
 

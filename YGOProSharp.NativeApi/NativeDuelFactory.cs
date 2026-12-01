@@ -25,35 +25,45 @@ public sealed unsafe class NativeDuelFactory : IDuelFactory
         _runtime.EnsureInitialized();
 
         uint[] copy = seedSequence.ToArray();
-        fixed (uint* seedPtr = copy)
+        lock (NativeOcgRuntime.NativeCallGate)
         {
-            IntPtr nativeHandle;
-            try
+            _runtime.EnsureInitialized();
+            using (_runtime.EnterCallScope())
+            fixed (uint* seedPtr = copy)
             {
-                nativeHandle = OcgCoreImports.CreateDuelV2(seedPtr);
-            }
-            catch (Exception exception) when (NativeOcgErrors.IsNativeRuntimeFailure(exception))
-            {
-                throw NativeOcgErrors.CreateRuntimeFailure(exception);
-            }
+                IntPtr nativeHandle;
+                try
+                {
+                    nativeHandle = OcgCoreImports.CreateDuelV2(seedPtr);
+                }
+                catch (Exception exception) when (NativeOcgErrors.IsNativeRuntimeFailure(exception))
+                {
+                    throw NativeOcgErrors.CreateRuntimeFailure(exception);
+                }
 
-            return CreateSession(nativeHandle);
+                return CreateSession(nativeHandle);
+            }
         }
     }
 
     public IDuelSession CreateLegacy(uint seed)
     {
-        _runtime.EnsureInitialized();
-
         MtRandom random = new();
         random.Reset(seed);
-        try
+        lock (NativeOcgRuntime.NativeCallGate)
         {
-            return CreateSession(OcgCoreImports.CreateDuel(random.Rand()));
-        }
-        catch (Exception exception) when (NativeOcgErrors.IsNativeRuntimeFailure(exception))
-        {
-            throw NativeOcgErrors.CreateRuntimeFailure(exception);
+            _runtime.EnsureInitialized();
+            using (_runtime.EnterCallScope())
+            {
+                try
+                {
+                    return CreateSession(OcgCoreImports.CreateDuel(random.Rand()));
+                }
+                catch (Exception exception) when (NativeOcgErrors.IsNativeRuntimeFailure(exception))
+                {
+                    throw NativeOcgErrors.CreateRuntimeFailure(exception);
+                }
+            }
         }
     }
 

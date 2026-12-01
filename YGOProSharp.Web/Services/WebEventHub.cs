@@ -34,13 +34,14 @@ public sealed class WebEventHub : IDisposable
 
         try
         {
-            await SendJsonAsync(subscriber, new
+            byte[] welcomeBytes = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 type = "connected",
                 timestampUtc = DateTime.UtcNow,
                 user = principal.Username,
                 isStreamerOnly = principal.IsStreamerOnly
-            }, cancellationToken).ConfigureAwait(false);
+            }, JsonOptions);
+            await SendRawSafeAsync(connectionId, subscriber, welcomeBytes).ConfigureAwait(false);
 
             byte[] receiveBuffer = new byte[1024];
             while (socket.State == WebSocketState.Open && !cancellationToken.IsCancellationRequested)

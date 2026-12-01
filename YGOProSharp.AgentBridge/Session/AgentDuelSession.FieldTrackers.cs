@@ -144,24 +144,28 @@ public sealed partial class AgentDuelSession
                 {
                     TrackedCard c = Hand[seq];
                     Hand.RemoveAt(seq);
+                    Reindex(Hand);
                     return c;
                 }
                 case CardLocation.Grave when seq >= 0 && seq < Grave.Count:
                 {
                     TrackedCard c = Grave[seq];
                     Grave.RemoveAt(seq);
+                    Reindex(Grave);
                     return c;
                 }
                 case CardLocation.Removed when seq >= 0 && seq < Banished.Count:
                 {
                     TrackedCard c = Banished[seq];
                     Banished.RemoveAt(seq);
+                    Reindex(Banished);
                     return c;
                 }
                 case CardLocation.Extra when seq >= 0 && seq < Extra.Count:
                 {
                     TrackedCard c = Extra[seq];
                     Extra.RemoveAt(seq);
+                    Reindex(Extra);
                     return c;
                 }
                 case CardLocation.Deck when Deck.Count > 0:
@@ -169,6 +173,7 @@ public sealed partial class AgentDuelSession
                     int idx = seq >= 0 && seq < Deck.Count ? seq : Deck.Count - 1;
                     TrackedCard c = Deck[idx];
                     Deck.RemoveAt(idx);
+                    Reindex(Deck);
                     return c;
                 }
                 default:
@@ -190,21 +195,32 @@ public sealed partial class AgentDuelSession
                     SpellZone[seq] = card;
                     break;
                 case CardLocation.Hand:
+                    card.Sequence = Hand.Count;
                     Hand.Add(card);
                     break;
                 case CardLocation.Grave:
+                    card.Sequence = Grave.Count;
                     Grave.Add(card);
                     break;
                 case CardLocation.Removed:
+                    card.Sequence = Banished.Count;
                     Banished.Add(card);
                     break;
                 case CardLocation.Extra:
+                    card.Sequence = Extra.Count;
                     Extra.Add(card);
                     break;
                 case CardLocation.Deck:
+                    card.Sequence = Deck.Count;
                     Deck.Add(card);
                     break;
             }
+        }
+
+        private static void Reindex(List<TrackedCard> list)
+        {
+            for (int i = 0; i < list.Count; i++)
+                list[i].Sequence = i;
         }
 
         public IList<TrackedCard>? GetZoneCollection(CardLocation loc) => loc switch

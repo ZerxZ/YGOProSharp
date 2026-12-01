@@ -153,14 +153,61 @@ export function hasPerm(user: AuthUser | null, perm: string): boolean {
 export async function openAuthenticatedWebSocket(onEvent: (evt: { type: string; timestampUtc: string; data: any }) => void): Promise<WebSocket> {
   const { ticket } = await apiFetch<{ ticket: string }>('/api/v1/auth/ws-ticket', { method: 'POST', body: '{}' });
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(`${proto}//${window.location.host}/ws/events?ticket=${encodeURIComponent(ticket)}`);
+  const ws = new WebSocket(`${proto}//${window.location.host}/ws/events`, [`ygp-ticket.${ticket}`]);
   ws.onmessage = (ev) => {
     try {
       const parsed = JSON.parse(ev.data);
-      onEvent(parsed);
+      onEvent({
+        type: String(parsed.type || 'event'),
+        timestampUtc: String(parsed.timestampUtc || new Date().toISOString()),
+        data: parsed.data ?? parsed.payload
+      });
     } catch {
       // ignore malformed frame
     }
   };
   return ws;
+}
+
+export function subscribeAuthenticatedWebSocket(
+  onEvent: (evt: { type: string; timestampUtc: string; data: any }) => void
+): () => void {
+  let disposed = false;
+  let currentWs: WebSocket | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let attempt = 0;
+
+  const connect = async () => {
+    if (disposed) return;
+    try {
+      const ws = await openAuthenticatedWebSocket((evt) => {
+        if (!disposed) onEvent(evt);
+      });
+      if (disposed) {
+        ws.close();
+        return;
+      }
+      currentWs = ws;
+      ws.onopen = () => {
+        attempt = 0;
+      };
+      ws.onclose = () => {
+        if (disposed) return;
+        const delayMs = Math.min(15000, 1000 * Math.pow(2, Math.min(attempt++, 4)));
+        retryTimer = setTimeout(connect, delayMs);
+      };
+    } catch {
+      if (disposed) return;
+      const delayMs = Math.min(15000, 1500 * Math.pow(2, Math.min(attempt++, 4)));
+      retryTimer = setTimeout(connect, delayMs);
+    }
+  };
+
+  connect();
+
+  return () => {
+    disposed = true;
+    if (retryTimer) clearTimeout(retryTimer);
+    currentWs?.close();
+  };
 }

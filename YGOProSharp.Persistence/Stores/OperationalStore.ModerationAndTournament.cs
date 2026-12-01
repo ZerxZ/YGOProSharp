@@ -206,11 +206,22 @@ public sealed partial class OperationalStore
                     NormalizedName = normalized,
                     VpassHash = _passwordHasher.HashPassword(vpass)
                 });
-                await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-                await _cache.RemoveAsync("player", $"vpass:{normalized}", cancellationToken).ConfigureAwait(false);
-                return (true, null);
+                try
+                {
+                    await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                    await _cache.RemoveAsync("player", $"vpass:{normalized}", cancellationToken).ConfigureAwait(false);
+                    return (true, null);
+                }
+                catch (DbUpdateException)
+                {
+                    db.ChangeTracker.Clear();
+                    existing = await db.PlayerProfiles
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(p => p.NormalizedName == normalized, cancellationToken)
+                        .ConfigureAwait(false);
+                }
             }
-            cachedHash = existing.VpassHash;
+            cachedHash = existing?.VpassHash;
         }
 
         if (string.IsNullOrWhiteSpace(cachedHash) || cachedHash == "__NONE__")
@@ -304,7 +315,9 @@ public sealed partial class OperationalStore
         int extraCount,
         int sideCount,
         string? ip,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? vpass = null,
+        string? authenticatedUsername = null)
     {
         string tag = string.IsNullOrWhiteSpace(tournamentTag) ? "default" : tournamentTag.Trim();
         string normPlayer = playerName.Trim().ToLowerInvariant();
@@ -314,6 +327,25 @@ public sealed partial class OperationalStore
         TournamentDeckEntity? entity = await db.TournamentDecks
             .FirstOrDefaultAsync(d => d.TournamentTag == tag && d.NormalizedPlayerName == normPlayer, cancellationToken)
             .ConfigureAwait(false);
+
+        bool isOwnerAuthenticated = !string.IsNullOrWhiteSpace(authenticatedUsername) &&
+                                    string.Equals(authenticatedUsername.Trim(), playerName.Trim(), StringComparison.OrdinalIgnoreCase);
+
+        if (entity is not null && !isOwnerAuthenticated)
+        {
+            PlayerProfileEntity? profile = await db.PlayerProfiles
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.NormalizedName == normPlayer, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (profile is null ||
+                string.IsNullOrWhiteSpace(profile.VpassHash) ||
+                string.IsNullOrWhiteSpace(vpass) ||
+                !_passwordHasher.VerifyPassword(vpass, profile.VpassHash))
+            {
+                throw new InvalidOperationException($"参赛昵称 '{playerName.Trim()}' 在赛事 '{tag}' 中的卡组已提交锁定；如需更新，请登录同名门户账号或提供正确的保护口令（vpass）。");
+            }
+        }
 
         if (entity is null)
         {

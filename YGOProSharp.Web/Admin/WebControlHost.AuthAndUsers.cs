@@ -188,12 +188,13 @@ public sealed partial class WebControlHost
 
     [HttpGet("/api/v1/users")]
     [AdminAuth(RbacPermissions.UserManage)]
-    private async Task<IResult> ListUsersAsync(CancellationToken ct)
+    private async Task<IResult> ListUsersAsync(AuthenticatedPrincipal principal, CancellationToken ct)
     {
+        bool canSeeIp = principal.CanViewIp && !principal.IsStreamerOnly;
         IReadOnlyList<PanelUserEntity> users = await _store.ListUsersAsync(ct).ConfigureAwait(false);
         return Results.Ok(new
         {
-            users = users.Select(static u => new
+            users = users.Select(u => new
             {
                 u.Id,
                 u.Username,
@@ -203,7 +204,7 @@ public sealed partial class WebControlHost
                 u.FailedLoginCount,
                 u.LockedUntil,
                 u.LastLoginAt,
-                u.LastLoginIp,
+                LastLoginIp = canSeeIp ? u.LastLoginIp : null,
                 u.CreatedAt,
                 roles = u.UserRoles.Where(static ur => ur.Role is not null).Select(static ur => ur.Role.Code).ToArray(),
                 permissionsOverride = RbacPolicyEvaluator.ParseOverrideJson(u.PermissionsOverrideJson)
@@ -414,14 +415,32 @@ public sealed partial class WebControlHost
     [HttpGet("/api/v1/audit-logs")]
     [AdminAuth(RbacPermissions.AuditViewAll)]
     private async Task<IResult> QueryAuditLogsAsync(
+        AuthenticatedPrincipal principal,
         int? limit,
         string? actor,
         string? action,
         string? result,
         CancellationToken ct)
     {
+        bool canSeeIp = principal.CanViewIp && !principal.IsStreamerOnly;
         IReadOnlyList<AuditLogEntity> logs = await _store.QueryAuditLogsAsync(limit ?? 100, actor, action, result, ct).ConfigureAwait(false);
-        return Results.Ok(new { logs });
+        return Results.Ok(new
+        {
+            logs = logs.Select(l => new
+            {
+                l.Id,
+                l.ActorType,
+                l.ActorId,
+                l.ActorName,
+                l.Action,
+                l.PermissionChecked,
+                l.Target,
+                Ip = canSeeIp ? l.Ip : null,
+                l.Result,
+                l.DetailJson,
+                l.CreatedAt
+            })
+        });
     }
 
     private static object BuildUserSelfDto(AuthenticatedPrincipal p) =>

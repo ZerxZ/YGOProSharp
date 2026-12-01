@@ -176,7 +176,6 @@ namespace YGOProSharp.Server
             if (Name != null)
                 return;
             string rawName = packet.ReadUnicode(20);
-            RawPlayerInfoName = rawName;
             int dollarIndex = rawName.IndexOf('$');
             if (dollarIndex > 0)
             {
@@ -188,12 +187,14 @@ namespace YGOProSharp.Server
                 Name = rawName;
                 Vpass = null;
             }
+            // 严禁将 $vpass 明文口令保留在可被落库/展示的姓名属性中。
+            RawPlayerInfoName = Name;
             _logger.LogInformation("Player identified as {PlayerName}.", Name);
         }
 
         private void OnCreateGame(ref PacketReader packet)
         {
-            if (Type != (int)PlayerType.Undefined)
+            if (Name == null || Type != (int)PlayerType.Undefined)
                 return;
 
             HostInfo hostInfo = HostInfo.ReadFrom(ref packet);
@@ -293,6 +294,12 @@ namespace YGOProSharp.Server
             Deck deck = new Deck(Game.CardRepository);
             int main = packet.ReadInt32();
             int side = packet.ReadInt32();
+            if (main < 0 || main > 120 || side < 0 || side > 30 || packet.Remaining < (main + side) * sizeof(int))
+            {
+                _logger.LogWarning("Rejected malformed deck packet from {PlayerName}. Main={MainCount}, Side={SideCount}.", Name, main, side);
+                Disconnect();
+                return;
+            }
             _logger.LogInformation("Player {PlayerName} updated deck. Main={MainCount}, Side={SideCount}.", Name, main, side);
 
             for (int i = 0; i < main; i++)

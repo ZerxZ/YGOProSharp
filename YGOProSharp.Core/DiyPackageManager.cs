@@ -173,10 +173,12 @@ public sealed partial class DiyPackageManager
 
     public string TrashDirectory => Path.Combine(_diyRootPath, ".trash");
 
+    private const int MaxSingleArchiveEntryBytes = 64 * 1024 * 1024;
+
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", RegexOptions.CultureInvariant)]
     private static partial Regex SafePackageIdRegex();
 
-    [GeneratedRegex(@"(?<![A-Za-z0-9_])(os|io|package|debug|luanet)\s*\.|(?<![A-Za-z0-9_])(dofile|loadfile|require|import)\s*\(", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?<![A-Za-z0-9_])(os|io|package|debug|luanet)\s*(?:\.|:|\[)|(?<![A-Za-z0-9_])(dofile|loadfile|load|require|import)\s*(?:\(|['""\[])|(?:\.|:)\s*GetType\s*\(|(?<![A-Za-z0-9_])_G\s*\[", RegexOptions.CultureInvariant)]
     private static partial Regex DangerousLuaCallRegex();
 
     public static bool IsValidPackageId(string? packageId)
@@ -255,39 +257,153 @@ public sealed partial class DiyPackageManager
     {
         ArgumentNullException.ThrowIfNull(luaSource);
 
-        // 先剔除多行注释 --[[ ... ]] 防止注释说明文字误触关键字拦截
-        string cleanedSource = Regex.Replace(luaSource, @"--\[(=*)\[[\s\S]*?\]\1\]", string.Empty, RegexOptions.CultureInvariant);
-
+        string stripped = StripLuaCommentsPreservingStringsAndLines(luaSource);
         List<string> violations = new();
-        string[] lines = cleanedSource.Split('\n');
+        string[] lines = stripped.Split('\n');
         for (int i = 0; i < lines.Length; i++)
         {
-            string trimmed = lines[i].Trim();
-            if (trimmed.StartsWith("--", StringComparison.Ordinal))
+            string codePart = lines[i];
+            if (string.IsNullOrWhiteSpace(codePart))
                 continue;
 
-            int inlineComment = trimmed.IndexOf("--", StringComparison.Ordinal);
-            string codePart = inlineComment >= 0 ? trimmed[..inlineComment] : trimmed;
             foreach (Match match in DangerousLuaCallRegex().Matches(codePart))
-            {
                 violations.Add($"Line {i + 1}: forbidden Lua token '{match.Value.Trim()}'.");
-            }
         }
 
         return new LuaScriptSecurityAudit(violations.Count == 0, violations);
     }
 
+    private static string StripLuaCommentsPreservingStringsAndLines(string src)
+    {
+        StringBuilder sb = new(src.Length);
+        int i = 0;
+        int n = src.Length;
+        while (i < n)
+        {
+            char c = src[i];
+            if (c is '\'' or '"')
+            {
+                char quote = c;
+                sb.Append(' ');
+                i++;
+                while (i < n)
+                {
+                    char sc = src[i++];
+                    if (sc == '\\' && i < n)
+                    {
+                        if (src[i] == '\n')
+                            sb.Append('\n');
+                        i++;
+                        continue;
+                    }
+                    if (sc == '\n')
+                    {
+                        sb.Append('\n');
+                        break;
+                    }
+                    if (sc == quote)
+                        break;
+                }
+                sb.Append(' ');
+                continue;
+            }
+
+            if (c == '[' && TryMatchLongBracketOpen(src, i, out int eqCount, out int afterOpen))
+            {
+                sb.Append(' ');
+                i = SkipUntilLongBracketClose(src, afterOpen, eqCount, sb);
+                sb.Append(' ');
+                continue;
+            }
+
+            if (c == '-' && i + 1 < n && src[i + 1] == '-')
+            {
+                if (i + 2 < n && src[i + 2] == '[' && TryMatchLongBracketOpen(src, i + 2, out int commentEq, out int afterCommentOpen))
+                {
+                    i = SkipUntilLongBracketClose(src, afterCommentOpen, commentEq, sb);
+                    continue;
+                }
+
+                i += 2;
+                while (i < n && src[i] != '\n')
+                    i++;
+                continue;
+            }
+
+            sb.Append(c);
+            i++;
+        }
+
+        return sb.ToString();
+    }
+
+    private static bool TryMatchLongBracketOpen(string s, int pos, out int eqCount, out int nextIndex)
+    {
+        eqCount = 0;
+        nextIndex = pos;
+        if (pos >= s.Length || s[pos] != '[')
+            return false;
+        int cur = pos + 1;
+        while (cur < s.Length && s[cur] == '=')
+        {
+            eqCount++;
+            cur++;
+        }
+        if (cur < s.Length && s[cur] == '[')
+        {
+            nextIndex = cur + 1;
+            return true;
+        }
+        return false;
+    }
+
+    private static int SkipUntilLongBracketClose(string s, int start, int eqCount, StringBuilder newlineSink)
+    {
+        int cur = start;
+        while (cur < s.Length)
+        {
+            char c = s[cur];
+            if (c == '\n')
+            {
+                newlineSink.Append('\n');
+                cur++;
+                continue;
+            }
+            if (c == ']')
+            {
+                int k = cur + 1;
+                int matched = 0;
+                while (k < s.Length && s[k] == '=' && matched < eqCount)
+                {
+                    matched++;
+                    k++;
+                }
+                if (matched == eqCount && k < s.Length && s[k] == ']')
+                    return k + 1;
+            }
+            cur++;
+        }
+        return s.Length;
+    }
+
     /// <summary>
-    /// 校验 <c>.ypk</c> / <c>.zip</c> 压缩包内所有条目路径与扩展名，防御路径穿越（ZIP Slip）与危险可执行后缀。
+    /// 校验 <c>.ypk</c> / <c>.zip</c> 压缩包内所有条目路径、扩展名与真实解压流字节上限，防御路径穿越（ZIP Slip）与解压炸弹。
     /// </summary>
     public static IReadOnlyList<string> AuditArchiveEntries(Stream archiveStream, long maxUncompressedBytes = 512L * 1024 * 1024)
     {
         ArgumentNullException.ThrowIfNull(archiveStream);
 
         List<string> errors = new();
-        long totalBytes = 0;
+        long totalActualBytes = 0;
         using ZipArchive archive = new(archiveStream, ZipArchiveMode.Read, leaveOpen: true);
 
+        if (archive.Entries.Count > 10_000)
+        {
+            errors.Add("Archive contains too many entries (> 10000).");
+            return errors;
+        }
+
+        byte[] drainBuffer = new byte[16 * 1024];
         foreach (ZipArchiveEntry entry in archive.Entries)
         {
             string entryPath = entry.FullName.Replace('\\', '/');
@@ -306,19 +422,43 @@ public sealed partial class DiyPackageManager
             if (ForbiddenExecutableExtensions.Contains(ext) || !AllowedExtensions.Contains(ext))
                 errors.Add($"Disallowed file extension '{ext}' in archive entry '{entry.FullName}'.");
 
-            totalBytes += Math.Max(0, entry.Length);
-            if (totalBytes > maxUncompressedBytes)
+            long entryCap = Math.Min(maxUncompressedBytes, MaxSingleArchiveEntryBytes);
+            if (entry.Length < 0 || entry.Length > entryCap)
             {
-                errors.Add($"Archive uncompressed size exceeds limit ({maxUncompressedBytes / (1024 * 1024)} MB).");
+                errors.Add($"Archive entry '{entry.FullName}' exceeds per-file size limit.");
                 break;
             }
 
-            if (ext.Equals(".lua", StringComparison.OrdinalIgnoreCase))
+            using Stream s = entry.Open();
+            bool isLua = ext.Equals(".lua", StringComparison.OrdinalIgnoreCase);
+            using MemoryStream? luaMs = isLua ? new MemoryStream() : null;
+            long entryActual = 0;
+            bool exceeded = false;
+
+            while (true)
             {
-                using Stream s = entry.Open();
-                using MemoryStream ms = new();
-                s.CopyTo(ms);
-                LuaScriptSecurityAudit luaAudit = AuditLuaScript(ms.GetBuffer().AsSpan(0, (int)ms.Length));
+                int read = s.Read(drainBuffer, 0, drainBuffer.Length);
+                if (read <= 0)
+                    break;
+
+                entryActual += read;
+                totalActualBytes += read;
+                if (entryActual > entryCap || totalActualBytes > maxUncompressedBytes)
+                {
+                    errors.Add($"Archive decompressed stream exceeds size limit ({maxUncompressedBytes / (1024 * 1024)} MB).");
+                    exceeded = true;
+                    break;
+                }
+
+                luaMs?.Write(drainBuffer, 0, read);
+            }
+
+            if (exceeded)
+                break;
+
+            if (luaMs is not null)
+            {
+                LuaScriptSecurityAudit luaAudit = AuditLuaScript(luaMs.GetBuffer().AsSpan(0, (int)luaMs.Length));
                 if (!luaAudit.IsSafe)
                 {
                     foreach (string v in luaAudit.Violations)
@@ -1285,11 +1425,22 @@ public sealed partial class DiyPackageManager
         entryStream.Write(bytes, 0, bytes.Length);
     }
 
-    private static byte[] ReadEntryBytes(ZipArchiveEntry entry)
+    private static byte[] ReadEntryBytes(ZipArchiveEntry entry, int maxBytes = MaxSingleArchiveEntryBytes)
     {
         using Stream s = entry.Open();
         using MemoryStream ms = new();
-        s.CopyTo(ms);
+        byte[] buffer = new byte[16 * 1024];
+        int total = 0;
+        while (true)
+        {
+            int read = s.Read(buffer, 0, buffer.Length);
+            if (read <= 0)
+                break;
+            total += read;
+            if (total > maxBytes)
+                throw new InvalidDataException($"Archive entry '{entry.FullName}' exceeded {maxBytes / (1024 * 1024)} MB decompressed limit.");
+            ms.Write(buffer, 0, read);
+        }
         return ms.ToArray();
     }
 
@@ -1810,6 +1961,22 @@ public sealed partial class DiyPackageManager
 
         fullPath = candidate;
         return true;
+    }
+
+    public bool DeleteStagedProposalYpk(string? stagedFileName)
+    {
+        if (!TryGetStagedProposalYpkPath(stagedFileName, out string fullPath))
+            return false;
+
+        try
+        {
+            File.Delete(fullPath);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static void CleanupExpiredPreviews(string previewsDir, TimeSpan ttl)

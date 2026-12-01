@@ -175,11 +175,11 @@ public sealed partial class UserPortalHost
         if (!_serverHost.Server.IsMultiRoom)
             return Results.BadRequest(new { message = "单房间模式下不支持关闭默认房间。" });
 
-        foreach (Player? p in game.Players.ToArray())
-            p?.Disconnect();
-        foreach (Player obs in RoomConfigHelper.SnapshotObservers(game))
-            obs.Disconnect();
-        game.End();
+        _serverHost.ExecuteSynchronized(() =>
+        {
+            game.EndDuel(true);
+            _serverHost.Server.CloseGameRoom(game);
+        });
 
         await _store.Cache.FlushNamespaceAsync("portal", ct).ConfigureAwait(false);
         await _store.Cache.FlushNamespaceAsync("rooms", ct).ConfigureAwait(false);
@@ -207,18 +207,19 @@ public sealed partial class UserPortalHost
                                   principal.HasPermission(RbacPermissions.UserManage) ||
                                   roomState?.OwnerUserId == principal.UserId;
 
-        int? detectedUserTeam = null;
-        for (int i = 0; i < game.Players.Length; i++)
+        int? detectedUserTeam = _serverHost.ExecuteSynchronized<int?>(() =>
         {
-            string? seatName = game.Players[i]?.Name;
-            if (!string.IsNullOrWhiteSpace(seatName) &&
-                (string.Equals(seatName, principal.Username, StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(seatName, principal.DisplayName, StringComparison.OrdinalIgnoreCase)))
+            for (int i = 0; i < game.Players.Length; i++)
             {
-                detectedUserTeam = i >= 2 ? 1 : 0;
-                break;
+                string? seatName = game.Players[i]?.Name;
+                if (!string.IsNullOrWhiteSpace(seatName) &&
+                    string.Equals(seatName, principal.Username, StringComparison.OrdinalIgnoreCase))
+                {
+                    return i >= 2 ? 1 : 0;
+                }
             }
-        }
+            return null;
+        });
 
         if (detectedUserTeam is null)
         {

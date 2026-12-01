@@ -133,6 +133,7 @@ public sealed class OperationalServerCoordinator : IDisposable
     private readonly ILogger<OperationalServerCoordinator> _logger = AppLog.CreateLogger<OperationalServerCoordinator>();
     private readonly OperationalStore _store;
     private readonly ConcurrentDictionary<string, RoomActivityState> _roomStates = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<Guid, Task> _pendingPersistenceTasks = new();
     private readonly object _agentGate = new();
     private AgentSessionManager? _agentSessionManager;
     private Func<INamedCardRepository>? _namedCardRepoProvider;
@@ -194,8 +195,37 @@ public sealed class OperationalServerCoordinator : IDisposable
         }
     }
 
+    internal void TrackPersistenceTask(Task task)
+    {
+        Guid id = Guid.NewGuid();
+        _pendingPersistenceTasks[id] = task;
+        _ = task.ContinueWith(
+            _ => _pendingPersistenceTasks.TryRemove(id, out Task? _),
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    public async Task FlushPendingPersistenceAsync(TimeSpan timeout)
+    {
+        Task[] pending = _pendingPersistenceTasks.Values.ToArray();
+        if (pending.Length == 0)
+            return;
+
+        using CancellationTokenSource cts = new(timeout);
+        try
+        {
+            await Task.WhenAll(pending).WaitAsync(cts.Token).ConfigureAwait(false);
+        }
+        catch
+        {
+            // 忽略停机收尾超时或已记录的落库异常
+        }
+    }
+
     public void Dispose()
     {
+        FlushPendingPersistenceAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
         lock (_agentGate)
         {
             _agentSessionManager?.Dispose();
@@ -257,7 +287,7 @@ public sealed class OperationalServerCoordinator : IDisposable
                 ? $"[PartnerTactic|{normStance}|{cleanSender}] 搭档「{cleanSender}」切换双打方针为【{label}】"
                 : $"[PartnerTactic|{normStance}|{cleanSender}] 搭档「{cleanSender}」指示【{label}】：{cleanNote}";
             pkt.WriteUnicode(formatted, formatted.Length + 1);
-            game.SendToTeam(pkt, teamId);
+            game.Server.ExecuteSynchronized(() => game.SendToLobbyTeam(pkt, teamId));
         }
 
         int aiDelivered = 0;
@@ -314,7 +344,22 @@ public sealed class OperationalServerCoordinator : IDisposable
                 return new PlayerJoinAccessDecision(false, $"您已被禁止进入服务器：{matchedBan.Reason}");
             }
 
-            // 2. 核验客户端 昵称$密码 (vpass) 身份保护
+            // 2. 核验客户端 昵称$密码 (vpass) 身份保护（携带口令时按 IP 限流以防 Argon2id CPU 耗尽）
+            if (!string.IsNullOrEmpty(player.Vpass))
+            {
+                if (player.Vpass.Length > 128)
+                    return new PlayerJoinAccessDecision(false, "昵称密码长度超出上限。");
+
+                var vpassRl = _store.Cache.CheckSlidingWindowAsync(
+                        $"tcp_vpass:{clientIp ?? "local"}",
+                        25,
+                        TimeSpan.FromMinutes(5))
+                    .GetAwaiter()
+                    .GetResult();
+                if (!vpassRl.Allowed)
+                    return new PlayerJoinAccessDecision(false, "昵称密码验证过于频繁，请稍后再试。");
+            }
+
             (bool vpassOk, string? vpassReason) = _store.VerifyPlayerVpassAsync(player.Name ?? string.Empty, player.Vpass)
                 .GetAwaiter()
                 .GetResult();
@@ -623,7 +668,7 @@ public sealed class OperationalServerCoordinator : IDisposable
 
         private void HandleGameEnd(object sender, EventArgs e)
         {
-            _ = PersistCompletedDuelRecordAsync();
+            _coordinator.TrackPersistenceTask(PersistCompletedDuelRecordAsync());
         }
 
         private async Task PersistCompletedDuelRecordAsync()
@@ -636,7 +681,7 @@ public sealed class OperationalServerCoordinator : IDisposable
                 RoomActivityState state = EnsureState();
                 byte[]? yrpBytes = null;
                 uint seed = 0;
-                if (Game.Replay is { Disabled: false })
+                if (Game.Replay is { IsCompleted: true })
                 {
                     seed = Game.Replay.Header.Seed;
                     try
@@ -647,6 +692,10 @@ public sealed class OperationalServerCoordinator : IDisposable
                     {
                         // Replay 尚未 End 时忽略字节导出错误
                     }
+                }
+                else if (Game.Replay is not null)
+                {
+                    seed = Game.Replay.Header.Seed;
                 }
 
                 List<SaveDuelPlayerSlot> slots = new(Game.Players.Length);

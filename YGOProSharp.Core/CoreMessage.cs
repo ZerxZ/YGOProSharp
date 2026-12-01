@@ -42,6 +42,8 @@ public sealed class CoreMessageReader
 
     public int Position { get; private set; }
 
+    public int Remaining => _buffer.Length - Position;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public byte ReadByte()
     {
@@ -54,6 +56,13 @@ public sealed class CoreMessageReader
     {
         ReadOnlySpan<byte> span = ReadSpan(sizeof(short));
         return BinaryPrimitives.ReadInt16LittleEndian(span);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ushort ReadUInt16()
+    {
+        ReadOnlySpan<byte> span = ReadSpan(sizeof(ushort));
+        return BinaryPrimitives.ReadUInt16LittleEndian(span);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

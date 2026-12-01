@@ -566,18 +566,18 @@ public sealed partial class AgentDuelSession
             map.Add((count1 + i, label));
         }
 
-        if (finishable || (cancelable && count2 > 0) || choices.Count == 0)
+        if (finishable || cancelable || choices.Count == 0)
         {
-            const string finishLabel = "完成当前组合选择 (Finish)";
+            string finishLabel = count2 > 0 || finishable ? "完成当前组合选择 (Finish)" : "取消选择 (Cancel)";
             choices.Add(new AgentLegalActionChoice(choices.Count, "finish", finishLabel));
             map.Add((-1, finishLabel));
         }
 
         SetPendingPromptLocked(
             "select_unselect",
-            "逐步选卡（每次提交 1 个 actionIndex，满足条件后可选择 Finish 完成）",
+            "逐步选卡（每次提交 1 个 actionIndex，满足条件后可选择 Finish/Cancel）",
             canCancel: finishable || cancelable,
-            minSelect: finishable ? 0 : 1,
+            minSelect: finishable || cancelable ? 0 : 1,
             maxSelect: 1,
             supportsMulti: false,
             choices,
@@ -601,19 +601,24 @@ public sealed partial class AgentDuelSession
         int targetSum = packet.ReadInt32();
         int min = packet.ReadByte();
         int max = packet.ReadByte();
-        if (max <= 0) max = 99;
 
         int mustCount = packet.ReadByte();
-        int mustSum = 0;
+        int mustMinSum = 0;
+        List<(int Val1, int Val2)> mustVals = new(mustCount);
         for (int i = 0; i < mustCount; i++)
         {
             packet.ReadInt32();
             packet.ReadBytes(3);
             uint op = packet.ReadUInt32();
-            mustSum += (int)(op & 0xffff);
+            int mv1 = (int)(op & 0xffff);
+            int mv2 = (int)((op >> 16) & 0xffff);
+            mustVals.Add((mv1, mv2));
+            mustMinSum += mv1;
         }
 
         int optCount = packet.ReadByte();
+        int minPick = min > 0 ? min : (mustCount > 0 ? 0 : 1);
+        int maxPick = max > 0 ? Math.Min(max, optCount) : Math.Max(1, optCount);
         List<(int Code, string Name, int Val1, int Val2)> opts = new(optCount);
         List<AgentLegalActionChoice> choices = new(optCount);
         for (int i = 0; i < optCount; i++)
@@ -635,17 +640,27 @@ public sealed partial class AgentDuelSession
 
         SetPendingPromptLocked(
             "select_sum",
-            $"请选择卡片使等级/数值之和{(exact ? "等于" : "至少达到")} {targetSum - mustSum}（请使用 cardIndices 数组提交下标）",
+            $"请选择卡片使等级/数值之和{(exact ? "等于" : "至少达到")} {Math.Max(0, targetSum - mustMinSum)}（请使用 cardIndices 数组提交下标）",
             canCancel: false,
-            minSelect: Math.Max(1, min),
-            maxSelect: max,
+            minSelect: minPick,
+            maxSelect: maxPick,
             supportsMulti: true,
             choices,
             (idx, multi) =>
             {
                 List<int> picked = ResolveSelectedIndices(idx, multi);
-                if (picked.Count == 0 || picked.Any(x => x < 0 || x >= opts.Count) || picked.Distinct().Count() != picked.Count)
-                    return (false, $"请通过 cardIndices 数组提供 0 ~ {opts.Count - 1} 的不重复下标。");
+                if (picked.Count < minPick || picked.Count > maxPick || picked.Any(x => x < 0 || x >= opts.Count) || picked.Distinct().Count() != picked.Count)
+                    return (false, $"请通过 cardIndices 数组提供 {minPick} ~ {maxPick} 个 0 ~ {opts.Count - 1} 的不重复下标。");
+
+                List<(int Val1, int Val2)> allSelected = new(mustVals.Count + picked.Count);
+                allSelected.AddRange(mustVals);
+                foreach (int pIdx in picked)
+                    allSelected.Add((opts[pIdx].Val1, opts[pIdx].Val2));
+
+                if (!MatchesTargetSum(allSelected, targetSum, exact))
+                {
+                    return (false, $"所选卡片数值组合无法满足{(exact ? "恰好等于" : "至少达到")}目标数值 {targetSum}，请重新调整 cardIndices。");
+                }
 
                 byte[] buf = new byte[1 + mustCount + picked.Count];
                 buf[0] = (byte)(mustCount + picked.Count);
@@ -658,21 +673,41 @@ public sealed partial class AgentDuelSession
             });
     }
 
+    private static bool MatchesTargetSum(IReadOnlyList<(int Val1, int Val2)> items, int targetSum, bool exact)
+    {
+        HashSet<int> sums = [0];
+        foreach ((int v1, int v2) in items)
+        {
+            HashSet<int> next = new();
+            foreach (int prev in sums)
+            {
+                next.Add(prev + v1);
+                if (v2 > 0 && v2 != v1)
+                    next.Add(prev + v2);
+            }
+            sums = next;
+        }
+
+        return exact ? sums.Contains(targetSum) : sums.Any(s => s >= targetSum);
+    }
+
     private void ParseSelectPlaceLocked(BinaryReader packet, string promptType)
     {
-        packet.ReadByte();
-        int count = Math.Max(1, (int)packet.ReadByte());
+        int rawRequester = packet.ReadByte();
+        int rawCount = packet.ReadByte();
+        bool optionalCancel = rawCount == 0;
+        int count = Math.Max(1, rawCount);
         uint selectableMask = ~packet.ReadUInt32();
 
         List<AgentLegalActionChoice> choices = new();
-        List<(byte RawPlayer, byte Loc, byte Seq, string Label)> slots = new();
+        List<(byte RawPlayer, byte Loc, byte Seq, bool IsCancel, string Label)> slots = new();
 
         for (int zone = 0; zone < 32; zone++)
         {
             if ((selectableMask & (1u << zone)) == 0)
                 continue;
             int seq = zone & 0xf;
-            if (seq == 7 || seq > 13)
+            if (seq == 7)
                 continue;
 
             int sideOffset = zone >> 4;
@@ -681,23 +716,35 @@ public sealed partial class AgentDuelSession
             byte realSeq = (byte)(seq < 7 ? seq : seq - 8);
             string zoneText = $"{(sideOffset == 0 ? "我方" : "对方")}.{(CardLocation)loc}[{realSeq}]";
             choices.Add(new AgentLegalActionChoice(choices.Count, "zone", zoneText, Zone: zoneText));
-            slots.Add((rawPlayer, loc, realSeq, zoneText));
+            slots.Add((rawPlayer, loc, realSeq, false, zoneText));
+        }
+
+        if (optionalCancel)
+        {
+            const string cancelText = "放弃选择区域 (Cancel)";
+            choices.Add(new AgentLegalActionChoice(choices.Count, "cancel", cancelText));
+            slots.Add(((byte)rawRequester, 0, 0xFF, true, cancelText));
         }
 
         _selectHint = 0;
 
         SetPendingPromptLocked(
             promptType,
-            $"请选择 {count} 个可用格子位置",
-            canCancel: false,
-            minSelect: count,
+            optionalCancel ? $"请选择最多 {count} 个可用格子位置（可选取消）" : $"请选择 {count} 个可用格子位置",
+            canCancel: optionalCancel,
+            minSelect: optionalCancel ? 0 : count,
             maxSelect: count,
             supportsMulti: count > 1,
             choices,
             (idx, multi) =>
             {
                 List<int> picked = ResolveSelectedIndices(idx, multi);
-                if (picked.Count != count || picked.Any(x => x < 0 || x >= slots.Count) || picked.Distinct().Count() != picked.Count)
+                if (optionalCancel && picked.Count == 1 && picked[0] >= 0 && picked[0] < slots.Count && slots[picked[0]].IsCancel)
+                {
+                    SendResponseBytesLocked([(byte)rawRequester, 0, 0xFF]);
+                    return (true, "放弃区域选择");
+                }
+                if (picked.Count != count || picked.Any(x => x < 0 || x >= slots.Count || slots[x].IsCancel) || picked.Distinct().Count() != picked.Count)
                     return (false, $"请选择恰好 {count} 个有效格子下标（0 ~ {slots.Count - 1}）。");
 
                 byte[] resp = new byte[count * 3];
@@ -907,23 +954,24 @@ public sealed partial class AgentDuelSession
     {
         packet.ReadByte();
         int count = packet.ReadByte();
+        List<int> opcodes = new(count);
         for (int i = 0; i < count; i++)
-            packet.ReadInt32();
+            opcodes.Add(packet.ReadInt32());
 
         List<NamedCard> sample = repo.GetAllCards()
-            .Where(static c => !c.HasType(CardType.Token))
-            .Take(25)
+            .Where(c => !c.HasType(CardType.Token) && !NamedCard.IsAltartAlias(c.Id, c.Alias) && MatchesAnnounceOpcodes(c, opcodes))
+            .Take(40)
             .ToList();
 
         List<AgentLegalActionChoice> choices = sample
             .Select((c, idx) => new AgentLegalActionChoice(idx, "announce_card", $"宣言卡名：{c.Name} (#{c.Id})", c.Id, c.Name))
             .ToList();
-        if (choices.Count == 0)
+        if (choices.Count == 0 && opcodes.Count == 0)
             choices.Add(new AgentLegalActionChoice(0, "announce_card", "宣言卡密 #89631139", 89631139, "青眼白龙"));
 
         SetPendingPromptLocked(
             "announce_card",
-            "请宣言一张卡名（可从候选选择 actionIndex，或在 cardIndices[0] 直接传入任意合法卡密 ID）",
+            "请宣言一张符合效果条件的卡名（可从 choices 选择 actionIndex，或在 cardIndices[0] 直接传入符合过滤条件的卡密 ID）",
             canCancel: false,
             minSelect: 1,
             maxSelect: 1,
@@ -931,21 +979,82 @@ public sealed partial class AgentDuelSession
             choices,
             (idx, multi) =>
             {
-                if (multi is { Count: > 0 } && multi[0] > 1000)
+                int? explicitCode = multi is { Count: > 0 } && multi[0] > 1000
+                    ? multi[0]
+                    : (idx is > 1000 ? idx.Value : null);
+                if (explicitCode.HasValue)
                 {
-                    SendResponseInt32Locked(multi[0]);
-                    return (true, $"宣言卡密 #{multi[0]}");
-                }
-                if (idx is > 1000)
-                {
-                    SendResponseInt32Locked(idx.Value);
-                    return (true, $"宣言卡密 #{idx.Value}");
+                    if (opcodes.Count > 0 && repo.TryGetCard(explicitCode.Value, out NamedCard? targetCard) && targetCard is not null)
+                    {
+                        if (targetCard.HasType(CardType.Token) || !MatchesAnnounceOpcodes(targetCard, opcodes))
+                            return (false, $"卡密 #{explicitCode.Value}（{targetCard.Name}）不符合本次宣言过滤条件，请从候选列表选择或传入符合条件的卡密。");
+                    }
+                    SendResponseInt32Locked(explicitCode.Value);
+                    return (true, $"宣言卡密 #{explicitCode.Value}");
                 }
                 if (idx is null || idx.Value < 0 || idx.Value >= choices.Count)
-                    return (false, $"请选择 0 ~ {choices.Count - 1}，或在 cardIndices[0] 传入目标卡密。");
+                    return (false, $"请选择 0 ~ {Math.Max(0, choices.Count - 1)}，或在 cardIndices[0] 传入符合条件的卡密。");
                 int chosenCode = choices[idx.Value].CardCode ?? 89631139;
                 SendResponseInt32Locked(chosenCode);
                 return (true, $"宣言卡片：{choices[idx.Value].Label}");
             });
+    }
+
+    private static bool MatchesAnnounceOpcodes(NamedCard card, IReadOnlyList<int> opcodes)
+    {
+        if (opcodes.Count == 0)
+            return true;
+
+        Stack<int> stack = new();
+        for (int i = 0; i < opcodes.Count; i++)
+        {
+            switch (opcodes[i])
+            {
+                case 0x40000000: // OPCODE_ADD
+                    if (stack.Count >= 2) { int rhs = stack.Pop(); int lhs = stack.Pop(); stack.Push(lhs + rhs); }
+                    break;
+                case 0x40000001: // OPCODE_SUB
+                    if (stack.Count >= 2) { int rhs = stack.Pop(); int lhs = stack.Pop(); stack.Push(lhs - rhs); }
+                    break;
+                case 0x40000002: // OPCODE_MUL
+                    if (stack.Count >= 2) { int rhs = stack.Pop(); int lhs = stack.Pop(); stack.Push(lhs * rhs); }
+                    break;
+                case 0x40000003: // OPCODE_DIV
+                    if (stack.Count >= 2) { int rhs = stack.Pop(); int lhs = stack.Pop(); stack.Push(rhs != 0 ? lhs / rhs : 0); }
+                    break;
+                case 0x40000004: // OPCODE_AND
+                    if (stack.Count >= 2) { int rhs = stack.Pop(); int lhs = stack.Pop(); stack.Push(rhs != 0 && lhs != 0 ? 1 : 0); }
+                    break;
+                case 0x40000005: // OPCODE_OR
+                    if (stack.Count >= 2) { int rhs = stack.Pop(); int lhs = stack.Pop(); stack.Push(rhs != 0 || lhs != 0 ? 1 : 0); }
+                    break;
+                case 0x40000006: // OPCODE_NEG
+                    if (stack.Count >= 1) { stack.Push(-stack.Pop()); }
+                    break;
+                case 0x40000007: // OPCODE_NOT
+                    if (stack.Count >= 1) { stack.Push(stack.Pop() != 0 ? 0 : 1); }
+                    break;
+                case 0x40000100: // OPCODE_ISCODE
+                    if (stack.Count >= 1) { stack.Push(stack.Pop() == card.Id ? 1 : 0); }
+                    break;
+                case 0x40000101: // OPCODE_ISSETCARD
+                    if (stack.Count >= 1) { stack.Push(card.HasSetcode(stack.Pop()) ? 1 : 0); }
+                    break;
+                case 0x40000102: // OPCODE_ISTYPE
+                    if (stack.Count >= 1) { stack.Push((stack.Pop() & card.Type) > 0 ? 1 : 0); }
+                    break;
+                case 0x40000103: // OPCODE_ISRACE
+                    if (stack.Count >= 1) { stack.Push((stack.Pop() & card.Race) > 0 ? 1 : 0); }
+                    break;
+                case 0x40000104: // OPCODE_ISATTRIBUTE
+                    if (stack.Count >= 1) { stack.Push((stack.Pop() & card.Attribute) > 0 ? 1 : 0); }
+                    break;
+                default:
+                    stack.Push(opcodes[i]);
+                    break;
+            }
+        }
+
+        return stack.Count == 1 && stack.Pop() != 0;
     }
 }

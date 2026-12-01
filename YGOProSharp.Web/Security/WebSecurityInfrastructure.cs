@@ -120,7 +120,7 @@ public static class WebSecurityExtensions
 
             limiter.AddPolicy(WebRateLimitPolicies.PortalRoomCreate, http =>
                 RateLimitPartition.GetSlidingWindowLimiter(
-                    partitionKey: $"room:{GetRemoteIpNormalized(http) ?? "local"}:{http.Request.Cookies[portalCookieName] ?? http.Request.Headers.Authorization.ToString()}",
+                    partitionKey: $"room:{GetRemoteIpNormalized(http) ?? "local"}:{ExtractSessionToken(http, portalCookieName).RawToken ?? "anon"}",
                     factory: static _ => new SlidingWindowRateLimiterOptions
                     {
                         PermitLimit = 8,
@@ -166,6 +166,17 @@ public static class WebSecurityExtensions
 
     public static void UseYgoAntiBypassHardening(this WebApplication app, string configuredBindHost)
     {
+        if (string.Equals(Environment.GetEnvironmentVariable("YGOPRO_TRUST_FORWARDED_HEADERS"), "true", StringComparison.OrdinalIgnoreCase))
+        {
+            Microsoft.AspNetCore.Builder.ForwardedHeadersOptions fwdOptions = new()
+            {
+                ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor |
+                                   Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedProto,
+                ForwardLimit = 1
+            };
+            app.UseForwardedHeaders(fwdOptions);
+        }
+
         bool isLoopbackBind = IsLoopbackHostName(configuredBindHost);
 
         app.Use(async (http, next) =>

@@ -16,7 +16,8 @@ using YGOProSharp.Web.Services;
 
 using CancellationTokenSource shutdown = new();
 LogRingBuffer sharedLogBuffer = new(500);
-using ILoggerFactory bootstrapLoggerFactory = CreateLoggerFactory(LogLevel.Information, sharedLogBuffer);
+bool earlyIsMcpStdio = args.Length > 0 && args[0].Trim().Equals("mcp", StringComparison.OrdinalIgnoreCase);
+using ILoggerFactory bootstrapLoggerFactory = CreateLoggerFactory(LogLevel.Information, sharedLogBuffer, includeConsole: !earlyIsMcpStdio);
 AppLog.Configure(bootstrapLoggerFactory);
 
 ILogger logger = AppLog.CreateLogger("YGOProSharp.Cli");
@@ -83,6 +84,8 @@ static async Task<int> RunServerAsync(CliConfiguration configuration, LogRingBuf
 
     YGOProSharpServerHost? activeHost = null;
     WindBotService? sharedBotService = null;
+    List<WindBotService> retiredBotServices = new();
+    long botServiceCatalogVersion = -1;
     INamedCardRepository? cachedNamedCards = null;
     long cachedNamedCardsVersion = -1;
     object botGate = new();
@@ -125,19 +128,26 @@ static async Task<int> RunServerAsync(CliConfiguration configuration, LogRingBuf
 
     WindBotService? GetOrCreateBotService()
     {
+        long currentVer = activeHost?.Server.ReloadableCards.CatalogVersion ?? 0;
         lock (botGate)
         {
-            if (sharedBotService is not null)
+            if (sharedBotService is not null && botServiceCatalogVersion == currentVer)
                 return sharedBotService;
 
             List<string> botDbPaths = CollectCardDatabasePaths();
-            if (botDbPaths.Count == 0)
-                return null;
+            if (botDbPaths.Count == 0 && activeHost?.Server.ReloadableCards is null)
+                return sharedBotService;
 
-            SqliteCardDatabaseManager databaseManager = new();
-            INamedCardRepository botCardRepository = databaseManager.LoadNamedCards(botDbPaths);
+            INamedCardRepository botCardRepository = GetNamedCardRepository();
+            if (ReferenceEquals(botCardRepository, EmptyNamedCardRepository.Instance) && botDbPaths.Count == 0)
+                return sharedBotService;
+
+            if (sharedBotService is not null)
+                retiredBotServices.Add(sharedBotService);
+
             WindBotRuntimeOptions botRuntimeOptions = CliOptionsFactory.CreateWindBotRuntimeOptions(configuration, botCardRepository);
             sharedBotService = new WindBotService(botRuntimeOptions);
+            botServiceCatalogVersion = currentVer;
             return sharedBotService;
         }
     }
@@ -326,7 +336,7 @@ static async Task<int> RunServerAsync(CliConfiguration configuration, LogRingBuf
                 bootstrap.MustChangePassword);
         }
 
-        coordinator = new OperationalServerCoordinator(operationalStore);
+        coordinator = new OperationalServerCoordinator(operationalStore, GetNamedCardRepository);
         addonFactories.Add(coordinator.CreateRoomAddonFactory());
         Func<PlayerJoinAccessContext, PlayerJoinAccessDecision> operationalJoinValidator = coordinator.CreateJoinAccessValidator();
         Func<PlayerJoinAccessContext, PlayerJoinAccessDecision>? previousJoinValidator = joinValidator;
@@ -417,6 +427,12 @@ static async Task<int> RunServerAsync(CliConfiguration configuration, LogRingBuf
             await sharedBotService.DisposeAsync().ConfigureAwait(false);
         }
 
+        foreach (WindBotService retiredBot in retiredBotServices)
+        {
+            await retiredBot.StopAllAsync().ConfigureAwait(false);
+            await retiredBot.DisposeAsync().ConfigureAwait(false);
+        }
+
         await serverHost.StopAsync().ConfigureAwait(false);
 
         coordinator?.Dispose();
@@ -464,7 +480,7 @@ static async Task<int> RunMcpStdioAsync(CliConfiguration configuration, Cancella
     string endpoint = configuration.GetString("Endpoint")
         ?? configuration.GetString("Url")
         ?? Environment.GetEnvironmentVariable("YGOPRO_MCP_ENDPOINT")
-        ?? "http://127.0.0.1:7913/mcp";
+        ?? "http://127.0.0.1:7912/mcp";
     string token = configuration.GetString("Token")
         ?? configuration.GetString("Key")
         ?? Environment.GetEnvironmentVariable("YGOPRO_MCP_TOKEN")
@@ -520,7 +536,7 @@ static async Task<int> RunResetAdminFromConsoleAsync(CliConfiguration configurat
 static int UnknownCommand(string command)
 {
     AppLog.CreateLogger("YGOProSharp.Cli")
-        .LogError("Unknown command '{Command}'. Usage: YGOProSharp.Cli server Key=Value ... | YGOProSharp.Cli reset-admin DbConnectionString=... | YGOProSharp.Cli windbot Key=Value ... | YGOProSharp.Cli mcp Endpoint=http://127.0.0.1:7913/mcp Token=ygp_mcp_...", command);
+        .LogError("Unknown command '{Command}'. Usage: YGOProSharp.Cli server Key=Value ... | YGOProSharp.Cli reset-admin DbConnectionString=... | YGOProSharp.Cli windbot Key=Value ... | YGOProSharp.Cli mcp Endpoint=http://127.0.0.1:7912/mcp Token=ygp_mcp_...", command);
     return 2;
 }
 
