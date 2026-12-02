@@ -578,9 +578,15 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
   }, [pkgCards, explorerFilter, cardFilter]);
 
   const pendingProposalCount = proposals.filter((p) => p.status === 'pending').length;
+  const adminYpkPreviewResolver = useMemo(
+    () => (ypkPreviewToken ? createPreviewTokenResolver('/api/v1', ypkPreviewToken) : null),
+    [ypkPreviewToken]
+  );
   const currentArtworkUrl =
     selectedPkgId && hasCardImage
-      ? `/api/v1/diy/packages/${encodeURIComponent(selectedPkgId)}/cards/${Number(editingCard.id)}/image?v=${imgCacheBust}`
+      ? `/api/v1/diy/packages/${encodeURIComponent(selectedPkgId)}/cards/${Number(editingCard.id)}/image?v=${imgCacheBust}${
+          editingCard.alias > 0 && editingCard.alias !== Number(editingCard.id) ? `&alias=${editingCard.alias}` : ''
+        }`
       : null;
 
   return (
@@ -868,10 +874,10 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
                   </div>
                 )}
 
-                {ypkPreviewReport && ypkPreviewToken && (
+                {ypkPreviewReport && adminYpkPreviewResolver && (
                   <YpkPackageExplorer
                     report={ypkPreviewReport}
-                    resolver={createPreviewTokenResolver('/api/v1', ypkPreviewToken)}
+                    resolver={adminYpkPreviewResolver}
                     accent="indigo"
                     actionFooter={
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">

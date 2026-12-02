@@ -28,9 +28,7 @@ runtimes/<rid>/native/
 | `osx-x64` | - | `libocgcore.dylib` |
 | `osx-arm64` | - | `libocgcore.dylib` |
 | `android-arm64` | `arm64-v8a` | `libocgcore.so` |
-| `android-arm` | `armeabi-v7a` | `libocgcore.so` |
 | `android-x64` | `x86_64` | `libocgcore.so` |
-| `android-x86` | `x86` | `libocgcore.so` |
 
 本地构建产物会先输出到：
 
@@ -60,7 +58,7 @@ xmake f -c -p linux -a arm64 -m release -y
 xmake build ocgcore
 ```
 
-Android NDK 单架构交叉编译示例（默认静态链接 `c++_static`、隐藏内部 Lua 符号并启用 Android 15+ `16 KB` 页大小对齐 `-Wl,-z,max-page-size=16384`）：
+Android NDK 64 位交叉编译示例（默认静态链接 `c++_static`、隐藏内部 Lua 符号并启用 Android 15+ `16 KB` 页大小对齐 `-Wl,-z,max-page-size=16384`）：
 
 ```bash
 cd YGOProSharp.Native
@@ -68,7 +66,7 @@ xmake f -c -p android -a arm64-v8a --ndk="$ANDROID_NDK_HOME" --ndk_sdkver=21 -m 
 xmake build ocgcore
 ```
 
-一键构建全部 Android ABI（`arm64-v8a`、`armeabi-v7a`、`x86_64`、`x86`）并打包标准 `.aar`（含 Prefab v2 C/C++ 头文件模块）与 `jniLibs` 压缩包：
+一键构建全部 64 位 Android ABI（`arm64-v8a`、`x86_64`）并打包标准 `.aar`（含 Prefab v2 C/C++ 头文件模块）与 `jniLibs` 压缩包：
 
 ```bash
 # 自动调用 NDK 编译全部 ABI 并生成 artifacts/android/ocgcore-android.aar 与 ocgcore-android-jnilibs.zip
@@ -86,7 +84,7 @@ dotnet pack YGOProSharp.Native/YGOProSharp.Native.csproj -c Release -o artifacts
 
 ### Android 产物接入方式
 
-- **.NET for Android / MAUI / Avalonia Android**：引用 `YGOProSharp.Native`（及托管封装 `YGOProSharp.NativeApi`），`.NET SDK` 会按 `android-arm64` / `android-arm` / `android-x64` / `android-x86` 自动将 `libocgcore.so` 打包进 APK/AAB 的 `lib/<abi>/`；源码引用场景下 `msbuild/YGOProSharp.Native.targets` 也会自动注入 `<AndroidNativeLibrary Abi="..." />`。
+- **.NET for Android / MAUI / Avalonia Android**：引用 `YGOProSharp.Native`（及托管封装 `YGOProSharp.NativeApi`），`.NET SDK` 会按 `android-arm64` / `android-x64` 自动将 `libocgcore.so` 打包进 APK/AAB 的 `lib/<abi>/`；源码引用场景下 `msbuild/YGOProSharp.Native.targets` 也会自动注入 `<AndroidNativeLibrary Abi="..." />`。
 - **Android Studio / Gradle（JNI 或 CMake Prefab）**：将 `ocgcore-android.aar` 放入 `app/libs/` 并在 `build.gradle.kts` 中配置 `implementation(files("libs/ocgcore-android.aar"))`；若在 C++/CMake 中直接调用 `ocgapi.h`，开启 `buildFeatures { prefab = true }` 后即可在 `CMakeLists.txt` 中 `find_package(ocgcore REQUIRED CONFIG)` 并链接 `ocgcore::ocgcore`。
 - **Unity / Godot / Flutter / 纯 CMake**：可直接使用 `ocgcore-android.aar`（例如放入 Unity `Assets/Plugins/Android/`），或解压 `ocgcore-android-jnilibs.zip` 获取 `jniLibs/<abi>/libocgcore.so` 与 `include/ocgapi.h`。
 

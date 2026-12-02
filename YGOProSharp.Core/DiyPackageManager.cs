@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
@@ -144,9 +146,9 @@ public sealed partial class DiyPackageManager
     private static readonly HashSet<string> AllowedExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".cdb", ".lua", ".ypk", ".zip", ".conf", ".ydk",
-        ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif",
+        ".jpg", ".jpeg", ".jfif", ".png", ".webp", ".bmp", ".gif",
         ".json", ".txt", ".md", ".ini", ".toml", ".yml", ".yaml", ".csv",
-        ".ogg", ".mp3", ".wav", ".otf", ".ttf", ""
+        ".ogg", ".mp3", ".wav", ".otf", ".ttf", ".ttc", ""
     };
 
     private static readonly HashSet<string> ForbiddenExecutableExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -155,15 +157,36 @@ public sealed partial class DiyPackageManager
         ".sh", ".bash", ".msi", ".scr", ".com", ".jar", ".py", ".php", ".rb", ".pl"
     };
 
-    private readonly string _diyRootPath;
-    private readonly ICardDatabaseManager _databaseManager;
+    private static readonly string[] SupportedImageExtensions =
+        [".png", ".jpg", ".jpeg", ".jfif", ".webp", ".bmp", ".gif"];
 
-    public DiyPackageManager(string diyRootPath, ICardDatabaseManager databaseManager)
+    private enum CardImageSlot
+    {
+        Primary = 0,
+        Thumbnail = 1,
+        Field = 2
+    }
+
+    private sealed record CachedYpkImageIndex(
+        DateTime LastWriteUtc,
+        long FileLength,
+        Dictionary<int, (string EntryFullName, int Priority, long Size)> CardImages);
+
+    private readonly string _diyRootPath;
+    private readonly string? _serverRootPath;
+    private readonly ICardDatabaseManager _databaseManager;
+    private readonly ConcurrentDictionary<string, CachedYpkImageIndex> _externalYpkImageCache = new(StringComparer.OrdinalIgnoreCase);
+
+    public DiyPackageManager(
+        string diyRootPath,
+        ICardDatabaseManager databaseManager,
+        string? serverRootPath = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(diyRootPath);
         ArgumentNullException.ThrowIfNull(databaseManager);
 
         _diyRootPath = Path.GetFullPath(diyRootPath);
+        _serverRootPath = string.IsNullOrWhiteSpace(serverRootPath) ? null : Path.GetFullPath(serverRootPath);
         _databaseManager = databaseManager;
     }
 
@@ -174,12 +197,20 @@ public sealed partial class DiyPackageManager
     public string TrashDirectory => Path.Combine(_diyRootPath, ".trash");
 
     private const int MaxSingleArchiveEntryBytes = 64 * 1024 * 1024;
+    private const int MaxArchiveEntries = 60_000;
+    private const long DefaultMaxUncompressedArchiveBytes = 2L * 1024 * 1024 * 1024;
 
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", RegexOptions.CultureInvariant)]
     private static partial Regex SafePackageIdRegex();
 
-    [GeneratedRegex(@"(?<![A-Za-z0-9_])(os|io|package|debug|luanet)\s*(?:\.|:|\[)|(?<![A-Za-z0-9_])(dofile|loadfile|load|require|import)\s*(?:\(|['""\[])|(?:\.|:)\s*GetType\s*\(|(?<![A-Za-z0-9_])_G\s*\[", RegexOptions.CultureInvariant)]
+    // 针对 OCGCore 原生 C Lua 5.4 卡脚本的安全审计：
+    // 拦截 os/io/package/debug/luanet 与外部代码加载（dofile/loadfile/load/loadstring/require/import）；
+    // 放行官方 OCGCore 标准 API（如 Card:GetType() / Effect:GetType()）及官方脚本表查询（如 _G["c"..code]）。
+    [GeneratedRegex(@"(?<![A-Za-z0-9_])(os|io|package|debug|luanet)\s*(?:\.|:|\[)|(?<![A-Za-z0-9_])(dofile|loadfile|load|loadstring|require|import)\s*(?:\(|['""\[])", RegexOptions.CultureInvariant)]
     private static partial Regex DangerousLuaCallRegex();
+
+    [GeneratedRegex(@"(?<![A-Za-z0-9_])_G\s*\[\s*['""](os|io|package|debug|luanet|dofile|loadfile|load|loadstring|require|import)['""]\s*\]|(?<![A-Za-z0-9_])rawget\s*\(\s*_G\s*,\s*['""](os|io|package|debug|luanet|dofile|loadfile|load|loadstring|require|import)['""]\s*\)", RegexOptions.CultureInvariant)]
+    private static partial Regex DangerousGlobalIndexRegex();
 
     public static bool IsValidPackageId(string? packageId)
     {
@@ -257,9 +288,11 @@ public sealed partial class DiyPackageManager
     {
         ArgumentNullException.ThrowIfNull(luaSource);
 
-        string stripped = StripLuaCommentsPreservingStringsAndLines(luaSource);
+        string strippedNoStrings = StripLuaCommentsPreservingStringsAndLines(luaSource, keepQuotedStrings: false);
+        string strippedWithStrings = StripLuaCommentsPreservingStringsAndLines(luaSource, keepQuotedStrings: true);
         List<string> violations = new();
-        string[] lines = stripped.Split('\n');
+
+        string[] lines = strippedNoStrings.Split('\n');
         for (int i = 0; i < lines.Length; i++)
         {
             string codePart = lines[i];
@@ -270,10 +303,21 @@ public sealed partial class DiyPackageManager
                 violations.Add($"Line {i + 1}: forbidden Lua token '{match.Value.Trim()}'.");
         }
 
+        string[] rawCodeLines = strippedWithStrings.Split('\n');
+        for (int i = 0; i < rawCodeLines.Length; i++)
+        {
+            string codePart = rawCodeLines[i];
+            if (string.IsNullOrWhiteSpace(codePart))
+                continue;
+
+            foreach (Match match in DangerousGlobalIndexRegex().Matches(codePart))
+                violations.Add($"Line {i + 1}: forbidden Lua token '{match.Value.Trim()}'.");
+        }
+
         return new LuaScriptSecurityAudit(violations.Count == 0, violations);
     }
 
-    private static string StripLuaCommentsPreservingStringsAndLines(string src)
+    private static string StripLuaCommentsPreservingStringsAndLines(string src, bool keepQuotedStrings = false)
     {
         StringBuilder sb = new(src.Length);
         int i = 0;
@@ -284,15 +328,22 @@ public sealed partial class DiyPackageManager
             if (c is '\'' or '"')
             {
                 char quote = c;
-                sb.Append(' ');
+                sb.Append(keepQuotedStrings ? quote : ' ');
                 i++;
                 while (i < n)
                 {
                     char sc = src[i++];
                     if (sc == '\\' && i < n)
                     {
-                        if (src[i] == '\n')
+                        if (keepQuotedStrings)
+                        {
+                            sb.Append(sc);
+                            sb.Append(src[i]);
+                        }
+                        else if (src[i] == '\n')
+                        {
                             sb.Append('\n');
+                        }
                         i++;
                         continue;
                     }
@@ -302,9 +353,16 @@ public sealed partial class DiyPackageManager
                         break;
                     }
                     if (sc == quote)
+                    {
+                        if (keepQuotedStrings)
+                            sb.Append(quote);
                         break;
+                    }
+                    if (keepQuotedStrings)
+                        sb.Append(sc);
                 }
-                sb.Append(' ');
+                if (!keepQuotedStrings)
+                    sb.Append(' ');
                 continue;
             }
 
@@ -389,7 +447,7 @@ public sealed partial class DiyPackageManager
     /// <summary>
     /// 校验 <c>.ypk</c> / <c>.zip</c> 压缩包内所有条目路径、扩展名与真实解压流字节上限，防御路径穿越（ZIP Slip）与解压炸弹。
     /// </summary>
-    public static IReadOnlyList<string> AuditArchiveEntries(Stream archiveStream, long maxUncompressedBytes = 512L * 1024 * 1024)
+    public static IReadOnlyList<string> AuditArchiveEntries(Stream archiveStream, long maxUncompressedBytes = DefaultMaxUncompressedArchiveBytes)
     {
         ArgumentNullException.ThrowIfNull(archiveStream);
 
@@ -397,28 +455,27 @@ public sealed partial class DiyPackageManager
         long totalActualBytes = 0;
         using ZipArchive archive = new(archiveStream, ZipArchiveMode.Read, leaveOpen: true);
 
-        if (archive.Entries.Count > 10_000)
+        if (archive.Entries.Count > MaxArchiveEntries)
         {
-            errors.Add("Archive contains too many entries (> 10000).");
+            errors.Add($"Archive contains too many entries (> {MaxArchiveEntries}).");
             return errors;
         }
 
-        byte[] drainBuffer = new byte[16 * 1024];
+        byte[] drainBuffer = new byte[32 * 1024];
         foreach (ZipArchiveEntry entry in archive.Entries)
         {
-            string entryPath = entry.FullName.Replace('\\', '/');
-            if (entryPath.StartsWith('/') ||
-                entryPath.Contains(':', StringComparison.Ordinal) ||
-                entryPath.Split('/').Any(static seg => seg == ".."))
+            string? entryPath = NormalizeArchiveRelativePath(entry.FullName);
+            if (entryPath is null)
             {
                 errors.Add($"Unsafe archive entry path '{entry.FullName}'.");
                 continue;
             }
 
-            if (string.IsNullOrEmpty(entry.Name))
+            if (string.IsNullOrEmpty(entryPath) || IsDirectoryEntry(entry) || IsIgnoredOsMetadataEntry(entryPath))
                 continue;
 
-            string ext = Path.GetExtension(entry.Name);
+            string fileName = GetNormalizedFileName(entryPath);
+            string ext = Path.GetExtension(fileName);
             if (ForbiddenExecutableExtensions.Contains(ext) || !AllowedExtensions.Contains(ext))
                 errors.Add($"Disallowed file extension '{ext}' in archive entry '{entry.FullName}'.");
 
@@ -583,8 +640,9 @@ public sealed partial class DiyPackageManager
 
     /// <summary>
     /// 列出指定 DIY 包内的全部可编辑卡片及脚本/卡图齐备状态。
+    /// 当 <paramref name="includeFallbackImageSources"/> 为 <c>true</c> 时，会联动其他已启用图包与服务端基础 <c>pics/</c> / <c>expansions/*.ypk</c> 判定是否有图。
     /// </summary>
-    public IReadOnlyList<DiyCardSummary> ListPackageCards(string packageId)
+    public IReadOnlyList<DiyCardSummary> ListPackageCards(string packageId, bool includeFallbackImageSources = false)
     {
         EnsureValidPackageId(packageId);
         string pkgDir = GetPackageDirectory(packageId);
@@ -600,13 +658,22 @@ public sealed partial class DiyPackageManager
 
         string scriptDir = Path.Combine(pkgDir, "script");
         string picsDir = Path.Combine(pkgDir, "pics");
+        IReadOnlyList<string>? fallbackPicDirs = includeFallbackImageSources ? GetFallbackImageDirectories(excludePackageId: packageId) : null;
+        IReadOnlyList<string>? fallbackArchives = includeFallbackImageSources ? GetFallbackYpkArchives() : null;
 
         return byId.Values
             .OrderBy(static c => c.Id)
-            .Select(c => new DiyCardSummary(
-                c,
-                HasScript: File.Exists(Path.Combine(scriptDir, $"c{c.Id}.lua")),
-                HasImage: FindCardImagePath(picsDir, c.Id) is not null))
+            .Select(c =>
+            {
+                bool hasLocal = FindCardImagePath(picsDir, c.Id) is not null ||
+                                (c.Alias > 0 && FindCardImagePath(picsDir, c.Alias) is not null);
+                bool hasImage = hasLocal || (includeFallbackImageSources &&
+                    HasCardImageInFallbackSources(c.Id, c.Alias > 0 ? c.Alias : null, fallbackPicDirs!, fallbackArchives!));
+                return new DiyCardSummary(
+                    c,
+                    HasScript: File.Exists(Path.Combine(scriptDir, $"c{c.Id}.lua")),
+                    HasImage: hasImage);
+            })
             .ToArray();
     }
 
@@ -632,13 +699,17 @@ public sealed partial class DiyPackageManager
 
         string scriptPath = Path.Combine(pkgDir, "script", $"c{cardId}.lua");
         string? scriptContent = File.Exists(scriptPath) ? File.ReadAllText(scriptPath, Encoding.UTF8) : null;
-        string? imgPath = FindCardImagePath(Path.Combine(pkgDir, "pics"), cardId);
+        string picsDir = Path.Combine(pkgDir, "pics");
+        int? aliasId = found.Alias > 0 ? found.Alias : null;
+        string? imgPath = FindCardImagePath(picsDir, cardId) ??
+                          (aliasId is > 0 ? FindCardImagePath(picsDir, aliasId.Value) : null);
+        bool hasImage = imgPath is not null || HasFallbackCardImage(cardId, aliasId, excludePackageId: packageId);
 
         return new DiyCardDetail(
             packageId,
             found,
             scriptContent,
-            imgPath is not null,
+            hasImage,
             imgPath is not null ? Path.GetFileName(imgPath) : null);
     }
 
@@ -742,7 +813,7 @@ public sealed partial class DiyPackageManager
     }
 
     /// <summary>
-    /// 校验 PNG / JPEG 魔数头与体积上限（8MB）后，原子保存卡图至 <c>pics/&lt;cardId&gt;.&lt;ext&gt;</c>。
+    /// 校验 PNG / JPEG / WEBP 魔数头与体积上限（8MB）后，原子保存卡图至 <c>pics/&lt;cardId&gt;.&lt;ext&gt;</c>。
     /// </summary>
     public string SaveCardImage(string packageId, int cardId, ReadOnlySpan<byte> imageBytes)
     {
@@ -754,18 +825,15 @@ public sealed partial class DiyPackageManager
         if (imageBytes.Length > 8 * 1024 * 1024)
             throw new InvalidOperationException("Card image exceeds 8MB limit.");
 
-        string ext;
-        if (imageBytes[0] == 0x89 && imageBytes[1] == 0x50 && imageBytes[2] == 0x4E && imageBytes[3] == 0x47)
-            ext = ".png";
-        else if (imageBytes[0] == 0xFF && imageBytes[1] == 0xD8 && imageBytes[2] == 0xFF)
-            ext = ".jpg";
-        else
-            throw new InvalidOperationException("Only valid PNG or JPEG card images are allowed.");
+        (string Extension, string ContentType)? detected = DetectImageFormat(imageBytes);
+        if (detected is null || detected.Value.Extension is not (".png" or ".jpg" or ".webp"))
+            throw new InvalidOperationException("Only valid PNG, JPEG or WEBP card images are allowed.");
 
+        string ext = detected.Value.Extension;
         string picsDir = Path.Combine(GetPackageDirectory(packageId), "pics");
         Directory.CreateDirectory(picsDir);
 
-        foreach (string oldExt in new[] { ".png", ".jpg", ".jpeg" })
+        foreach (string oldExt in SupportedImageExtensions)
         {
             string existing = Path.Combine(picsDir, $"{cardId}{oldExt}");
             if (!oldExt.Equals(ext, StringComparison.OrdinalIgnoreCase) && File.Exists(existing))
@@ -779,19 +847,283 @@ public sealed partial class DiyPackageManager
         return fileName;
     }
 
-    public (byte[] Bytes, string ContentType, string FileName)? TryReadCardImage(string packageId, int cardId)
+    public (byte[] Bytes, string ContentType, string FileName)? TryReadCardImage(
+        string packageId,
+        int cardId,
+        int? fallbackCardId = null,
+        bool includeFallbackImageSources = true)
     {
         EnsureValidPackageId(packageId);
         if (cardId <= 0)
             return null;
 
-        string? imgPath = FindCardImagePath(Path.Combine(GetPackageDirectory(packageId), "pics"), cardId);
-        if (imgPath is null || !File.Exists(imgPath))
+        string picsDir = Path.Combine(GetPackageDirectory(packageId), "pics");
+        string? imgPath = FindCardImagePath(picsDir, cardId);
+        if (imgPath is null && fallbackCardId is > 0 && fallbackCardId.Value != cardId)
+            imgPath = FindCardImagePath(picsDir, fallbackCardId.Value);
+
+        if (imgPath is not null && File.Exists(imgPath))
+        {
+            byte[] bytes = File.ReadAllBytes(imgPath);
+            string ext = Path.GetExtension(imgPath).ToLowerInvariant();
+            string contentType = ResolveImageContentType(bytes, ext);
+            return (bytes, contentType, Path.GetFileName(imgPath));
+        }
+
+        if (includeFallbackImageSources)
+            return TryReadFallbackCardImage(cardId, fallbackCardId, excludePackageId: packageId);
+
+        return null;
+    }
+
+    /// <summary>
+    /// 从其他已启用的受管 DIY 图包以及服务端 <c>expansions/pics</c>、<c>pics</c>、<c>expansions/*.ypk</c> 中兜底读取指定卡密卡图。
+    /// </summary>
+    public (byte[] Bytes, string ContentType, string FileName)? TryReadFallbackCardImage(
+        int cardId,
+        int? fallbackCardId = null,
+        string? excludePackageId = null)
+    {
+        if (cardId <= 0)
             return null;
 
-        string ext = Path.GetExtension(imgPath).ToLowerInvariant();
-        string contentType = ext == ".png" ? "image/png" : "image/jpeg";
-        return (File.ReadAllBytes(imgPath), contentType, Path.GetFileName(imgPath));
+        IReadOnlyList<string> dirs = GetFallbackImageDirectories(excludePackageId);
+        for (int i = 0; i < dirs.Count; i++)
+        {
+            string? found = FindCardImagePath(dirs[i], cardId);
+            if (found is not null && File.Exists(found))
+            {
+                byte[] bytes = File.ReadAllBytes(found);
+                return (bytes, ResolveImageContentType(bytes, Path.GetExtension(found)), Path.GetFileName(found));
+            }
+        }
+
+        IReadOnlyList<string> archives = GetFallbackYpkArchives();
+        for (int i = 0; i < archives.Count; i++)
+        {
+            var fromArchive = TryReadCardImageFromExternalYpk(archives[i], cardId);
+            if (fromArchive is not null)
+                return fromArchive;
+        }
+
+        if (fallbackCardId is > 0 && fallbackCardId.Value != cardId)
+        {
+            for (int i = 0; i < dirs.Count; i++)
+            {
+                string? found = FindCardImagePath(dirs[i], fallbackCardId.Value);
+                if (found is not null && File.Exists(found))
+                {
+                    byte[] bytes = File.ReadAllBytes(found);
+                    return (bytes, ResolveImageContentType(bytes, Path.GetExtension(found)), Path.GetFileName(found));
+                }
+            }
+
+            for (int i = 0; i < archives.Count; i++)
+            {
+                var fromArchive = TryReadCardImageFromExternalYpk(archives[i], fallbackCardId.Value);
+                if (fromArchive is not null)
+                    return fromArchive;
+            }
+        }
+
+        return null;
+    }
+
+    public bool HasFallbackCardImage(int cardId, int? fallbackCardId = null, string? excludePackageId = null)
+    {
+        if (cardId <= 0)
+            return false;
+
+        IReadOnlyList<string> dirs = GetFallbackImageDirectories(excludePackageId);
+        IReadOnlyList<string> archives = GetFallbackYpkArchives();
+        return HasCardImageInFallbackSources(cardId, fallbackCardId, dirs, archives);
+    }
+
+    private bool HasCardImageInFallbackSources(
+        int cardId,
+        int? fallbackCardId,
+        IReadOnlyList<string> dirs,
+        IReadOnlyList<string> archives)
+    {
+        for (int i = 0; i < dirs.Count; i++)
+        {
+            if (FindCardImagePath(dirs[i], cardId) is not null)
+                return true;
+        }
+
+        for (int i = 0; i < archives.Count; i++)
+        {
+            if (GetOrBuildExternalYpkImageIndex(archives[i]) is { } idx && idx.CardImages.ContainsKey(cardId))
+                return true;
+        }
+
+        if (fallbackCardId is > 0 && fallbackCardId.Value != cardId)
+        {
+            for (int i = 0; i < dirs.Count; i++)
+            {
+                if (FindCardImagePath(dirs[i], fallbackCardId.Value) is not null)
+                    return true;
+            }
+
+            for (int i = 0; i < archives.Count; i++)
+            {
+                if (GetOrBuildExternalYpkImageIndex(archives[i]) is { } idx && idx.CardImages.ContainsKey(fallbackCardId.Value))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private List<string> GetFallbackImageDirectories(string? excludePackageId)
+    {
+        List<string> dirs = new();
+
+        // 1. 其他已启用的受管 DIY 包（按优先级高到低，支持独立安装的纯图包跨包生效）
+        IReadOnlyList<DiyPackageManifest> enabled = ListPackages(enabledOnly: true);
+        for (int i = enabled.Count - 1; i >= 0; i--)
+        {
+            DiyPackageManifest pkg = enabled[i];
+            if (!string.IsNullOrWhiteSpace(excludePackageId) &&
+                string.Equals(pkg.Id, excludePackageId, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            string pkgPics = Path.Combine(GetPackageDirectory(pkg.Id), "pics");
+            if (Directory.Exists(pkgPics))
+                dirs.Add(pkgPics);
+        }
+
+        // 2. diy/pics 与服务端根目录 expansions/pics、pics
+        string diyPics = Path.Combine(_diyRootPath, "pics");
+        if (Directory.Exists(diyPics))
+            dirs.Add(diyPics);
+
+        if (!string.IsNullOrEmpty(_serverRootPath))
+        {
+            string expPics = Path.Combine(_serverRootPath, "expansions", "pics");
+            if (Directory.Exists(expPics))
+                dirs.Add(expPics);
+
+            string rootPics = Path.Combine(_serverRootPath, "pics");
+            if (Directory.Exists(rootPics))
+                dirs.Add(rootPics);
+        }
+
+        return dirs;
+    }
+
+    private List<string> GetFallbackYpkArchives()
+    {
+        List<string> archives = new();
+        List<string> scanRoots = [_diyRootPath];
+        if (!string.IsNullOrEmpty(_serverRootPath))
+        {
+            string expDir = Path.Combine(_serverRootPath, "expansions");
+            if (Directory.Exists(expDir))
+                scanRoots.Add(expDir);
+        }
+
+        foreach (string dir in scanRoots)
+        {
+            if (!Directory.Exists(dir))
+                continue;
+
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(dir, "*.*", SearchOption.TopDirectoryOnly)
+                             .Where(static p => p.EndsWith(".ypk", StringComparison.OrdinalIgnoreCase) ||
+                                                p.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                             .OrderByDescending(static p => p, StringComparer.OrdinalIgnoreCase))
+                {
+                    archives.Add(Path.GetFullPath(file));
+                }
+            }
+            catch
+            {
+                // 忽略目录枚举异常
+            }
+        }
+
+        return archives;
+    }
+
+    private CachedYpkImageIndex? GetOrBuildExternalYpkImageIndex(string archivePath)
+    {
+        try
+        {
+            FileInfo fi = new(archivePath);
+            if (!fi.Exists)
+                return null;
+
+            if (_externalYpkImageCache.TryGetValue(archivePath, out CachedYpkImageIndex? cached) &&
+                cached.LastWriteUtc == fi.LastWriteTimeUtc &&
+                cached.FileLength == fi.Length)
+            {
+                return cached;
+            }
+
+            Dictionary<int, (string EntryFullName, int Priority, long Size)> map = new();
+            using FileStream fs = new(archivePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using ZipArchive archive = new(fs, ZipArchiveMode.Read, leaveOpen: false);
+            string? wrapperPrefix = DetectSingleWrapperFolderPrefix(archive);
+
+            foreach (ZipArchiveEntry entry in archive.Entries)
+            {
+                if (IsDirectoryEntry(entry))
+                    continue;
+
+                string? rawRel = NormalizeArchiveRelativePath(entry.FullName);
+                if (string.IsNullOrEmpty(rawRel) || IsIgnoredOsMetadataEntry(rawRel))
+                    continue;
+
+                string logicalRel = wrapperPrefix is not null && rawRel.StartsWith(wrapperPrefix, StringComparison.OrdinalIgnoreCase)
+                    ? rawRel[wrapperPrefix.Length..]
+                    : rawRel;
+                if (string.IsNullOrWhiteSpace(logicalRel))
+                    logicalRel = rawRel;
+
+                if (!TryMatchCardImageCandidate(logicalRel, out int cid, out _, out int prio))
+                    continue;
+
+                if (!map.TryGetValue(cid, out var cur) || prio < cur.Priority || (prio == cur.Priority && entry.Length > cur.Size))
+                    map[cid] = (entry.FullName, prio, entry.Length);
+            }
+
+            CachedYpkImageIndex next = new(fi.LastWriteTimeUtc, fi.Length, map);
+            _externalYpkImageCache[archivePath] = next;
+            return next;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private (byte[] Bytes, string ContentType, string FileName)? TryReadCardImageFromExternalYpk(string archivePath, int cardId)
+    {
+        CachedYpkImageIndex? idx = GetOrBuildExternalYpkImageIndex(archivePath);
+        if (idx is null || !idx.CardImages.TryGetValue(cardId, out var matched))
+            return null;
+
+        try
+        {
+            using FileStream fs = new(archivePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using ZipArchive archive = new(fs, ZipArchiveMode.Read, leaveOpen: false);
+            ZipArchiveEntry? entry = archive.GetEntry(matched.EntryFullName);
+            if (entry is null || entry.Length > 12 * 1024 * 1024)
+                return null;
+
+            byte[] bytes = ReadEntryBytes(entry);
+            string fileName = GetNormalizedFileName(NormalizeArchiveRelativePath(entry.FullName) ?? entry.Name);
+            string contentType = ResolveImageContentType(bytes, Path.GetExtension(fileName));
+            return (bytes, contentType, fileName);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     public static StringsConfSummary ParseStringsConf(string? rawContent)
@@ -810,7 +1142,16 @@ public sealed partial class DiyPackageManager
             {
                 string[] parts = line[9..].Trim().Split([' ', '\t'], 2, StringSplitOptions.RemoveEmptyEntries);
                 if (parts.Length >= 2)
-                    setnames.Add(new StringsConfEntry("setname", parts[0], parts[1].Trim()));
+                {
+                    // 对齐原版 YGOPro data_manager.cpp：!setname 行尾 Tab 后内容为注释（如日文对照名）
+                    string nameVal = parts[1];
+                    int tabIdx = nameVal.IndexOf('\t');
+                    if (tabIdx >= 0)
+                        nameVal = nameVal[..tabIdx];
+                    nameVal = nameVal.Trim();
+                    if (nameVal.Length > 0)
+                        setnames.Add(new StringsConfEntry("setname", parts[0], nameVal));
+                }
             }
             else if (line.StartsWith("!counter ", StringComparison.OrdinalIgnoreCase))
             {
@@ -922,8 +1263,16 @@ public sealed partial class DiyPackageManager
                 string fileName = Path.GetFileName(topFile);
                 if (fileName.Equals("manifest.json", StringComparison.OrdinalIgnoreCase))
                     continue;
-                if (ext.Equals(".cdb", StringComparison.OrdinalIgnoreCase) ||
-                    ext.Equals(".conf", StringComparison.OrdinalIgnoreCase))
+                if (ext.Equals(".cdb", StringComparison.OrdinalIgnoreCase))
+                {
+                    // 原版 YGOPro 用全局 IrrFileSystem 按文件名打开 .ypk 内 .cdb；
+                    // 将 cards.cdb 导出为 <packageId>.cdb 可避免多个 .ypk 同名撞车。
+                    string exportCdbName = fileName.Equals("cards.cdb", StringComparison.OrdinalIgnoreCase)
+                        ? $"{packageId}.cdb"
+                        : fileName;
+                    AddFileToZip(zip, topFile, exportCdbName);
+                }
+                else if (ext.Equals(".conf", StringComparison.OrdinalIgnoreCase))
                 {
                     AddFileToZip(zip, topFile, fileName);
                 }
@@ -942,6 +1291,11 @@ public sealed partial class DiyPackageManager
                         continue;
 
                     string rel = Path.GetRelativePath(pkgDir, file).Replace('\\', '/');
+                    if (subFolder == "decks" && ext.Equals(".ydk", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // 原版 YGOPro 从 .ypk 内的 pack/*.ydk 读取卡包/预组卡组
+                        rel = "pack/" + Path.GetRelativePath(subPath, file).Replace('\\', '/');
+                    }
                     AddFileToZip(zip, file, rel);
                 }
             }
@@ -1024,17 +1378,30 @@ public sealed partial class DiyPackageManager
                 {
                     foreach (string f in Directory.EnumerateFiles(pDir, "*.*", SearchOption.TopDirectoryOnly))
                     {
-                        string ext = Path.GetExtension(f);
-                        if (ext.Equals(".png", StringComparison.OrdinalIgnoreCase) ||
-                            ext.Equals(".jpg", StringComparison.OrdinalIgnoreCase) ||
-                            ext.Equals(".jpeg", StringComparison.OrdinalIgnoreCase))
+                        string ext = Path.GetExtension(f).ToLowerInvariant();
+                        if (SupportedImageExtensions.Contains(ext, StringComparer.OrdinalIgnoreCase))
                         {
                             string baseId = Path.GetFileNameWithoutExtension(f);
                             // 移除同名不同后缀的旧覆盖项
-                            picFiles.Remove($"pics/{baseId}.png");
-                            picFiles.Remove($"pics/{baseId}.jpg");
-                            picFiles.Remove($"pics/{baseId}.jpeg");
+                            foreach (string oldExt in SupportedImageExtensions)
+                                picFiles.Remove($"pics/{baseId}{oldExt}");
                             picFiles[$"pics/{Path.GetFileName(f)}"] = f;
+                        }
+                    }
+
+                    string fieldDir = Path.Combine(pDir, "field");
+                    if (Directory.Exists(fieldDir))
+                    {
+                        foreach (string f in Directory.EnumerateFiles(fieldDir, "*.*", SearchOption.TopDirectoryOnly))
+                        {
+                            string ext = Path.GetExtension(f).ToLowerInvariant();
+                            if (SupportedImageExtensions.Contains(ext, StringComparer.OrdinalIgnoreCase))
+                            {
+                                string baseId = Path.GetFileNameWithoutExtension(f);
+                                foreach (string oldExt in SupportedImageExtensions)
+                                    picFiles.Remove($"pics/field/{baseId}{oldExt}");
+                                picFiles[$"pics/field/{Path.GetFileName(f)}"] = f;
+                            }
                         }
                     }
                 }
@@ -1044,7 +1411,7 @@ public sealed partial class DiyPackageManager
                 {
                     foreach (string f in Directory.EnumerateFiles(dDir, "*.ydk", SearchOption.TopDirectoryOnly))
                     {
-                        deckFiles[$"decks/{Path.GetFileName(f)}"] = f;
+                        deckFiles[$"pack/{Path.GetFileName(f)}"] = f;
                     }
                 }
             }
@@ -1053,7 +1420,7 @@ public sealed partial class DiyPackageManager
             using (ZipArchive zip = new(ms, ZipArchiveMode.Create, leaveOpen: true))
             {
                 if (hasAnyCard && File.Exists(mergedCdbPath))
-                    AddFileToZip(zip, mergedCdbPath, "cards.cdb");
+                    AddFileToZip(zip, mergedCdbPath, "ygoprosharp-all-diy.cdb");
 
                 if (mergedStrings.Length > 0)
                     AddBytesToZip(zip, Encoding.UTF8.GetBytes(mergedStrings.ToString()), "strings.conf");
@@ -1097,7 +1464,7 @@ public sealed partial class DiyPackageManager
         string? displayName = null,
         string? author = null,
         bool mergeIntoExisting = true,
-        long maxUncompressedBytes = 512L * 1024 * 1024)
+        long maxUncompressedBytes = DefaultMaxUncompressedArchiveBytes)
     {
         EnsureValidPackageId(packageId);
         ArgumentNullException.ThrowIfNull(archiveStream);
@@ -1145,6 +1512,8 @@ public sealed partial class DiyPackageManager
             }
 
             DiyPackageManifest? archiveManifest = null;
+            HashSet<int> importedPrimaryImageIds = new();
+            StringBuilder mergedImportedStrings = new();
             using (ZipArchive archive = new(archiveStream, ZipArchiveMode.Read, leaveOpen: true))
             {
                 string? wrapperPrefix = DetectSingleWrapperFolderPrefix(archive);
@@ -1152,22 +1521,28 @@ public sealed partial class DiyPackageManager
 
                 foreach (ZipArchiveEntry entry in archive.Entries)
                 {
-                    if (string.IsNullOrEmpty(entry.Name))
+                    if (IsDirectoryEntry(entry))
                         continue;
 
-                    string relPath = entry.FullName.Replace('\\', '/').TrimStart('/');
-                    if (wrapperPrefix is not null && relPath.StartsWith(wrapperPrefix, StringComparison.OrdinalIgnoreCase))
-                        relPath = relPath[wrapperPrefix.Length..];
+                    string? normalizedFull = NormalizeArchiveRelativePath(entry.FullName);
+                    if (string.IsNullOrEmpty(normalizedFull) || IsIgnoredOsMetadataEntry(normalizedFull))
+                        continue;
+
+                    string relPath = wrapperPrefix is not null && normalizedFull.StartsWith(wrapperPrefix, StringComparison.OrdinalIgnoreCase)
+                        ? normalizedFull[wrapperPrefix.Length..]
+                        : normalizedFull;
 
                     if (string.IsNullOrWhiteSpace(relPath))
                         continue;
 
-                    string[] segments = relPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+                    // 兼容部分社区 .ypk 将资产放在 expansions/ 子目录下的打包方式
+                    string effectiveRel = StripOptionalExpansionsPrefix(relPath);
+                    string[] segments = effectiveRel.Split('/', StringSplitOptions.RemoveEmptyEntries);
                     if (segments.Length == 0)
                         continue;
 
                     string topSeg = segments[0];
-                    string fileName = Path.GetFileName(relPath);
+                    string fileName = segments[^1];
                     string ext = Path.GetExtension(fileName).ToLowerInvariant();
                     byte[] bytes = ReadEntryBytes(entry);
 
@@ -1234,33 +1609,49 @@ public sealed partial class DiyPackageManager
                         File.WriteAllBytes(destScript, bytes);
                         importedScripts++;
                     }
-                    else if (ext is ".png" or ".jpg" or ".jpeg" or ".webp" &&
-                             (segments.Length == 1 || topSeg.Equals("pics", StringComparison.OrdinalIgnoreCase) || topSeg.Equals("picture", StringComparison.OrdinalIgnoreCase)))
+                    else if (TryMatchCardImageCandidate(effectiveRel, out int parsedCardId, out CardImageSlot imgSlot, out _))
                     {
-                        // 跳过缩略图子目录（如 pics/thumbnail/*）以免低清图覆盖主卡图
-                        if (segments.Length >= 3 && segments[1].Equals("thumbnail", StringComparison.OrdinalIgnoreCase))
-                            continue;
-
                         if (bytes.Length > 8 * 1024 * 1024)
                         {
                             errors.Add($"{entry.FullName}: Card image exceeds 8MB limit.");
                             continue;
                         }
 
-                        string? normalizedImgExt = DetectImageExtension(bytes);
-                        if (normalizedImgExt is null)
+                        (string Extension, string ContentType)? detectedImg = DetectImageFormat(bytes);
+                        if (detectedImg is null)
                         {
-                            errors.Add($"{entry.FullName}: Invalid PNG/JPEG/WEBP image header.");
+                            errors.Add($"{entry.FullName}: Invalid PNG/JPEG/WEBP/GIF/BMP image header.");
                             continue;
                         }
 
-                        string baseName = Path.GetFileNameWithoutExtension(fileName);
-                        if (!int.TryParse(baseName, out int parsedCardId) || parsedCardId <= 0)
+                        string normalizedImgExt = detectedImg.Value.Extension;
+                        if (imgSlot == CardImageSlot.Field)
+                        {
+                            // 场地魔法背景独立存入 pics/field/，避免覆盖主卡图
+                            string fieldDir = Path.Combine(stagingDir, "pics", "field");
+                            Directory.CreateDirectory(fieldDir);
+                            foreach (string oldExt in SupportedImageExtensions)
+                            {
+                                string oldFile = Path.Combine(fieldDir, $"{parsedCardId}{oldExt}");
+                                if (File.Exists(oldFile))
+                                    File.Delete(oldFile);
+                            }
+
+                            string destFieldPic = EnsureSafeChildPath(fieldDir, $"{parsedCardId}{normalizedImgExt}", normalizedImgExt);
+                            File.WriteAllBytes(destFieldPic, bytes);
+                            importedImages++;
                             continue;
+                        }
+
+                        if (imgSlot == CardImageSlot.Thumbnail && importedPrimaryImageIds.Contains(parsedCardId))
+                        {
+                            // 已有高分辨率主卡图时，跳过缩略图以免低清图覆盖主卡图
+                            continue;
+                        }
 
                         string picsDir = Path.Combine(stagingDir, "pics");
                         Directory.CreateDirectory(picsDir);
-                        foreach (string oldExt in new[] { ".png", ".jpg", ".jpeg", ".webp" })
+                        foreach (string oldExt in SupportedImageExtensions)
                         {
                             string oldFile = Path.Combine(picsDir, $"{parsedCardId}{oldExt}");
                             if (File.Exists(oldFile))
@@ -1269,12 +1660,17 @@ public sealed partial class DiyPackageManager
 
                         string destPic = EnsureSafeChildPath(picsDir, $"{parsedCardId}{normalizedImgExt}", normalizedImgExt);
                         File.WriteAllBytes(destPic, bytes);
+                        if (imgSlot == CardImageSlot.Primary)
+                            importedPrimaryImageIds.Add(parsedCardId);
                         importedImages++;
                     }
                     else if (ext == ".ydk" &&
-                             (segments.Length == 1 || topSeg.Equals("deck", StringComparison.OrdinalIgnoreCase) || topSeg.Equals("decks", StringComparison.OrdinalIgnoreCase)))
+                             (segments.Length == 1 ||
+                              topSeg.Equals("deck", StringComparison.OrdinalIgnoreCase) ||
+                              topSeg.Equals("decks", StringComparison.OrdinalIgnoreCase) ||
+                              topSeg.Equals("pack", StringComparison.OrdinalIgnoreCase)))
                     {
-                        string ydkText = Encoding.UTF8.GetString(bytes);
+                        string ydkText = DecodeTextTolerant(bytes);
                         YdkDeckData parsedDeck = YdkSerializer.Parse(ydkText, Path.GetFileNameWithoutExtension(fileName));
                         if (parsedDeck.Main.Count == 0 && parsedDeck.Extra.Count == 0)
                             continue;
@@ -1286,10 +1682,9 @@ public sealed partial class DiyPackageManager
                         importedDecks++;
                     }
                     else if (ext == ".conf" && segments.Length == 1 &&
-                             (fileName.Equals("strings.conf", StringComparison.OrdinalIgnoreCase) ||
-                              fileName.Equals("lflist.conf", StringComparison.OrdinalIgnoreCase)))
+                             !fileName.Equals("servers.conf", StringComparison.OrdinalIgnoreCase))
                     {
-                        string confText = Encoding.UTF8.GetString(bytes);
+                        string confText = DecodeTextTolerant(bytes);
                         if (fileName.Equals("lflist.conf", StringComparison.OrdinalIgnoreCase))
                         {
                             try
@@ -1301,14 +1696,31 @@ public sealed partial class DiyPackageManager
                                 errors.Add($"{entry.FullName}: Invalid lflist.conf ({ex.Message}).");
                                 continue;
                             }
-                        }
 
-                        string canonicalConf = fileName.Equals("strings.conf", StringComparison.OrdinalIgnoreCase) ? "strings.conf" : "lflist.conf";
-                        string destConf = EnsureSafeChildPath(stagingDir, canonicalConf, ".conf");
-                        File.WriteAllBytes(destConf, Encoding.UTF8.GetBytes(confText));
-                        importedConfs++;
+                            string destLf = EnsureSafeChildPath(stagingDir, "lflist.conf", ".conf");
+                            File.WriteAllBytes(destLf, Encoding.UTF8.GetBytes(confText));
+                            importedConfs++;
+                        }
+                        else
+                        {
+                            // 对齐原版 YGOPro：任意非 lflist/servers 的 *.conf（如 test-strings.conf）均作为 strings.conf 字段表合并导入
+                            string trimmed = confText.Trim();
+                            if (trimmed.Length > 0)
+                            {
+                                if (mergedImportedStrings.Length > 0)
+                                    mergedImportedStrings.AppendLine();
+                                mergedImportedStrings.AppendLine(trimmed);
+                                importedConfs++;
+                            }
+                        }
                     }
                 }
+            }
+
+            if (mergedImportedStrings.Length > 0)
+            {
+                string destStrings = EnsureSafeChildPath(stagingDir, "strings.conf", ".conf");
+                File.WriteAllBytes(destStrings, Encoding.UTF8.GetBytes(mergedImportedStrings.ToString()));
             }
 
             if (errors.Count > 0)
@@ -1444,17 +1856,214 @@ public sealed partial class DiyPackageManager
         return ms.ToArray();
     }
 
-    private static string? DetectImageExtension(ReadOnlySpan<byte> bytes)
+    private static (string Extension, string ContentType)? DetectImageFormat(ReadOnlySpan<byte> bytes)
     {
         if (bytes.Length >= 8 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47)
-            return ".png";
-        if (bytes.Length >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF)
-            return ".jpg";
+            return (".png", "image/png");
+        if (bytes.Length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF)
+            return (".jpg", "image/jpeg");
         if (bytes.Length >= 12 &&
             bytes[0] == (byte)'R' && bytes[1] == (byte)'I' && bytes[2] == (byte)'F' && bytes[3] == (byte)'F' &&
             bytes[8] == (byte)'W' && bytes[9] == (byte)'E' && bytes[10] == (byte)'B' && bytes[11] == (byte)'P')
-            return ".webp";
+            return (".webp", "image/webp");
+        if (bytes.Length >= 6 &&
+            bytes[0] == (byte)'G' && bytes[1] == (byte)'I' && bytes[2] == (byte)'F' && bytes[3] == (byte)'8' &&
+            (bytes[4] == (byte)'7' || bytes[4] == (byte)'9') && bytes[5] == (byte)'a')
+            return (".gif", "image/gif");
+        if (bytes.Length >= 2 && bytes[0] == (byte)'B' && bytes[1] == (byte)'M')
+            return (".bmp", "image/bmp");
         return null;
+    }
+
+    private static string ResolveImageContentType(ReadOnlySpan<byte> bytes, string? fallbackExtension = null)
+    {
+        (string Extension, string ContentType)? detected = DetectImageFormat(bytes);
+        if (detected is not null)
+            return detected.Value.ContentType;
+
+        return (fallbackExtension ?? string.Empty).ToLowerInvariant() switch
+        {
+            ".png" => "image/png",
+            ".webp" => "image/webp",
+            ".gif" => "image/gif",
+            ".bmp" => "image/bmp",
+            _ => "image/jpeg"
+        };
+    }
+
+    private static bool IsDirectoryEntry(ZipArchiveEntry entry)
+    {
+        string raw = entry.FullName;
+        return string.IsNullOrEmpty(raw) || raw.EndsWith('/') || raw.EndsWith('\\');
+    }
+
+    private static bool IsIgnoredOsMetadataEntry(string normalizedSlashPath)
+    {
+        if (string.IsNullOrEmpty(normalizedSlashPath))
+            return true;
+
+        string[] segments = normalizedSlashPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < segments.Length; i++)
+        {
+            if (segments[i].Equals("__MACOSX", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        string fileName = segments[^1];
+        return fileName.StartsWith("._", StringComparison.Ordinal) ||
+               fileName.Equals(".DS_Store", StringComparison.OrdinalIgnoreCase) ||
+               fileName.Equals("Thumbs.db", StringComparison.OrdinalIgnoreCase) ||
+               fileName.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? NormalizeArchiveRelativePath(string? rawFullName)
+    {
+        if (string.IsNullOrWhiteSpace(rawFullName))
+            return string.Empty;
+
+        string replaced = rawFullName.Replace('\\', '/');
+        if (replaced.StartsWith('/') || replaced.Contains(':', StringComparison.Ordinal))
+            return null;
+
+        string[] parts = replaced.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        List<string> cleaned = new(parts.Length);
+        foreach (string seg in parts)
+        {
+            if (seg == "..")
+                return null;
+            if (seg == ".")
+                continue;
+            cleaned.Add(seg);
+        }
+
+        return cleaned.Count == 0 ? string.Empty : string.Join('/', cleaned);
+    }
+
+    private static string GetNormalizedFileName(string normalizedSlashPath)
+    {
+        int slash = normalizedSlashPath.LastIndexOf('/');
+        return slash >= 0 ? normalizedSlashPath[(slash + 1)..] : normalizedSlashPath;
+    }
+
+    private static string StripOptionalExpansionsPrefix(string normalizedSlashPath)
+    {
+        if (normalizedSlashPath.StartsWith("expansions/", StringComparison.OrdinalIgnoreCase))
+            return normalizedSlashPath["expansions/".Length..];
+        if (normalizedSlashPath.StartsWith("expansion/", StringComparison.OrdinalIgnoreCase))
+            return normalizedSlashPath["expansion/".Length..];
+        return normalizedSlashPath;
+    }
+
+    /// <summary>
+    /// 识别压缩包内某条路径是否为卡片卡图候选，并返回卡密、槽位（主图 / 缩略图 / 场地背景）与优先级（越小越优先）。
+    /// 统一供 <see cref="InspectYpkArchive"/>、<see cref="TryReadYpkArchiveEntry"/> 与 <see cref="ImportPackageFromYpk"/> 复用，避免检查与读取逻辑分叉。
+    /// </summary>
+    private static bool TryMatchCardImageCandidate(
+        string logicalRel,
+        out int cardId,
+        out CardImageSlot slot,
+        out int priority)
+    {
+        cardId = 0;
+        slot = CardImageSlot.Primary;
+        priority = int.MaxValue;
+
+        if (string.IsNullOrWhiteSpace(logicalRel))
+            return false;
+
+        string effective = StripOptionalExpansionsPrefix(logicalRel);
+        string[] segments = effective.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0)
+            return false;
+
+        string fileName = segments[^1];
+        string ext = Path.GetExtension(fileName).ToLowerInvariant();
+        if (!SupportedImageExtensions.Contains(ext, StringComparer.OrdinalIgnoreCase))
+            return false;
+
+        // 排除 UI 贴图与音频等非卡图目录，防止 textures/1.png 被误识别为 1 号卡卡图
+        for (int i = 0; i < segments.Length - 1; i++)
+        {
+            if (segments[i].Equals("textures", StringComparison.OrdinalIgnoreCase) ||
+                segments[i].Equals("sound", StringComparison.OrdinalIgnoreCase) ||
+                segments[i].Equals("bgm", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        bool isUnderPics = false;
+        bool isField = false;
+        bool isThumb = false;
+        for (int i = 0; i < segments.Length - 1; i++)
+        {
+            string seg = segments[i];
+            if (seg.Equals("pics", StringComparison.OrdinalIgnoreCase) ||
+                seg.Equals("picture", StringComparison.OrdinalIgnoreCase) ||
+                seg.Equals("pictures", StringComparison.OrdinalIgnoreCase))
+            {
+                isUnderPics = true;
+            }
+            else if (seg.Equals("field", StringComparison.OrdinalIgnoreCase) ||
+                     seg.Equals("fields", StringComparison.OrdinalIgnoreCase))
+            {
+                isField = true;
+            }
+            else if (seg.Equals("thumbnail", StringComparison.OrdinalIgnoreCase) ||
+                     seg.Equals("thumbnails", StringComparison.OrdinalIgnoreCase) ||
+                     seg.Equals("thumb", StringComparison.OrdinalIgnoreCase))
+            {
+                isThumb = true;
+            }
+        }
+
+        string baseName = Path.GetFileNameWithoutExtension(fileName).Trim();
+        int idPenalty = 0;
+        if (!int.TryParse(baseName, NumberStyles.None, CultureInfo.InvariantCulture, out cardId) || cardId <= 0)
+        {
+            // 兼容少量 DIY 包将卡图命名为 pics/c12345.jpg 的情况
+            if (isUnderPics &&
+                baseName.Length > 1 &&
+                (baseName[0] == 'c' || baseName[0] == 'C') &&
+                int.TryParse(baseName[1..], NumberStyles.None, CultureInfo.InvariantCulture, out int cPrefixedId) &&
+                cPrefixedId > 0)
+            {
+                cardId = cPrefixedId;
+                idPenalty = 10;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        if (isField)
+        {
+            slot = CardImageSlot.Field;
+            priority = 30 + idPenalty;
+        }
+        else if (isThumb)
+        {
+            slot = CardImageSlot.Thumbnail;
+            priority = 20 + idPenalty;
+        }
+        else if (segments.Length == 1 || (segments.Length == 2 && isUnderPics))
+        {
+            slot = CardImageSlot.Primary;
+            priority = 0 + idPenalty;
+        }
+        else if (isUnderPics)
+        {
+            slot = CardImageSlot.Primary;
+            priority = 5 + idPenalty;
+        }
+        else
+        {
+            slot = CardImageSlot.Primary;
+            priority = 12 + idPenalty;
+        }
+
+        return true;
     }
 
     private static string ClassifyFileCategory(string relativePath, string ext)
@@ -1463,7 +2072,7 @@ public sealed partial class DiyPackageManager
         {
             ".cdb" => "cdb",
             ".lua" => "lua",
-            ".png" or ".jpg" or ".jpeg" or ".webp" or ".bmp" or ".gif" => "image",
+            ".png" or ".jpg" or ".jpeg" or ".jfif" or ".webp" or ".bmp" or ".gif" => "image",
             ".ydk" => "ydk",
             ".conf" or ".ini" or ".toml" or ".yml" or ".yaml" or ".json" => "conf",
             ".ogg" or ".mp3" or ".wav" => "audio",
@@ -1502,7 +2111,7 @@ public sealed partial class DiyPackageManager
     public DiyYpkInspectionReport InspectYpkArchive(
         Stream archiveStream,
         string archiveName,
-        long maxUncompressedBytes = 512L * 1024 * 1024)
+        long maxUncompressedBytes = DefaultMaxUncompressedArchiveBytes)
     {
         ArgumentNullException.ThrowIfNull(archiveStream);
         long compressedLen = archiveStream.CanSeek ? archiveStream.Length : 0;
@@ -1561,11 +2170,11 @@ public sealed partial class DiyPackageManager
 
             foreach (ZipArchiveEntry entry in archive.Entries)
             {
-                if (string.IsNullOrEmpty(entry.Name))
+                if (IsDirectoryEntry(entry))
                     continue;
 
-                string rawRel = entry.FullName.Replace('\\', '/').TrimStart('/');
-                if (rawRel.Split('/').Any(static s => s == "..") || rawRel.Contains(':', StringComparison.Ordinal))
+                string? rawRel = NormalizeArchiveRelativePath(entry.FullName);
+                if (string.IsNullOrEmpty(rawRel) || IsIgnoredOsMetadataEntry(rawRel))
                     continue;
 
                 string logicalRel = wrapperPrefix is not null && rawRel.StartsWith(wrapperPrefix, StringComparison.OrdinalIgnoreCase)
@@ -1574,8 +2183,9 @@ public sealed partial class DiyPackageManager
                 if (string.IsNullOrWhiteSpace(logicalRel))
                     logicalRel = rawRel;
 
-                string fileName = Path.GetFileName(logicalRel);
-                string folder = Path.GetDirectoryName(logicalRel)?.Replace('\\', '/') ?? string.Empty;
+                string fileName = GetNormalizedFileName(logicalRel);
+                int lastSlash = logicalRel.LastIndexOf('/');
+                string folder = lastSlash > 0 ? logicalRel[..lastSlash] : string.Empty;
                 string ext = Path.GetExtension(fileName).ToLowerInvariant();
                 string category = ClassifyFileCategory(logicalRel, ext);
                 long uncomp = Math.Max(0, entry.Length);
@@ -1587,15 +2197,18 @@ public sealed partial class DiyPackageManager
                 if (category == "lua")
                 {
                     scriptCount++;
-                    if (fileName.StartsWith('c') && int.TryParse(Path.GetFileNameWithoutExtension(fileName)[1..], out int scId) && scId > 0)
+                    if (fileName.Length > 5 &&
+                        (fileName[0] == 'c' || fileName[0] == 'C') &&
+                        int.TryParse(Path.GetFileNameWithoutExtension(fileName)[1..], NumberStyles.None, CultureInfo.InvariantCulture, out int scId) &&
+                        scId > 0)
+                    {
                         scriptCardIds.Add(scId);
+                    }
                 }
                 else if (category == "image")
                 {
                     imageCount++;
-                    string[] segs = logicalRel.Split('/', StringSplitOptions.RemoveEmptyEntries);
-                    bool isThumb = segs.Length >= 3 && segs[1].Equals("thumbnail", StringComparison.OrdinalIgnoreCase);
-                    if (!isThumb && int.TryParse(Path.GetFileNameWithoutExtension(fileName), out int imgId) && imgId > 0)
+                    if (TryMatchCardImageCandidate(logicalRel, out int imgId, out _, out _))
                         imageCardIds.Add(imgId);
                 }
                 else if (category == "ydk" && entry.Length <= 512 * 1024)
@@ -1614,7 +2227,9 @@ public sealed partial class DiyPackageManager
                 else if (category == "conf" && entry.Length <= 2 * 1024 * 1024)
                 {
                     confCount++;
-                    if (fileName.Equals("strings.conf", StringComparison.OrdinalIgnoreCase))
+                    if (ext == ".conf" &&
+                        !fileName.Equals("lflist.conf", StringComparison.OrdinalIgnoreCase) &&
+                        !fileName.Equals("servers.conf", StringComparison.OrdinalIgnoreCase))
                     {
                         byte[] confBytes = ReadEntryBytes(entry);
                         stringsBuilder.AppendLine(DecodeTextTolerant(confBytes));
@@ -1655,10 +2270,19 @@ public sealed partial class DiyPackageManager
             }
         }
 
+        IReadOnlyList<string> fallbackPicDirs = GetFallbackImageDirectories(excludePackageId: null);
+        IReadOnlyList<string> fallbackArchives = GetFallbackYpkArchives();
+
         DiyCardSummary[] cardList = cardsById.Values
-            .OrderBy(static c => c.Id)
-            .Take(800)
-            .Select(c => new DiyCardSummary(c, scriptCardIds.Contains(c.Id), imageCardIds.Contains(c.Id)))
+            .Select(c =>
+            {
+                bool hasLocal = imageCardIds.Contains(c.Id) || (c.Alias > 0 && imageCardIds.Contains(c.Alias));
+                bool hasImage = hasLocal || HasCardImageInFallbackSources(c.Id, c.Alias > 0 ? c.Alias : null, fallbackPicDirs, fallbackArchives);
+                return new DiyCardSummary(c, scriptCardIds.Contains(c.Id), hasImage);
+            })
+            .OrderByDescending(static item => item.HasImage)
+            .ThenBy(static item => item.Card.Id)
+            .Take(1200)
             .ToArray();
 
         DiyCategoryStat[] categoryStats = files
@@ -1734,7 +2358,10 @@ public sealed partial class DiyPackageManager
             }
         }
 
-        IReadOnlyList<DiyCardSummary> cards = ListPackageCards(packageId);
+        IReadOnlyList<DiyCardSummary> cards = ListPackageCards(packageId, includeFallbackImageSources: true)
+            .OrderByDescending(static item => item.HasImage)
+            .ThenBy(static item => item.Card.Id)
+            .ToArray();
         DiyPackageValidationReport val = ValidatePackage(packageId);
         DiyCategoryStat[] categoryStats = files
             .GroupBy(static f => f.Category, StringComparer.OrdinalIgnoreCase)
@@ -1763,11 +2390,13 @@ public sealed partial class DiyPackageManager
 
     /// <summary>
     /// 按路径或卡密按需安全读取 <c>.ypk</c> 压缩包内的单个文本或卡图条目（供前端在线可视化预览）。
+    /// 卡图按「主卡图 &gt; 子目录卡图 &gt; 缩略图兜底 &gt; 场地背景兜底」分级挑选最优命中，并支持异画/别名卡 <paramref name="fallbackCardImageId"/> 回退。
     /// </summary>
     public static (byte[] Bytes, string ContentType, bool IsText, string TextContent, string ResolvedPath)? TryReadYpkArchiveEntry(
         Stream archiveStream,
         string? entryPath = null,
-        int? cardImageId = null)
+        int? cardImageId = null,
+        int? fallbackCardImageId = null)
     {
         ArgumentNullException.ThrowIfNull(archiveStream);
         if (archiveStream.CanSeek)
@@ -1776,39 +2405,61 @@ public sealed partial class DiyPackageManager
         using ZipArchive archive = new(archiveStream, ZipArchiveMode.Read, leaveOpen: true);
         string? wrapperPrefix = DetectSingleWrapperFolderPrefix(archive);
 
-        string normalizedTarget = (entryPath ?? string.Empty).Replace('\\', '/').TrimStart('/');
-        if (normalizedTarget.Contains("..", StringComparison.Ordinal) || normalizedTarget.Contains(':', StringComparison.Ordinal))
+        string? normalizedTarget = string.IsNullOrWhiteSpace(entryPath)
+            ? string.Empty
+            : NormalizeArchiveRelativePath(entryPath);
+        if (normalizedTarget is null)
             return null;
 
         ZipArchiveEntry? matched = null;
         string resolvedLogical = string.Empty;
+        int bestPriority = int.MaxValue;
+        long bestSize = -1;
+
+        ZipArchiveEntry? aliasMatched = null;
+        string aliasResolvedLogical = string.Empty;
+        int bestAliasPriority = int.MaxValue;
+        long bestAliasSize = -1;
 
         foreach (ZipArchiveEntry entry in archive.Entries)
         {
-            if (string.IsNullOrEmpty(entry.Name))
+            if (IsDirectoryEntry(entry))
                 continue;
 
-            string rawRel = entry.FullName.Replace('\\', '/').TrimStart('/');
-            if (rawRel.Split('/').Any(static s => s == "..") || rawRel.Contains(':', StringComparison.Ordinal))
+            string? rawRel = NormalizeArchiveRelativePath(entry.FullName);
+            if (string.IsNullOrEmpty(rawRel) || IsIgnoredOsMetadataEntry(rawRel))
                 continue;
 
             string logicalRel = wrapperPrefix is not null && rawRel.StartsWith(wrapperPrefix, StringComparison.OrdinalIgnoreCase)
                 ? rawRel[wrapperPrefix.Length..]
                 : rawRel;
+            if (string.IsNullOrWhiteSpace(logicalRel))
+                logicalRel = rawRel;
 
             if (cardImageId is > 0)
             {
-                string[] segs = logicalRel.Split('/', StringSplitOptions.RemoveEmptyEntries);
-                bool isThumb = segs.Length >= 3 && segs[1].Equals("thumbnail", StringComparison.OrdinalIgnoreCase);
-                string ext = Path.GetExtension(entry.Name).ToLowerInvariant();
-                if (!isThumb &&
-                    ext is ".png" or ".jpg" or ".jpeg" or ".webp" &&
-                    int.TryParse(Path.GetFileNameWithoutExtension(entry.Name), out int cid) &&
-                    cid == cardImageId.Value)
+                if (!TryMatchCardImageCandidate(logicalRel, out int cid, out _, out int prio))
+                    continue;
+
+                if (cid == cardImageId.Value)
                 {
-                    matched = entry;
-                    resolvedLogical = logicalRel;
-                    break;
+                    if (prio < bestPriority || (prio == bestPriority && entry.Length > bestSize))
+                    {
+                        matched = entry;
+                        resolvedLogical = logicalRel;
+                        bestPriority = prio;
+                        bestSize = entry.Length;
+                    }
+                }
+                else if (fallbackCardImageId is > 0 && cid == fallbackCardImageId.Value)
+                {
+                    if (prio < bestAliasPriority || (prio == bestAliasPriority && entry.Length > bestAliasSize))
+                    {
+                        aliasMatched = entry;
+                        aliasResolvedLogical = logicalRel;
+                        bestAliasPriority = prio;
+                        bestAliasSize = entry.Length;
+                    }
                 }
             }
             else if (!string.IsNullOrEmpty(normalizedTarget) &&
@@ -1821,16 +2472,21 @@ public sealed partial class DiyPackageManager
             }
         }
 
+        if (matched is null && aliasMatched is not null)
+        {
+            matched = aliasMatched;
+            resolvedLogical = aliasResolvedLogical;
+        }
+
         if (matched is null || matched.Length > 12 * 1024 * 1024)
             return null;
 
         byte[] bytes = ReadEntryBytes(matched);
-        string mExt = Path.GetExtension(matched.Name).ToLowerInvariant();
+        string mExt = Path.GetExtension(GetNormalizedFileName(resolvedLogical)).ToLowerInvariant();
         string cat = ClassifyFileCategory(resolvedLogical, mExt);
         if (cat == "image")
         {
-            string? detected = DetectImageExtension(bytes);
-            string mime = detected == ".png" ? "image/png" : detected == ".webp" ? "image/webp" : "image/jpeg";
+            string mime = ResolveImageContentType(bytes, mExt);
             return (bytes, mime, false, string.Empty, resolvedLogical);
         }
 
@@ -1850,7 +2506,11 @@ public sealed partial class DiyPackageManager
         if (string.IsNullOrWhiteSpace(relativePath))
             return null;
 
-        string normalized = relativePath.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
+        string? normalizedSlash = NormalizeArchiveRelativePath(relativePath);
+        if (string.IsNullOrEmpty(normalizedSlash))
+            return null;
+
+        string normalized = normalizedSlash.Replace('/', Path.DirectorySeparatorChar);
         string pkgDir = GetPackageDirectory(packageId);
         string safeFull = EnsureSafeDirectoryChild(pkgDir, normalized);
         if (!File.Exists(safeFull))
@@ -1867,8 +2527,7 @@ public sealed partial class DiyPackageManager
 
         if (cat == "image")
         {
-            string? detected = DetectImageExtension(bytes);
-            string mime = detected == ".png" ? "image/png" : detected == ".webp" ? "image/webp" : "image/jpeg";
+            string mime = ResolveImageContentType(bytes, ext);
             return (bytes, mime, false, string.Empty, relSlash);
         }
 
@@ -1905,7 +2564,7 @@ public sealed partial class DiyPackageManager
         string safeDisplayFile = Path.GetFileName(string.IsNullOrWhiteSpace(originalFileName) ? "upload.ypk" : originalFileName);
         File.WriteAllText(metaPath, safeDisplayFile, Encoding.UTF8);
 
-        using FileStream readFs = new(ypkPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using FileStream readFs = new(ypkPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         DiyYpkInspectionReport report = InspectYpkArchive(readFs, safeDisplayFile);
         return (token, report);
     }
@@ -1924,6 +2583,15 @@ public sealed partial class DiyPackageManager
             return false;
 
         ypkPath = candidate;
+        try
+        {
+            if (DateTime.UtcNow - File.GetLastWriteTimeUtc(candidate) > TimeSpan.FromMinutes(5))
+                File.SetLastWriteTimeUtc(candidate, DateTime.UtcNow);
+        }
+        catch
+        {
+            // 并发读取时忽略时间戳续期异常
+        }
         string metaPath = Path.Combine(previewsDir, normalizedToken + ".name");
         if (File.Exists(metaPath))
         {
@@ -2003,10 +2671,13 @@ public sealed partial class DiyPackageManager
         string? commonFirstSeg = null;
         foreach (ZipArchiveEntry entry in archive.Entries)
         {
-            if (string.IsNullOrEmpty(entry.Name))
+            if (IsDirectoryEntry(entry))
                 continue;
 
-            string rel = entry.FullName.Replace('\\', '/').TrimStart('/');
+            string? rel = NormalizeArchiveRelativePath(entry.FullName);
+            if (string.IsNullOrEmpty(rel) || IsIgnoredOsMetadataEntry(rel))
+                continue;
+
             string[] parts = rel.Split('/', StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length <= 1)
                 return null;
@@ -2016,8 +2687,12 @@ public sealed partial class DiyPackageManager
                 first.Equals("scripts", StringComparison.OrdinalIgnoreCase) ||
                 first.Equals("pics", StringComparison.OrdinalIgnoreCase) ||
                 first.Equals("picture", StringComparison.OrdinalIgnoreCase) ||
+                first.Equals("pictures", StringComparison.OrdinalIgnoreCase) ||
                 first.Equals("deck", StringComparison.OrdinalIgnoreCase) ||
                 first.Equals("decks", StringComparison.OrdinalIgnoreCase) ||
+                first.Equals("pack", StringComparison.OrdinalIgnoreCase) ||
+                first.Equals("textures", StringComparison.OrdinalIgnoreCase) ||
+                first.Equals("sound", StringComparison.OrdinalIgnoreCase) ||
                 first.Equals("cdb", StringComparison.OrdinalIgnoreCase))
             {
                 return null;
@@ -2073,11 +2748,22 @@ public sealed partial class DiyPackageManager
         if (!Directory.Exists(picsDirectory))
             return null;
 
-        foreach (string ext in new[] { ".png", ".jpg", ".jpeg" })
+        foreach (string ext in SupportedImageExtensions)
         {
             string p = Path.Combine(picsDirectory, $"{cardId}{ext}");
             if (File.Exists(p))
                 return p;
+        }
+
+        string thumbDir = Path.Combine(picsDirectory, "thumbnail");
+        if (Directory.Exists(thumbDir))
+        {
+            foreach (string ext in SupportedImageExtensions)
+            {
+                string p = Path.Combine(thumbDir, $"{cardId}{ext}");
+                if (File.Exists(p))
+                    return p;
+            }
         }
 
         return null;

@@ -521,10 +521,10 @@ public sealed class WebControlAndPortalTests
                     byte[] ypkBytes = await exportRes.Content.ReadAsByteArrayAsync();
                     using MemoryStream ms = new(ypkBytes);
                     using ZipArchive zip = new(ms, ZipArchiveMode.Read);
-                    AssertTrue(zip.GetEntry("cards.cdb") is not null);
+                    AssertTrue(zip.GetEntry("star-diy.cdb") is not null);
                     AssertTrue(zip.GetEntry("script/c99000001.lua") is not null);
                     AssertTrue(zip.GetEntry("pics/99000001.png") is not null);
-                    AssertTrue(zip.GetEntry("decks/StarHealPreset.ydk") is not null);
+                    AssertTrue(zip.GetEntry("pack/StarHealPreset.ydk") is not null);
                 }
 
                 // 3. 端到端对局：两名客户端使用 DIYRD,NC#LiveDiyRoom 免传卡组进房，随机抽到刚热重载的 DIY 魔法卡并在实战中成功发动 (+1000 LP)

@@ -82,18 +82,38 @@ public sealed partial class WebControlHost
         {
             string fileName = Path.GetFileName(file.FileName);
             string ext = Path.GetExtension(fileName).ToLowerInvariant();
-            if (file.Length > 64L * 1024 * 1024)
+            long maxFileBytes = ext is ".ypk" or ".zip" ? 256L * 1024 * 1024 : 64L * 1024 * 1024;
+            if (file.Length > maxFileBytes)
             {
-                errors.Add($"{fileName}: 文件超过 64MB 上限。");
+                errors.Add($"{fileName}: 文件超过 {maxFileBytes / (1024 * 1024)}MB 上限。");
                 continue;
             }
 
-            using MemoryStream ms = new();
-            await file.CopyToAsync(ms, ct).ConfigureAwait(false);
-            byte[] bytes = ms.ToArray();
-
             try
             {
+                if (ext is ".ypk" or ".zip")
+                {
+                    await using Stream ypkStream = file.OpenReadStream();
+                    DiyYpkImportResult ypkImport = _diyManager.ImportPackageFromYpk(
+                        id,
+                        ypkStream,
+                        author: principal.Username,
+                        mergeIntoExisting: true);
+                    if (!ypkImport.IsSuccess)
+                    {
+                        errors.AddRange(ypkImport.Errors.Select(e => $"{fileName}: {e}"));
+                    }
+                    else
+                    {
+                        savedFiles.Add($"{fileName} (cards:{ypkImport.TotalCards}, lua:{ypkImport.ImportedScripts}, pics:{ypkImport.ImportedImages}, ydk:{ypkImport.ImportedDecks})");
+                    }
+                    continue;
+                }
+
+                using MemoryStream ms = new();
+                await file.CopyToAsync(ms, ct).ConfigureAwait(false);
+                byte[] bytes = ms.ToArray();
+
                 if (ext == ".cdb")
                 {
                     CardDatabaseValidationResult val = _diyManager.SaveCardDatabase(id, bytes, fileName);
@@ -110,23 +130,6 @@ public sealed partial class WebControlHost
                 {
                     _diyManager.SaveDeck(id, fileName, Encoding.UTF8.GetString(bytes));
                     savedFiles.Add(fileName);
-                }
-                else if (ext is ".ypk" or ".zip")
-                {
-                    ms.Position = 0;
-                    DiyYpkImportResult ypkImport = _diyManager.ImportPackageFromYpk(
-                        id,
-                        ms,
-                        author: principal.Username,
-                        mergeIntoExisting: true);
-                    if (!ypkImport.IsSuccess)
-                    {
-                        errors.AddRange(ypkImport.Errors.Select(e => $"{fileName}: {e}"));
-                    }
-                    else
-                    {
-                        savedFiles.Add($"{fileName} (cards:{ypkImport.TotalCards}, lua:{ypkImport.ImportedScripts}, pics:{ypkImport.ImportedImages}, ydk:{ypkImport.ImportedDecks})");
-                    }
                 }
                 else if (ext == ".conf")
                 {
@@ -231,7 +234,7 @@ public sealed partial class WebControlHost
         return Results.Ok(new
         {
             packageId = id,
-            cards = _diyManager.ListPackageCards(id),
+            cards = _diyManager.ListPackageCards(id, includeFallbackImageSources: true),
             stringsConf = _diyManager.ReadStringsConf(id)
         });
     }
@@ -354,12 +357,12 @@ public sealed partial class WebControlHost
 
     [HttpGet("/api/v1/diy/packages/{id}/cards/{cardId:int}/image")]
     [AdminAuth(RbacPermissions.DiyView)]
-    private IResult GetDiyCardImage(HttpContext http, string id, int cardId)
+    private IResult GetDiyCardImage(HttpContext http, string id, int cardId, int? alias)
     {
         if (!DiyPackageManager.IsValidPackageId(id) || cardId <= 0)
             return Results.BadRequest(new { message = "包 ID 或卡密无效。" });
 
-        var image = _diyManager.TryReadCardImage(id, cardId);
+        var image = _diyManager.TryReadCardImage(id, cardId, fallbackCardId: alias);
         if (image is null)
             return Results.NotFound(new { message = "暂无卡图。" });
 
@@ -414,18 +417,32 @@ public sealed partial class WebControlHost
 
     [HttpGet("/api/v1/diy/ypk-preview/{token}/entry")]
     [AdminAuth(RbacPermissions.DiyView, RbacPermissions.DiyUpload, RbacPermissions.DiyEdit)]
-    private IResult GetAdminYpkPreviewEntry(string token, string? path, int? cardId)
+    private IResult GetAdminYpkPreviewEntry(HttpContext http, string token, string? path, int? cardId, int? alias)
     {
         if (!_diyManager.TryGetPreviewYpkPath(token, out string ypkPath, out _))
             return Results.NotFound(new { message = "预览会话已过期，请重新选择 .ypk 文件。" });
 
-        using FileStream fs = new(ypkPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var entry = DiyPackageManager.TryReadYpkArchiveEntry(fs, path, cardId);
+        using FileStream fs = new(ypkPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var entry = DiyPackageManager.TryReadYpkArchiveEntry(fs, path, cardId, fallbackCardImageId: alias);
         if (entry is null)
+        {
+            if (cardId is > 0)
+            {
+                var fallbackImg = _diyManager.TryReadFallbackCardImage(cardId.Value, alias);
+                if (fallbackImg is not null)
+                {
+                    http.Response.Headers.CacheControl = "private, max-age=1800";
+                    return Results.Bytes(fallbackImg.Value.Bytes, fallbackImg.Value.ContentType);
+                }
+            }
             return Results.NotFound(new { message = "未找到对应包内文件。" });
+        }
 
         if (!entry.Value.IsText)
+        {
+            http.Response.Headers.CacheControl = "private, max-age=1800";
             return Results.Bytes(entry.Value.Bytes, entry.Value.ContentType);
+        }
 
         return Results.Ok(new
         {
@@ -453,7 +470,7 @@ public sealed partial class WebControlHost
 
     [HttpGet("/api/v1/diy/packages/{id}/file")]
     [AdminAuth(RbacPermissions.DiyView)]
-    private IResult GetAdminInstalledPackageFile(string id, string? path)
+    private IResult GetAdminInstalledPackageFile(HttpContext http, string id, string? path)
     {
         if (!DiyPackageManager.IsValidPackageId(id) || string.IsNullOrWhiteSpace(path))
             return Results.BadRequest(new { message = "参数无效。" });
@@ -464,9 +481,13 @@ public sealed partial class WebControlHost
             if (file is null)
                 return Results.NotFound(new { message = "未找到对应文件或该二进制类型不支持直接文本预览。" });
 
-            return file.Value.IsText
-                ? Results.Ok(new { path = file.Value.ResolvedPath, content = file.Value.TextContent })
-                : Results.Bytes(file.Value.Bytes, file.Value.ContentType);
+            if (!file.Value.IsText)
+            {
+                http.Response.Headers.CacheControl = "no-cache";
+                return Results.Bytes(file.Value.Bytes, file.Value.ContentType);
+            }
+
+            return Results.Ok(new { path = file.Value.ResolvedPath, content = file.Value.TextContent });
         }
         catch (InvalidOperationException)
         {
@@ -717,7 +738,7 @@ public sealed partial class WebControlHost
             return Results.NotFound(new { message = "该提案未关联暂存 .ypk 整包文件。" });
         }
 
-        using FileStream fs = new(stagedPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using FileStream fs = new(stagedPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         return Results.Ok(new
         {
             proposalId,
@@ -728,7 +749,7 @@ public sealed partial class WebControlHost
 
     [HttpGet("/api/v1/diy/proposals/{proposalId:guid}/ypk-entry")]
     [AdminAuth(RbacPermissions.DiyView)]
-    private async Task<IResult> GetProposalStagedYpkEntryAsync(Guid proposalId, string? path, int? cardId, CancellationToken ct)
+    private async Task<IResult> GetProposalStagedYpkEntryAsync(HttpContext http, Guid proposalId, string? path, int? cardId, int? alias, CancellationToken ct)
     {
         IReadOnlyList<DiyProposalEntity> list = await _store.ListDiyProposalsAsync(null, null, 200, ct).ConfigureAwait(false);
         DiyProposalEntity? found = list.FirstOrDefault(p => p.Id == proposalId);
@@ -744,14 +765,29 @@ public sealed partial class WebControlHost
             return Results.NotFound(new { message = "未找到暂存 .ypk 文件。" });
         }
 
-        using FileStream fs = new(stagedPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var entry = DiyPackageManager.TryReadYpkArchiveEntry(fs, path, cardId);
+        using FileStream fs = new(stagedPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var entry = DiyPackageManager.TryReadYpkArchiveEntry(fs, path, cardId, fallbackCardImageId: alias);
         if (entry is null)
+        {
+            if (cardId is > 0)
+            {
+                var fallbackImg = _diyManager.TryReadFallbackCardImage(cardId.Value, alias);
+                if (fallbackImg is not null)
+                {
+                    http.Response.Headers.CacheControl = "private, max-age=1800";
+                    return Results.Bytes(fallbackImg.Value.Bytes, fallbackImg.Value.ContentType);
+                }
+            }
             return Results.NotFound(new { message = "未找到对应包内文件。" });
+        }
 
-        return entry.Value.IsText
-            ? Results.Ok(new { path = entry.Value.ResolvedPath, content = entry.Value.TextContent })
-            : Results.Bytes(entry.Value.Bytes, entry.Value.ContentType);
+        if (!entry.Value.IsText)
+        {
+            http.Response.Headers.CacheControl = "private, max-age=1800";
+            return Results.Bytes(entry.Value.Bytes, entry.Value.ContentType);
+        }
+
+        return Results.Ok(new { path = entry.Value.ResolvedPath, content = entry.Value.TextContent });
     }
 
     [HttpPost("/api/v1/diy/proposals")]

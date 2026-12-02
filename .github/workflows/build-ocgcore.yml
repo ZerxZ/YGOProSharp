@@ -52,26 +52,16 @@ jobs:
             xmake_plat: macosx
             xmake_arch: arm64
 
-          # Android (NDK cross-compile)
+          # Android (64-bit NDK cross-compile)
           - os: ubuntu-latest
             rid: android-arm64
             xmake_plat: android
             xmake_arch: arm64-v8a
 
           - os: ubuntu-latest
-            rid: android-arm
-            xmake_plat: android
-            xmake_arch: armeabi-v7a
-
-          - os: ubuntu-latest
             rid: android-x64
             xmake_plat: android
             xmake_arch: x86_64
-
-          - os: ubuntu-latest
-            rid: android-x86
-            xmake_plat: android
-            xmake_arch: x86
 
     steps:
       - name: Checkout
@@ -124,7 +114,7 @@ jobs:
         working-directory: ${{ env.NATIVE_DIR }}
         shell: bash
         run: |
-          xmake build ocgcore
+          xmake build -v ocgcore
 
       - name: Show native output
         working-directory: ${{ env.NATIVE_DIR }}
@@ -159,7 +149,7 @@ jobs:
       - name: Show downloaded native files
         shell: bash
         run: |
-          find "${NATIVE_DIR}/lib" -type f -maxdepth 4 | sort
+          find "${NATIVE_DIR}/lib" -maxdepth 4 -type f | sort
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v4

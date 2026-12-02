@@ -38,12 +38,8 @@ local function native_rid()
     local arch
     if is_arch("arm64-v8a", "arm64", "aarch64") then
         arch = "arm64"
-    elseif is_arch("armeabi-v7a", "armeabi", "armv7-a", "arm") then
-        arch = "arm"
     elseif is_arch("x64", "x86_64", "amd64") then
         arch = "x64"
-    elseif is_arch("x86", "i386", "i686") then
-        arch = "x86"
     else
         arch = get_config("arch") or "unknown"
     end
@@ -161,8 +157,8 @@ target("ocgcore")
             add_shflags("-Wl,-Bsymbolic", {force = true})
         elseif is_plat("android") then
             add_syslinks("m", "dl", "log")
-            -- 满足 Android 15+ 强制要求的 16 KB ELF 页大小对齐，并绑定内部符号表
-            add_shflags("-Wl,-z,max-page-size=16384", "-Wl,-Bsymbolic", {force = true})
+            -- 满足 Android 15+ 64 位 ABI 强制要求的 16 KB ELF 页大小对齐，并启用 -Bsymbolic 隔离符号
+            add_shflags("-Wl,-Bsymbolic", "-Wl,-z,max-page-size=16384", {force = true})
         end
     end
 

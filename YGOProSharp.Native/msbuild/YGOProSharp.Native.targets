@@ -12,33 +12,21 @@
     </PropertyGroup>
 
     <ItemGroup Condition="'$(TargetPlatformIdentifier)' == 'android' and '$(YGOProSharpEmbedAndroidNativeFromTargets)' == 'true'">
-        <!-- Source tree layout: lib/android-*/libocgcore.so -->
+        <!-- Source tree layout: lib/android-*/libocgcore.so (64-bit ABIs) -->
         <AndroidNativeLibrary Include="$(_YGOProSharpNativeSourceLibRoot)\android-arm64\libocgcore.so"
                               Abi="arm64-v8a"
                               Condition="Exists('$(_YGOProSharpNativeSourceLibRoot)\android-arm64\libocgcore.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-arm64')" />
-        <AndroidNativeLibrary Include="$(_YGOProSharpNativeSourceLibRoot)\android-arm\libocgcore.so"
-                              Abi="armeabi-v7a"
-                              Condition="Exists('$(_YGOProSharpNativeSourceLibRoot)\android-arm\libocgcore.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-arm')" />
         <AndroidNativeLibrary Include="$(_YGOProSharpNativeSourceLibRoot)\android-x64\libocgcore.so"
                               Abi="x86_64"
                               Condition="Exists('$(_YGOProSharpNativeSourceLibRoot)\android-x64\libocgcore.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-x64')" />
-        <AndroidNativeLibrary Include="$(_YGOProSharpNativeSourceLibRoot)\android-x86\libocgcore.so"
-                              Abi="x86"
-                              Condition="Exists('$(_YGOProSharpNativeSourceLibRoot)\android-x86\libocgcore.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-x86')" />
 
         <!-- NuGet fallback layout when YGOProSharpEmbedAndroidNativeFromTargets=true -->
         <AndroidNativeLibrary Include="$(_YGOProSharpNativeRuntimesRoot)\android-arm64\native\libocgcore.so"
                               Abi="arm64-v8a"
                               Condition="!Exists('$(_YGOProSharpNativeSourceLibRoot)') and Exists('$(_YGOProSharpNativeRuntimesRoot)\android-arm64\native\libocgcore.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-arm64')" />
-        <AndroidNativeLibrary Include="$(_YGOProSharpNativeRuntimesRoot)\android-arm\native\libocgcore.so"
-                              Abi="armeabi-v7a"
-                              Condition="!Exists('$(_YGOProSharpNativeSourceLibRoot)') and Exists('$(_YGOProSharpNativeRuntimesRoot)\android-arm\native\libocgcore.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-arm')" />
         <AndroidNativeLibrary Include="$(_YGOProSharpNativeRuntimesRoot)\android-x64\native\libocgcore.so"
                               Abi="x86_64"
                               Condition="!Exists('$(_YGOProSharpNativeSourceLibRoot)') and Exists('$(_YGOProSharpNativeRuntimesRoot)\android-x64\native\libocgcore.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-x64')" />
-        <AndroidNativeLibrary Include="$(_YGOProSharpNativeRuntimesRoot)\android-x86\native\libocgcore.so"
-                              Abi="x86"
-                              Condition="!Exists('$(_YGOProSharpNativeSourceLibRoot)') and Exists('$(_YGOProSharpNativeRuntimesRoot)\android-x86\native\libocgcore.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-x86')" />
     </ItemGroup>
 
 </Project>

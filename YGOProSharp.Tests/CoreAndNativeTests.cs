@@ -378,25 +378,27 @@ public sealed class CoreAndNativeTests
         string repoRoot = FindRepoRoot();
         string nativeDir = Path.Combine(repoRoot, "YGOProSharp.Native");
 
-        // 1. 静态检查 xmake.lua、MSBuild targets 与 GitHub Actions 对 Android 全架构及 16KB 页大小对齐的支持
+        // 1. 静态检查 xmake.lua、MSBuild targets 与 GitHub Actions 对 64 位 Android ABI 及 16KB 页大小对齐的支持
         string xmakeLua = File.ReadAllText(Path.Combine(nativeDir, "xmake.lua"));
         AssertTrue(xmakeLua.Contains("is_plat(\"android\")", StringComparison.Ordinal));
         AssertTrue(xmakeLua.Contains("c++_static", StringComparison.Ordinal));
         AssertTrue(xmakeLua.Contains("max-page-size=16384", StringComparison.Ordinal));
         AssertTrue(xmakeLua.Contains("arm64-v8a", StringComparison.Ordinal));
-        AssertTrue(xmakeLua.Contains("armeabi-v7a", StringComparison.Ordinal));
+        AssertTrue(xmakeLua.Contains("x86_64", StringComparison.Ordinal));
+        AssertFalse(xmakeLua.Contains("armeabi-v7a", StringComparison.Ordinal));
 
         string targetsXml = File.ReadAllText(Path.Combine(nativeDir, "msbuild", "YGOProSharp.Native.targets"));
         AssertTrue(targetsXml.Contains("Abi=\"arm64-v8a\"", StringComparison.Ordinal));
-        AssertTrue(targetsXml.Contains("Abi=\"armeabi-v7a\"", StringComparison.Ordinal));
         AssertTrue(targetsXml.Contains("Abi=\"x86_64\"", StringComparison.Ordinal));
-        AssertTrue(targetsXml.Contains("Abi=\"x86\"", StringComparison.Ordinal));
+        AssertFalse(targetsXml.Contains("Abi=\"armeabi-v7a\"", StringComparison.Ordinal));
+        AssertFalse(targetsXml.Contains("Abi=\"x86\"", StringComparison.Ordinal));
 
         string workflowYml = File.ReadAllText(Path.Combine(repoRoot, ".github", "workflows", "build-ocgcore.yml"));
         AssertTrue(workflowYml.Contains("rid: android-arm64", StringComparison.Ordinal));
-        AssertTrue(workflowYml.Contains("rid: android-arm", StringComparison.Ordinal));
         AssertTrue(workflowYml.Contains("rid: android-x64", StringComparison.Ordinal));
-        AssertTrue(workflowYml.Contains("rid: android-x86", StringComparison.Ordinal));
+        AssertFalse(workflowYml.Contains("rid: android-arm\r", StringComparison.Ordinal));
+        AssertFalse(workflowYml.Contains("rid: android-arm\n", StringComparison.Ordinal));
+        AssertFalse(workflowYml.Contains("rid: android-x86", StringComparison.Ordinal));
         AssertTrue(workflowYml.Contains("pack-android", StringComparison.Ordinal));
 
         string tempRoot = Path.Combine(Path.GetTempPath(), $"ygp_android_pack_{Guid.NewGuid():N}");
@@ -429,9 +431,7 @@ public sealed class CoreAndNativeTests
             (string Rid, string Abi, byte ElfClass, ushort Machine)[] specs =
             [
                 ("android-arm64", "arm64-v8a", 2, 183),
-                ("android-arm", "armeabi-v7a", 1, 40),
-                ("android-x64", "x86_64", 2, 62),
-                ("android-x86", "x86", 1, 3)
+                ("android-x64", "x86_64", 2, 62)
             ];
 
             string fakeLibRoot = Path.Combine(tempPackProjDir, "lib");

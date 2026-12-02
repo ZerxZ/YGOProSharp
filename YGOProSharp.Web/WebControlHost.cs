@@ -60,8 +60,9 @@ public sealed partial class WebControlHost : IAsyncDisposable, IDisposable
         _logBuffer = logBuffer ?? new LogRingBuffer(_options.LogRingBufferCapacity);
         _eventHub = new WebEventHub();
 
-        string diyRoot = Path.Combine(Path.GetFullPath(_serverHost.Server.Options.RootPath), "diy");
-        _diyManager = new DiyPackageManager(diyRoot, new SqliteCardDatabaseManager());
+        string serverRoot = Path.GetFullPath(_serverHost.Server.Options.RootPath);
+        string diyRoot = Path.Combine(serverRoot, "diy");
+        _diyManager = new DiyPackageManager(diyRoot, new SqliteCardDatabaseManager(), serverRoot);
         AgentSessionManager sessionManager = _coordinator.GetOrCreateAgentSessionManager(_serverHost, _options.NamedCardRepositoryProvider);
         _mcpEngine = new McpServerEngine(new McpRuntimeDependencies
         {

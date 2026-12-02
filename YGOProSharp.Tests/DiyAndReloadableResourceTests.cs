@@ -457,4 +457,252 @@ public sealed class DiyAndReloadableResourceTests
         }
     }
 
+    [Fact]
+    public void YpkImageResolutionMimePrioritiesAndAliasFallbackWorkReliably()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"ygp_ypk_img_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            SqliteCardDatabaseManager dbMgr = new();
+            DiyPackageManager pkgMgr = new(Path.Combine(tempDir, "diy"), dbMgr);
+
+            // 构造一张含主卡、异画(alias)、仅缩略图卡、WEBP 卡、BMP 卡与场地魔法背景卡的测试 .cdb
+            string cdbPath = Path.Combine(tempDir, "img_test.cdb");
+            dbMgr.UpsertCard(cdbPath, new DiyCardEntry { Id = 99100001, Type = (int)(CardType.Spell | CardType.Field), Name = "星辉场地" });
+            dbMgr.UpsertCard(cdbPath, new DiyCardEntry { Id = 99100002, Alias = 99100001, Type = (int)(CardType.Spell | CardType.Field), Name = "星辉场地(异画)" });
+            dbMgr.UpsertCard(cdbPath, new DiyCardEntry { Id = 99100003, Type = (int)CardType.Monster, Name = "仅缩略图怪兽" });
+            dbMgr.UpsertCard(cdbPath, new DiyCardEntry { Id = 99100004, Type = (int)CardType.Monster, Name = "WebP 卡图怪兽" });
+            dbMgr.UpsertCard(cdbPath, new DiyCardEntry { Id = 99100005, Type = (int)CardType.Monster, Name = "反斜杠与点斜杠路径怪兽" });
+            dbMgr.UpsertCard(cdbPath, new DiyCardEntry { Id = 99100006, Type = (int)CardType.Monster, Name = "无卡图但同名贴图干扰怪兽" });
+
+            byte[] pngBytes = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02, 0x03, 0x04];
+            byte[] jpgBytes = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01];
+            byte[] webpBytes = [(byte)'R', (byte)'I', (byte)'F', (byte)'F', 0x10, 0x00, 0x00, 0x00, (byte)'W', (byte)'E', (byte)'B', (byte)'P', 0x56, 0x50, 0x38, 0x20];
+            byte[] bmpBytes = [(byte)'B', (byte)'M', 0x1A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1A, 0x00];
+
+            using MemoryStream ypkStream = new();
+            using (ZipArchive zip = new(ypkStream, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                static void Add(ZipArchive z, string entryName, byte[] data)
+                {
+                    ZipArchiveEntry e = z.CreateEntry(entryName);
+                    using Stream s = e.Open();
+                    s.Write(data, 0, data.Length);
+                }
+
+                Add(zip, "custom_pack.cdb", File.ReadAllBytes(cdbPath));
+                // 故意把 pics/field/99100001.png 放在主卡图 pics/99100001.jpg 前面，验证主卡图优先级高于场地背景
+                Add(zip, "pics/field/99100001.png", pngBytes);
+                Add(zip, "pics/thumbnail/99100001.bmp", bmpBytes);
+                Add(zip, "pics/99100001.jpg", jpgBytes);
+                // 99100003 仅提供缩略图（必须可预览且可作为兜底导入）
+                Add(zip, "pics/thumbnail/99100003.jpg", pngBytes); // 故意用 .jpg 后缀装 PNG 内容（社区 .ypk 常见）
+                // 99100004 为 WEBP 卡图且放在 expansions/pics/ 下
+                Add(zip, "expansions/pics/99100004.webp", webpBytes);
+                // 99100005 带前导 ./ 与 Windows 反斜杠分隔符
+                Add(zip, @".\pics\99100005.bmp", bmpBytes);
+                // 99100006 只有 UI 贴图 textures/99100006.png，绝不能误判为卡图
+                Add(zip, "textures/99100006.png", pngBytes);
+                // 原版标准 pack/*.ydk 卡包预组
+                Add(zip, "pack/SamplePack.ydk", Encoding.UTF8.GetBytes("#main\n99100001\n#extra\n!side\n"));
+            }
+
+            // 1. 预览解析验证：hasImage 判定、优先级、真实 MIME 魔数识别与 alias 回退
+            ypkStream.Position = 0;
+            DiyYpkInspectionReport report = pkgMgr.InspectYpkArchive(ypkStream, "community_edge.ypk");
+            AssertTrue(report.IsSafe);
+            AssertEqual(6, report.CardCount);
+            AssertEqual(1, report.DeckCount);
+
+            Dictionary<int, DiyCardSummary> byId = report.Cards.ToDictionary(static c => c.Card.Id);
+            AssertTrue(byId[99100001].HasImage);
+            AssertTrue(byId[99100002].HasImage); // 通过 alias=99100001 命中卡图
+            AssertTrue(byId[99100003].HasImage); // 仅缩略图也应可预览
+            AssertTrue(byId[99100004].HasImage); // expansions/pics/*.webp
+            AssertTrue(byId[99100005].HasImage); // .\pics\99100005.bmp
+            AssertFalse(byId[99100006].HasImage); // textures/ 下图片不得误判为卡图
+
+            var primaryEntry = DiyPackageManager.TryReadYpkArchiveEntry(ypkStream, cardImageId: 99100001);
+            AssertTrue(primaryEntry is not null);
+            AssertEqual("pics/99100001.jpg", primaryEntry!.Value.ResolvedPath);
+            AssertEqual("image/jpeg", primaryEntry.Value.ContentType);
+
+            var aliasEntry = DiyPackageManager.TryReadYpkArchiveEntry(ypkStream, cardImageId: 99100002, fallbackCardImageId: 99100001);
+            AssertTrue(aliasEntry is not null);
+            AssertEqual("pics/99100001.jpg", aliasEntry!.Value.ResolvedPath);
+
+            // .jpg 后缀但实际为 PNG 字节流：必须按真实魔数返回 image/png（防止被 nosniff 拦截）
+            var thumbPngDisguisedAsJpg = DiyPackageManager.TryReadYpkArchiveEntry(ypkStream, cardImageId: 99100003);
+            AssertTrue(thumbPngDisguisedAsJpg is not null);
+            AssertEqual("image/png", thumbPngDisguisedAsJpg!.Value.ContentType);
+
+            var webpEntry = DiyPackageManager.TryReadYpkArchiveEntry(ypkStream, cardImageId: 99100004);
+            AssertTrue(webpEntry is not null);
+            AssertEqual("image/webp", webpEntry!.Value.ContentType);
+
+            var bmpEntry = DiyPackageManager.TryReadYpkArchiveEntry(ypkStream, cardImageId: 99100005);
+            AssertTrue(bmpEntry is not null);
+            AssertEqual("image/bmp", bmpEntry!.Value.ContentType);
+
+            AssertTrue(DiyPackageManager.TryReadYpkArchiveEntry(ypkStream, cardImageId: 99100006) is null);
+
+            // 2. 原子导入验证：pics/field 不覆盖主卡图，webp/bmp/alias/pack 均正常落地可读
+            ypkStream.Position = 0;
+            DiyYpkImportResult imp = pkgMgr.ImportPackageFromYpk("edge-img-pack", ypkStream, mergeIntoExisting: false);
+            AssertTrue(imp.IsSuccess);
+            AssertEqual(6, imp.TotalCards);
+            AssertEqual(1, imp.ImportedDecks);
+
+            var installedPrimary = pkgMgr.TryReadCardImage("edge-img-pack", 99100001);
+            AssertTrue(installedPrimary is not null && installedPrimary.Value.ContentType == "image/jpeg");
+            AssertTrue(File.Exists(Path.Combine(pkgMgr.GetPackageDirectory("edge-img-pack"), "pics", "field", "99100001.png")));
+
+            var installedAlias = pkgMgr.TryReadCardImage("edge-img-pack", 99100002, fallbackCardId: 99100001);
+            AssertTrue(installedAlias is not null && installedAlias.Value.ContentType == "image/jpeg");
+
+            var installedThumbFallback = pkgMgr.TryReadCardImage("edge-img-pack", 99100003);
+            AssertTrue(installedThumbFallback is not null && installedThumbFallback.Value.ContentType == "image/png");
+
+            var installedWebp = pkgMgr.TryReadCardImage("edge-img-pack", 99100004);
+            AssertTrue(installedWebp is not null && installedWebp.Value.ContentType == "image/webp");
+
+            var installedBmp = pkgMgr.TryReadCardImage("edge-img-pack", 99100005);
+            AssertTrue(installedBmp is not null && installedBmp.Value.ContentType == "image/bmp");
+
+            // 3. 导出原版兼容 .ypk 验证：非碰撞 <packageId>.cdb + pack/*.ydk + 保留 pics/field/* 与 webp
+            byte[] exportedYpk = pkgMgr.ExportPackageAsYpk("edge-img-pack");
+            using MemoryStream exportedMs = new(exportedYpk);
+            using ZipArchive exportedZip = new(exportedMs, ZipArchiveMode.Read);
+            HashSet<string> exportedEntries = exportedZip.Entries
+                .Select(static e => e.FullName.Replace('\\', '/'))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            AssertTrue(exportedEntries.Contains("edge-img-pack.cdb"));
+            AssertFalse(exportedEntries.Contains("cards.cdb"));
+            AssertTrue(exportedEntries.Contains("pack/SamplePack.ydk"));
+            AssertTrue(exportedEntries.Contains("pics/99100001.jpg"));
+            AssertTrue(exportedEntries.Contains("pics/field/99100001.png"));
+            AssertTrue(exportedEntries.Contains("pics/99100004.webp"));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void OcgCoreLuaAuditAllowsOfficialGetTypeAndCardGlobalLookupAndSupportsCrossPackImagePacks()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"ygp_superpre_imgpack_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            // 1. 验证官方 OCGCore 常见 Lua 写法（:GetType() / _G["c"..code]）不再误报，同时仍严防真实沙箱逃逸
+            LuaScriptSecurityAudit officialCardLua = DiyPackageManager.AuditLuaScript(
+                "local s,id=GetID()\n" +
+                "function s.filter(c)\n" +
+                "    local typ=c:GetType()\n" +
+                "    local m=_G[\"c\"..c:GetCode()]\n" +
+                "    return typ~=0 and m~=nil\n" +
+                "end\n");
+            AssertTrue(officialCardLua.IsSafe);
+
+            AssertFalse(DiyPackageManager.AuditLuaScript("local x = _G[\"os\"].execute('id')").IsSafe);
+            AssertFalse(DiyPackageManager.AuditLuaScript("local x = _G['io'].open('a')").IsSafe);
+            AssertFalse(DiyPackageManager.AuditLuaScript("debug.getinfo(1)").IsSafe);
+            AssertFalse(DiyPackageManager.AuditLuaScript("loadstring('return 1')()").IsSafe);
+
+            // 2. 验证含 OS 垃圾文件(Thumbs.db/__MACOSX)的独立纯图包 + test-strings.conf + expansions/*.ypk 跨包卡图兜底
+            string serverRoot = Path.Combine(tempDir, "srv");
+            string diyRoot = Path.Combine(serverRoot, "diy");
+            string expansionsDir = Path.Combine(serverRoot, "expansions");
+            Directory.CreateDirectory(expansionsDir);
+
+            SqliteCardDatabaseManager dbMgr = new();
+            DiyPackageManager pkgMgr = new(diyRoot, dbMgr, serverRoot);
+
+            byte[] jpgBytes = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01];
+            byte[] pngBytes = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02, 0x03, 0x04];
+
+            static void AddEntry(ZipArchive z, string name, byte[] data)
+            {
+                ZipArchiveEntry e = z.CreateEntry(name);
+                using Stream s = e.Open();
+                s.Write(data, 0, data.Length);
+            }
+
+            // (a) 单独安装一个纯图包（不含 .cdb，夹带 Windows Thumbs.db 与 macOS __MACOSX 垃圾元数据）
+            using (MemoryStream imgPackZip = new())
+            {
+                using (ZipArchive z = new(imgPackZip, ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    AddEntry(z, "pics/875572.jpg", jpgBytes);
+                    AddEntry(z, "pics/Thumbs.db", [0xD0, 0xCF, 0x11, 0xE0]);
+                    AddEntry(z, "__MACOSX/pics/._875572.jpg", [0x00, 0x05, 0x16, 0x07]);
+                    AddEntry(z, ".DS_Store", [0x00, 0x00, 0x00, 0x01]);
+                }
+
+                imgPackZip.Position = 0;
+                DiyYpkImportResult imgPackImp = pkgMgr.ImportPackageFromYpk("official-pics-pack", imgPackZip, mergeIntoExisting: false);
+                AssertTrue(imgPackImp.IsSuccess);
+                AssertEqual(0, imgPackImp.TotalCards);
+                AssertEqual(1, imgPackImp.ImportedImages);
+            }
+
+            // (b) 另在服务端 expansions/ 目录直放一个外部图包 .ypk（含 #291414）
+            string extYpkPath = Path.Combine(expansionsDir, "extra-pics.ypk");
+            using (FileStream fs = File.Create(extYpkPath))
+            using (ZipArchive z = new(fs, ZipArchiveMode.Create))
+            {
+                AddEntry(z, "pics/291414.png", pngBytes);
+            }
+
+            // (c) 导入模拟 ygopro-super-pre.ypk（含官方旧卡 #875572 / #291414 + 新卡 #100200298 + test-strings.conf + :GetType() 脚本）
+            string superCdb = Path.Combine(tempDir, "test-release.cdb");
+            dbMgr.UpsertCard(superCdb, new DiyCardEntry { Id = 291414, Type = (int)CardType.Monster, Name = "集心龙" });
+            dbMgr.UpsertCard(superCdb, new DiyCardEntry { Id = 875572, Type = (int)CardType.Monster, Name = "天赋之魔导士 克劳利" });
+            dbMgr.UpsertCard(superCdb, new DiyCardEntry { Id = 100200298, Type = (int)CardType.Monster, Name = "超先行新卡" });
+
+            using (MemoryStream superYpk = new())
+            {
+                using (ZipArchive z = new(superYpk, ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    AddEntry(z, "test-release.cdb", File.ReadAllBytes(superCdb));
+                    AddEntry(z, "test-strings.conf", Encoding.UTF8.GetBytes("#comment\n!setname 0x1064 鹰身女郎\tハーピィ・レディ\n!counter 0x79 邪心指示物\n"));
+                    AddEntry(z, "pics/100200298.jpg", jpgBytes);
+                    AddEntry(z, "script/c100200298.lua", Encoding.UTF8.GetBytes("local s,id=GetID()\nfunction s.initial_effect(c)\n local t=c:GetType()\n local m=_G[\"c\"..c:GetCode()]\nend\n"));
+                }
+
+                superYpk.Position = 0;
+                DiyYpkInspectionReport preReport = pkgMgr.InspectYpkArchive(superYpk, "ygopro-super-pre.ypk");
+                AssertTrue(preReport.IsSafe);
+                AssertEqual(1, preReport.StringsConf.Setnames.Count);
+                AssertEqual("鹰身女郎", preReport.StringsConf.Setnames[0].Name);
+                AssertEqual(3, preReport.Cards.Count);
+                AssertTrue(preReport.Cards.All(static c => c.HasImage)); // 3 张卡分别命中自身、独立图包、expansions/*.ypk
+
+                superYpk.Position = 0;
+                DiyYpkImportResult superImp = pkgMgr.ImportPackageFromYpk("ygopro-super-pre", superYpk, mergeIntoExisting: false);
+                AssertTrue(superImp.IsSuccess);
+                AssertEqual(1, superImp.ImportedConfFiles);
+            }
+
+            DiyYpkInspectionReport installedSuper = pkgMgr.InspectInstalledPackage("ygopro-super-pre");
+            AssertTrue(installedSuper.IsSafe);
+            AssertEqual("鹰身女郎", installedSuper.StringsConf.Setnames[0].Name);
+            AssertTrue(installedSuper.Cards.All(static c => c.HasImage));
+
+            // 跨包读取卡图：#875572 命中独立图包 official-pics-pack，#291414 命中 expansions/extra-pics.ypk
+            var fromImgPack = pkgMgr.TryReadCardImage("ygopro-super-pre", 875572);
+            AssertTrue(fromImgPack is not null && fromImgPack.Value.ContentType == "image/jpeg");
+
+            var fromExpansionYpk = pkgMgr.TryReadCardImage("ygopro-super-pre", 291414);
+            AssertTrue(fromExpansionYpk is not null && fromExpansionYpk.Value.ContentType == "image/png");
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
 }

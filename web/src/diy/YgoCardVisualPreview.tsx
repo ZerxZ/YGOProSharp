@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ImagePlus, Maximize2, X } from 'lucide-react';
 import {
   CARD_BITS,
@@ -28,6 +28,11 @@ export function YgoCardVisualPreview({
   const [dragOver, setDragOver] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [imgBroken, setImgBroken] = useState(false);
+
+  // 切换卡片或更新 imageUrl 时必须重置错误状态，避免前一张无图/加载失败导致后续所有卡片永久裂图
+  useEffect(() => {
+    setImgBroken(false);
+  }, [imageUrl]);
 
   const theme = resolveCardFrameTheme(card.type || 0);
   const attr = YGO_ATTRIBUTES.find((a) => a.value === card.attribute);
@@ -176,6 +181,7 @@ export function YgoCardVisualPreview({
                 {validImage ? (
                   <>
                     <img
+                      key={validImage}
                       src={validImage}
                       alt={card.name || 'Card Artwork'}
                       onError={() => setImgBroken(true)}
@@ -204,16 +210,16 @@ export function YgoCardVisualPreview({
                   <div className="w-full h-full bg-[radial-gradient(circle_at_50%_35%,rgba(99,102,241,0.28),rgba(2,6,23,0.96)_72%)] flex flex-col items-center justify-center p-4 text-center">
                     <ImagePlus className="w-8 h-8 text-slate-500 group-hover:text-indigo-300 transition mb-1.5" />
                     <div className="text-[11px] font-semibold text-slate-300">
-                      {canUploadImage ? '点击或拖拽上传 PNG / JPG 卡图' : '暂无卡图预览'}
+                      {canUploadImage ? '点击或拖拽上传 PNG / JPG / WEBP 卡图' : '暂无卡图预览'}
                     </div>
-                    <div className="text-[10px] text-slate-500 font-mono mt-0.5">pics/{card.id || 0}.png</div>
+                    <div className="text-[10px] text-slate-500 font-mono mt-0.5">pics/{card.id || 0}.jpg</div>
                   </div>
                 )}
 
                 {canUploadImage && onSelectImageFiles && (
                   <input
                     type="file"
-                    accept="image/png,image/jpeg"
+                    accept="image/png,image/jpeg,image/webp"
                     className="hidden"
                     onChange={(e) => {
                       setImgBroken(false);

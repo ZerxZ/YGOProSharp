@@ -6,7 +6,7 @@ task("pack-android")
         options = {
             {nil, "ndk", "kv", nil, "Set Android NDK directory (defaults to ANDROID_NDK_LATEST_HOME / ANDROID_NDK_HOME)."},
             {nil, "sdkver", "kv", "21", "Set Android NDK API level (default: 21)."},
-            {nil, "abis", "kv", "arm64-v8a,armeabi-v7a,x86_64,x86", "Comma-separated Android ABIs to build/package."},
+            {nil, "abis", "kv", "arm64-v8a,x86_64", "Comma-separated 64-bit Android ABIs to build/package."},
             {"m", "mode", "kv", "release", "Build mode: release or debug (default: release)."},
             {"o", "out", "kv", nil, "Output directory for packaged Android artifacts (default: ../artifacts/android)."},
             {nil, "libroot", "kv", nil, "Override native lib root directory containing android-*/libocgcore.so."},
@@ -20,10 +20,8 @@ task("pack-android")
         import("utils.archive")
 
         local abi_specs = {
-            ["arm64-v8a"]   = { rid = "android-arm64", elf_class = 2, e_machine = 183 },
-            ["armeabi-v7a"] = { rid = "android-arm",   elf_class = 1, e_machine = 40  },
-            ["x86_64"]      = { rid = "android-x64",   elf_class = 2, e_machine = 62  },
-            ["x86"]         = { rid = "android-x86",   elf_class = 1, e_machine = 3   }
+            ["arm64-v8a"] = { rid = "android-arm64", elf_class = 2, e_machine = 183 },
+            ["x86_64"]    = { rid = "android-x64",   elf_class = 2, e_machine = 62  }
         }
 
         local function detect_ndk()
@@ -113,10 +111,10 @@ task("pack-android")
         local skip_build = option.get("skip-build")
 
         local requested_abis = {}
-        local raw_abis = tostring(option.get("abis") or "arm64-v8a,armeabi-v7a,x86_64,x86")
+        local raw_abis = tostring(option.get("abis") or "arm64-v8a,x86_64")
         for item in raw_abis:gmatch("[^,%s]+") do
             if not abi_specs[item] then
-                raise("Unsupported Android ABI '" .. item .. "'. Supported: arm64-v8a, armeabi-v7a, x86_64, x86.")
+                raise("Unsupported Android ABI '" .. item .. "'. Supported: arm64-v8a, x86_64.")
             end
             table.insert(requested_abis, item)
         end

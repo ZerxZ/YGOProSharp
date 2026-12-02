@@ -91,7 +91,7 @@ public sealed partial class UserPortalHost
         IReadOnlyList<DiyPackageManifest> enabled = _diyManager.ListPackages(enabledOnly: true);
         var items = enabled.Select(p =>
         {
-            IReadOnlyList<DiyCardSummary> cards = _diyManager.ListPackageCards(p.Id);
+            IReadOnlyList<DiyCardSummary> cards = _diyManager.ListPackageCards(p.Id, includeFallbackImageSources: true);
             return new
             {
                 p.Id,
@@ -128,7 +128,7 @@ public sealed partial class UserPortalHost
     }
 
     [HttpGet("/api/portal/diy/packages/{id}/file", Group = "PortalCore")]
-    private IResult GetPortalDiyPackageFile(string id, string? path)
+    private IResult GetPortalDiyPackageFile(HttpContext http, string id, string? path)
     {
         if (!DiyPackageManager.IsValidPackageId(id) || string.IsNullOrWhiteSpace(path))
             return Results.BadRequest(new { message = "参数无效。" });
@@ -144,9 +144,13 @@ public sealed partial class UserPortalHost
             if (file is null)
                 return Results.NotFound(new { message = "未找到对应文件或该类型不支持文本预览。" });
 
-            return file.Value.IsText
-                ? Results.Ok(new { path = file.Value.ResolvedPath, content = file.Value.TextContent })
-                : Results.Bytes(file.Value.Bytes, file.Value.ContentType);
+            if (!file.Value.IsText)
+            {
+                http.Response.Headers.CacheControl = "public, max-age=300";
+                return Results.Bytes(file.Value.Bytes, file.Value.ContentType);
+            }
+
+            return Results.Ok(new { path = file.Value.ResolvedPath, content = file.Value.TextContent });
         }
         catch (InvalidOperationException)
         {
@@ -170,8 +174,8 @@ public sealed partial class UserPortalHost
         if (ext is not (".ypk" or ".zip"))
             return Results.BadRequest(new { message = "仅支持 .ypk 或 .zip 格式。" });
 
-        if (file.Length > 64L * 1024 * 1024)
-            return Results.BadRequest(new { message = "前台在线预检的单个 .ypk 文件不能超过 64MB。" });
+        if (file.Length > 256L * 1024 * 1024)
+            return Results.BadRequest(new { message = "前台在线预检的单个 .ypk 文件不能超过 256MB。" });
 
         await using Stream uploadStream = file.OpenReadStream();
         (string previewToken, DiyYpkInspectionReport report) = _diyManager.SavePreviewYpk(uploadStream, file.FileName);
@@ -186,18 +190,32 @@ public sealed partial class UserPortalHost
     }
 
     [HttpGet("/api/portal/diy/ypk-preview/{token}/entry", Group = "PortalCore")]
-    private IResult GetPortalYpkPreviewEntry(string token, string? path, int? cardId)
+    private IResult GetPortalYpkPreviewEntry(HttpContext http, string token, string? path, int? cardId, int? alias)
     {
         if (!_diyManager.TryGetPreviewYpkPath(token, out string ypkPath, out _))
             return Results.NotFound(new { message = "预览会话已过期，请重新选择 .ypk 文件。" });
 
-        using FileStream fs = new(ypkPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var entry = DiyPackageManager.TryReadYpkArchiveEntry(fs, path, cardId);
+        using FileStream fs = new(ypkPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var entry = DiyPackageManager.TryReadYpkArchiveEntry(fs, path, cardId, fallbackCardImageId: alias);
         if (entry is null)
+        {
+            if (cardId is > 0)
+            {
+                var fallbackImg = _diyManager.TryReadFallbackCardImage(cardId.Value, alias);
+                if (fallbackImg is not null)
+                {
+                    http.Response.Headers.CacheControl = "private, max-age=1800";
+                    return Results.Bytes(fallbackImg.Value.Bytes, fallbackImg.Value.ContentType);
+                }
+            }
             return Results.NotFound(new { message = "未找到对应包内文件。" });
+        }
 
         if (!entry.Value.IsText)
+        {
+            http.Response.Headers.CacheControl = "private, max-age=1800";
             return Results.Bytes(entry.Value.Bytes, entry.Value.ContentType);
+        }
 
         return Results.Ok(new
         {
@@ -236,7 +254,7 @@ public sealed partial class UserPortalHost
     }
 
     [HttpGet("/api/portal/diy/packages/{id}/cards/{cardId:int}/image", Group = "PortalCore")]
-    private IResult GetPortalDiyCardImage(HttpContext http, string id, int cardId)
+    private IResult GetPortalDiyCardImage(HttpContext http, string id, int cardId, int? alias)
     {
         if (!DiyPackageManager.IsValidPackageId(id) || cardId <= 0)
             return Results.BadRequest();
@@ -246,7 +264,7 @@ public sealed partial class UserPortalHost
         if (!isEnabled)
             return Results.NotFound();
 
-        var img = _diyManager.TryReadCardImage(id, cardId);
+        var img = _diyManager.TryReadCardImage(id, cardId, fallbackCardId: alias);
         if (img is null)
             return Results.NotFound();
 

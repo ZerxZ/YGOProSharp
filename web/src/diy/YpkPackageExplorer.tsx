@@ -74,10 +74,16 @@ export interface YpkInspectionReport {
 }
 
 export type YpkEntryResolver = {
-  buildCardImageUrl: (cardId: number) => string;
+  buildCardImageUrl: (cardId: number, aliasId?: number) => string;
   buildFileImageUrl: (filePath: string) => string;
   fetchTextFile: (filePath: string) => Promise<string>;
 };
+
+function appendAliasParam(url: string, cardId: number, aliasId?: number): string {
+  if (!aliasId || aliasId <= 0 || aliasId === cardId) return url;
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}alias=${aliasId}`;
+}
 
 export function createPreviewTokenResolver(
   apiPrefix: '/api/portal' | '/api/v1',
@@ -85,7 +91,7 @@ export function createPreviewTokenResolver(
 ): YpkEntryResolver {
   const base = `${apiPrefix}/diy/ypk-preview/${encodeURIComponent(previewToken)}/entry`;
   return {
-    buildCardImageUrl: (cardId) => `${base}?cardId=${cardId}`,
+    buildCardImageUrl: (cardId, aliasId) => appendAliasParam(`${base}?cardId=${cardId}`, cardId, aliasId),
     buildFileImageUrl: (filePath) => `${base}?path=${encodeURIComponent(filePath)}`,
     fetchTextFile: async (filePath) => {
       const res = await apiFetch<{ content: string }>(`${base}?path=${encodeURIComponent(filePath)}`);
@@ -100,7 +106,8 @@ export function createInstalledPackageResolver(
 ): YpkEntryResolver {
   const pkgEnc = encodeURIComponent(packageId);
   return {
-    buildCardImageUrl: (cardId) => `${apiPrefix}/diy/packages/${pkgEnc}/cards/${cardId}/image`,
+    buildCardImageUrl: (cardId, aliasId) =>
+      appendAliasParam(`${apiPrefix}/diy/packages/${pkgEnc}/cards/${cardId}/image`, cardId, aliasId),
     buildFileImageUrl: (filePath) => `${apiPrefix}/diy/packages/${pkgEnc}/file?path=${encodeURIComponent(filePath)}`,
     fetchTextFile: async (filePath) => {
       const res = await apiFetch<{ content: string }>(
@@ -114,7 +121,7 @@ export function createInstalledPackageResolver(
 export function createProposalYpkResolver(proposalId: string): YpkEntryResolver {
   const base = `/api/v1/diy/proposals/${encodeURIComponent(proposalId)}/ypk-entry`;
   return {
-    buildCardImageUrl: (cardId) => `${base}?cardId=${cardId}`,
+    buildCardImageUrl: (cardId, aliasId) => appendAliasParam(`${base}?cardId=${cardId}`, cardId, aliasId),
     buildFileImageUrl: (filePath) => `${base}?path=${encodeURIComponent(filePath)}`,
     fetchTextFile: async (filePath) => {
       const res = await apiFetch<{ content: string }>(`${base}?path=${encodeURIComponent(filePath)}`);
@@ -213,26 +220,42 @@ export function YpkPackageExplorer({
   accent?: 'emerald' | 'indigo';
   actionFooter?: React.ReactNode;
 }) {
-  const [activeTab, setActiveTab] = useState<'cards' | 'files' | 'decks'>(() =>
-    report.cardCount > 0 ? 'cards' : 'files'
+  const [activeTab, setActiveTab] = useState<'cards' | 'images' | 'files' | 'decks'>(() =>
+    report.cardCount > 0 ? 'cards' : report.imageCount > 0 ? 'images' : 'files'
   );
 
   const [cardSearch, setCardSearch] = useState('');
-  const [cardTypeFilter, setCardTypeFilter] = useState<'all' | 'monster' | 'spell' | 'trap'>('all');
+  const [cardTypeFilter, setCardTypeFilter] = useState<'all' | 'has_image' | 'monster' | 'spell' | 'trap'>('all');
   const [selectedCardIdx, setSelectedCardIdx] = useState(0);
   const [cardScriptText, setCardScriptText] = useState<string | null>(null);
   const [loadingCardScript, setLoadingCardScript] = useState(false);
 
+  const [imageSearch, setImageSearch] = useState('');
+  const [imagePage, setImagePage] = useState(0);
+  const [selectedGalleryImage, setSelectedGalleryImage] = useState<YpkInspectionReport['files'][number] | null>(null);
+
   const [fileSearch, setFileSearch] = useState('');
   const [fileCatFilter, setFileCatFilter] = useState<string>('all');
+  const [fileVisibleLimit, setFileVisibleLimit] = useState(300);
   const [selectedFile, setSelectedFile] = useState<YpkInspectionReport['files'][number] | null>(null);
   const [filePreviewText, setFilePreviewText] = useState<string>('');
   const [loadingFilePreview, setLoadingFilePreview] = useState(false);
+  const [failedThumbIds, setFailedThumbIds] = useState<Record<number, boolean>>({});
+  const [fileImgBroken, setFileImgBroken] = useState(false);
+  const [fileImgRetry, setFileImgRetry] = useState(0);
 
   useEffect(() => {
-    setActiveTab(report.cardCount > 0 ? 'cards' : 'files');
+    setActiveTab(report.cardCount > 0 ? 'cards' : report.imageCount > 0 ? 'images' : 'files');
     setSelectedCardIdx(0);
     setCardScriptText(null);
+    setImageSearch('');
+    setImagePage(0);
+    setFileVisibleLimit(300);
+    setFailedThumbIds({});
+    setFileImgBroken(false);
+    setFileImgRetry(0);
+    const firstImage = report.files.find((f) => f.category === 'image') || null;
+    setSelectedGalleryImage(firstImage);
     const firstPreviewable =
       report.files.find((f) => f.category === 'lua' || f.category === 'conf' || f.category === 'ydk') ||
       report.files[0] ||
@@ -240,23 +263,54 @@ export function YpkPackageExplorer({
     setSelectedFile(firstPreviewable);
   }, [report]);
 
+  useEffect(() => {
+    setFileImgBroken(false);
+    setFileImgRetry(0);
+  }, [selectedFile?.path]);
+
+  const cardsWithImageCount = useMemo(
+    () => (report.cards || []).filter((item) => item.hasImage).length,
+    [report.cards]
+  );
+
   const filteredCards = useMemo(() => {
-    return (report.cards || []).filter((item) => {
-      const c = item.card;
-      const t = Number(c.type ?? c.Type ?? 0);
-      if (cardTypeFilter === 'monster' && (t & CARD_BITS.MONSTER) === 0) return false;
-      if (cardTypeFilter === 'spell' && ((t & CARD_BITS.SPELL) === 0 || (t & CARD_BITS.MONSTER) !== 0)) return false;
-      if (cardTypeFilter === 'trap' && ((t & CARD_BITS.TRAP) === 0 || (t & CARD_BITS.MONSTER) !== 0)) return false;
-      if (cardSearch.trim()) {
-        const kw = cardSearch.trim().toLowerCase();
-        const nm = String(c.name ?? c.Name ?? '').toLowerCase();
-        const ds = String(c.desc ?? c.Desc ?? '').toLowerCase();
-        const idStr = String(c.id ?? c.Id ?? '');
-        return nm.includes(kw) || ds.includes(kw) || idStr.includes(kw);
-      }
-      return true;
-    });
+    return (report.cards || [])
+      .filter((item) => {
+        const c = item.card;
+        const t = Number(c.type ?? c.Type ?? 0);
+        if (cardTypeFilter === 'has_image' && !item.hasImage) return false;
+        if (cardTypeFilter === 'monster' && (t & CARD_BITS.MONSTER) === 0) return false;
+        if (cardTypeFilter === 'spell' && ((t & CARD_BITS.SPELL) === 0 || (t & CARD_BITS.MONSTER) !== 0)) return false;
+        if (cardTypeFilter === 'trap' && ((t & CARD_BITS.TRAP) === 0 || (t & CARD_BITS.MONSTER) !== 0)) return false;
+        if (cardSearch.trim()) {
+          const kw = cardSearch.trim().toLowerCase();
+          const nm = String(c.name ?? c.Name ?? '').toLowerCase();
+          const ds = String(c.desc ?? c.Desc ?? '').toLowerCase();
+          const idStr = String(c.id ?? c.Id ?? '');
+          return nm.includes(kw) || ds.includes(kw) || idStr.includes(kw);
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        if (a.hasImage !== b.hasImage) return a.hasImage ? -1 : 1;
+        return Number(a.card?.id ?? a.card?.Id ?? 0) - Number(b.card?.id ?? b.card?.Id ?? 0);
+      });
   }, [report.cards, cardTypeFilter, cardSearch]);
+
+  const filteredImageFiles = useMemo(() => {
+    const imgs = (report.files || []).filter((f) => f.category === 'image');
+    if (!imageSearch.trim()) return imgs;
+    const kw = imageSearch.trim().toLowerCase();
+    return imgs.filter((f) => f.path.toLowerCase().includes(kw) || f.name.toLowerCase().includes(kw));
+  }, [report.files, imageSearch]);
+
+  const IMAGE_PAGE_SIZE = 60;
+  const totalImagePages = Math.max(1, Math.ceil(filteredImageFiles.length / IMAGE_PAGE_SIZE));
+  const safeImagePage = Math.min(imagePage, totalImagePages - 1);
+  const pagedImageFiles = useMemo(
+    () => filteredImageFiles.slice(safeImagePage * IMAGE_PAGE_SIZE, (safeImagePage + 1) * IMAGE_PAGE_SIZE),
+    [filteredImageFiles, safeImagePage]
+  );
 
   const activeCardSummary = filteredCards[selectedCardIdx] || filteredCards[0] || null;
   const activeEditableCard = useMemo(
@@ -411,27 +465,32 @@ export function YpkPackageExplorer({
         {actionFooter && <div className="pt-2.5 border-t border-separator">{actionFooter}</div>}
       </Surface>
 
-      {/* 2. 三大可视化视图 Tabs */}
+      {/* 2. 多视角可视化视图 Tabs */}
       <Tabs
         selectedKey={activeTab}
-        onSelectionChange={(k) => setActiveTab(String(k) as 'cards' | 'files' | 'decks')}
+        onSelectionChange={(k) => setActiveTab(String(k) as 'cards' | 'images' | 'files' | 'decks')}
         className="w-full"
       >
         <Tabs.ListContainer>
           <Tabs.List aria-label="扩展包内部探索视图" className="w-full">
             <Tabs.Tab id="cards" className="flex-1 text-xs gap-1.5">
               <Sparkles className="w-3.5 h-3.5" />
-              <span>卡片可视化画廊 ({report.cardCount})</span>
+              <span>卡片画廊 ({report.cardCount})</span>
+              <Tabs.Indicator />
+            </Tabs.Tab>
+            <Tabs.Tab id="images" className="flex-1 text-xs gap-1.5">
+              <ImageIcon className="w-3.5 h-3.5" />
+              <span>图包图集 ({report.imageCount})</span>
               <Tabs.Indicator />
             </Tabs.Tab>
             <Tabs.Tab id="files" className="flex-1 text-xs gap-1.5">
               <FolderOpen className="w-3.5 h-3.5" />
-              <span>包内全部文件树与源码 ({report.totalFiles})</span>
+              <span>文件树 ({report.totalFiles})</span>
               <Tabs.Indicator />
             </Tabs.Tab>
             <Tabs.Tab id="decks" className="flex-1 text-xs gap-1.5">
               <Layers className="w-3.5 h-3.5" />
-              <span>主题卡组 & 字段声明 ({report.deckCount + (report.stringsConf?.setnames?.length || 0)})</span>
+              <span>卡组 & 字段 ({report.deckCount + (report.stringsConf?.setnames?.length || 0)})</span>
               <Tabs.Indicator />
             </Tabs.Tab>
           </Tabs.List>
@@ -446,25 +505,29 @@ export function YpkPackageExplorer({
               <Tabs
                 selectedKey={cardTypeFilter}
                 onSelectionChange={(k) => {
-                  setCardTypeFilter(String(k) as 'all' | 'monster' | 'spell' | 'trap');
+                  setCardTypeFilter(String(k) as 'all' | 'has_image' | 'monster' | 'spell' | 'trap');
                   setSelectedCardIdx(0);
                 }}
               >
                 <Tabs.ListContainer>
                   <Tabs.List aria-label="卡片种类筛选">
-                    <Tabs.Tab id="all" className="text-[11px] px-2.5">
+                    <Tabs.Tab id="all" className="text-[11px] px-2">
                       全部 ({report.cards.length})
                       <Tabs.Indicator />
                     </Tabs.Tab>
-                    <Tabs.Tab id="monster" className="text-[11px] px-2.5">
+                    <Tabs.Tab id="has_image" className="text-[11px] px-2">
+                      有图 ({cardsWithImageCount})
+                      <Tabs.Indicator />
+                    </Tabs.Tab>
+                    <Tabs.Tab id="monster" className="text-[11px] px-2">
                       怪兽
                       <Tabs.Indicator />
                     </Tabs.Tab>
-                    <Tabs.Tab id="spell" className="text-[11px] px-2.5">
+                    <Tabs.Tab id="spell" className="text-[11px] px-2">
                       魔法
                       <Tabs.Indicator />
                     </Tabs.Tab>
-                    <Tabs.Tab id="trap" className="text-[11px] px-2.5">
+                    <Tabs.Tab id="trap" className="text-[11px] px-2">
                       陷阱
                       <Tabs.Indicator />
                     </Tabs.Tab>
@@ -507,11 +570,14 @@ export function YpkPackageExplorer({
                         : 'bg-background/60 border-border hover:border-foreground/25'
                     }`}
                   >
-                    {item.hasImage ? (
+                    {item.hasImage && !failedThumbIds[c.id] ? (
                       <img
-                        src={resolver.buildCardImageUrl(c.id)}
+                        src={resolver.buildCardImageUrl(c.id, c.alias)}
                         alt={c.name}
                         loading="lazy"
+                        onError={() =>
+                          setFailedThumbIds((prev) => (prev[c.id] ? prev : { ...prev, [c.id]: true }))
+                        }
                         className="w-11 h-11 rounded-md object-cover border border-border shrink-0 bg-surface"
                       />
                     ) : (
@@ -572,7 +638,11 @@ export function YpkPackageExplorer({
 
                 <YgoCardVisualPreview
                   card={activeEditableCard}
-                  imageUrl={activeCardSummary?.hasImage ? resolver.buildCardImageUrl(activeEditableCard.id) : null}
+                  imageUrl={
+                    activeCardSummary?.hasImage
+                      ? resolver.buildCardImageUrl(activeEditableCard.id, activeEditableCard.alias)
+                      : null
+                  }
                   canUploadImage={false}
                 />
 
@@ -604,6 +674,122 @@ export function YpkPackageExplorer({
         </div>
       )}
 
+      {/* 视图 A2：图包卡图缩略图网格（支持纯图包与上万张卡图分页浏览） */}
+      {activeTab === 'images' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <Surface variant="secondary" className="lg:col-span-8 rounded-xl p-3.5 space-y-3 border border-border">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <SearchField
+                aria-label="筛选图包内卡图"
+                variant="secondary"
+                value={imageSearch}
+                onChange={(val) => {
+                  setImageSearch(val);
+                  setImagePage(0);
+                }}
+                className="sm:w-64 flex-1"
+              >
+                <SearchField.Group>
+                  <SearchField.SearchIcon />
+                  <SearchField.Input placeholder="按卡密或路径筛选 (如 1002 或 field/)..." className="text-xs" />
+                  <SearchField.ClearButton />
+                </SearchField.Group>
+              </SearchField>
+
+              <div className="flex items-center gap-2 text-[11px] font-mono text-muted">
+                <span>
+                  共 {filteredImageFiles.length} 张 · 第 {safeImagePage + 1}/{totalImagePages} 页
+                </span>
+                {totalImagePages > 1 && (
+                  <div className="flex items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      isDisabled={safeImagePage <= 0}
+                      onPress={() => setImagePage((p) => Math.max(0, p - 1))}
+                      className="h-6 px-2 text-[11px]"
+                    >
+                      上一页
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      isDisabled={safeImagePage >= totalImagePages - 1}
+                      onPress={() => setImagePage((p) => Math.min(totalImagePages - 1, p + 1))}
+                      className="h-6 px-2 text-[11px]"
+                    >
+                      下一页
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {pagedImageFiles.length > 0 ? (
+              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2 max-h-[520px] overflow-y-auto pr-0.5">
+                {pagedImageFiles.map((f) => {
+                  const active = selectedGalleryImage?.path === f.path;
+                  return (
+                    <button
+                      key={f.path}
+                      type="button"
+                      onClick={() => setSelectedGalleryImage(f)}
+                      className={`group p-1.5 rounded-lg border text-left cursor-pointer transition ${
+                        active
+                          ? 'bg-surface border-accent ring-1 ring-accent/30'
+                          : 'bg-background/60 border-border hover:border-foreground/25'
+                      }`}
+                    >
+                      <div className="aspect-[3/4] w-full rounded overflow-hidden bg-surface border border-border/60 flex items-center justify-center">
+                        <img
+                          src={resolver.buildFileImageUrl(f.path)}
+                          alt={f.name}
+                          loading="lazy"
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                      <div className="mt-1 text-[10px] font-mono text-foreground truncate" title={f.path}>
+                        {f.name}
+                      </div>
+                      <div className="text-[9px] font-mono text-muted truncate">
+                        {f.folder || '/'} · {formatBytes(f.uncompressedBytes)}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="py-12 text-center text-muted">该扩展包不含图片文件或未找到匹配的卡图</div>
+            )}
+          </Surface>
+
+          <Surface variant="secondary" className="lg:col-span-4 rounded-xl p-4 space-y-3 border border-border">
+            {selectedGalleryImage ? (
+              <>
+                <div className="flex items-center justify-between gap-2 border-b border-separator pb-2">
+                  <span className="font-mono font-semibold text-foreground truncate" title={selectedGalleryImage.path}>
+                    {selectedGalleryImage.path}
+                  </span>
+                  <span className="text-[11px] font-mono text-muted shrink-0">
+                    {formatBytes(selectedGalleryImage.uncompressedBytes)}
+                  </span>
+                </div>
+                <div className="flex flex-col items-center justify-center py-2">
+                  <img
+                    key={selectedGalleryImage.path}
+                    src={resolver.buildFileImageUrl(selectedGalleryImage.path)}
+                    alt={selectedGalleryImage.name}
+                    className="max-h-[420px] rounded-lg border border-border shadow-xl object-contain"
+                  />
+                </div>
+              </>
+            ) : (
+              <div className="py-16 text-center text-muted">点击左侧任意图片预览原图</div>
+            )}
+          </Surface>
+        </div>
+      )}
+
       {/* 视图 B：完整文件树浏览器 & 在线内容查看器 */}
       {activeTab === 'files' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
@@ -613,7 +799,10 @@ export function YpkPackageExplorer({
                 aria-label="筛选包内文件路径"
                 variant="secondary"
                 value={fileSearch}
-                onChange={setFileSearch}
+                onChange={(val) => {
+                  setFileSearch(val);
+                  setFileVisibleLimit(300);
+                }}
                 className="flex-1"
               >
                 <SearchField.Group>
@@ -631,7 +820,7 @@ export function YpkPackageExplorer({
             </div>
 
             <div className="space-y-1 max-h-[480px] overflow-y-auto pr-0.5 font-mono text-[11px]">
-              {filteredFiles.map((f) => {
+              {filteredFiles.slice(0, fileVisibleLimit).map((f) => {
                 const meta = CATEGORY_META[f.category] || CATEGORY_META.other;
                 const active = selectedFile?.path === f.path;
                 return (
@@ -655,6 +844,18 @@ export function YpkPackageExplorer({
                   </div>
                 );
               })}
+              {filteredFiles.length > fileVisibleLimit && (
+                <div className="pt-2 text-center">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => setFileVisibleLimit((n) => n + 300)}
+                    className="text-[11px]"
+                  >
+                    加载更多（已显示 {fileVisibleLimit} / {filteredFiles.length}）
+                  </Button>
+                </div>
+              )}
               {filteredFiles.length === 0 && (
                 <div className="py-10 text-center text-muted font-sans">没有符合筛选条件的包内文件</div>
               )}
@@ -673,11 +874,33 @@ export function YpkPackageExplorer({
 
                 {selectedFile.category === 'image' ? (
                   <div className="flex flex-col items-center justify-center py-4 space-y-2">
-                    <img
-                      src={resolver.buildFileImageUrl(selectedFile.path)}
-                      alt={selectedFile.name}
-                      className="max-h-96 rounded-lg border border-border shadow-xl object-contain"
-                    />
+                    {!fileImgBroken ? (
+                      <img
+                        key={`${selectedFile.path}:${fileImgRetry}`}
+                        src={
+                          fileImgRetry > 0
+                            ? `${resolver.buildFileImageUrl(selectedFile.path)}&_r=${fileImgRetry}`
+                            : resolver.buildFileImageUrl(selectedFile.path)
+                        }
+                        alt={selectedFile.name}
+                        onError={() => setFileImgBroken(true)}
+                        className="max-h-96 rounded-lg border border-border shadow-xl object-contain"
+                      />
+                    ) : (
+                      <div className="py-10 px-6 rounded-lg border border-dashed border-border text-center space-y-2">
+                        <div className="text-xs text-muted">图片加载失败（可能格式损坏或预览会话已过期）</div>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onPress={() => {
+                            setFileImgBroken(false);
+                            setFileImgRetry((n) => n + 1);
+                          }}
+                        >
+                          重试加载
+                        </Button>
+                      </div>
+                    )}
                     <span className="text-[11px] text-muted font-mono">{selectedFile.name}</span>
                   </div>
                 ) : selectedFile.category === 'cdb' ? (
