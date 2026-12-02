@@ -372,4 +372,225 @@ public sealed class CoreAndNativeTests
         AssertFalse(mirror2v2[0].Deck.Check(mirror2v2[1].Deck)); // 同队搭档拿到两套不同卡组
     }
 
+    [Fact]
+    public void NativeAndroidPackagingTargetsNuGetAndXmakeAarWorkEndToEnd()
+    {
+        string repoRoot = FindRepoRoot();
+        string nativeDir = Path.Combine(repoRoot, "YGOProSharp.Native");
+
+        // 1. 静态检查 xmake.lua、MSBuild targets 与 GitHub Actions 对 Android 全架构及 16KB 页大小对齐的支持
+        string xmakeLua = File.ReadAllText(Path.Combine(nativeDir, "xmake.lua"));
+        AssertTrue(xmakeLua.Contains("is_plat(\"android\")", StringComparison.Ordinal));
+        AssertTrue(xmakeLua.Contains("c++_static", StringComparison.Ordinal));
+        AssertTrue(xmakeLua.Contains("max-page-size=16384", StringComparison.Ordinal));
+        AssertTrue(xmakeLua.Contains("arm64-v8a", StringComparison.Ordinal));
+        AssertTrue(xmakeLua.Contains("armeabi-v7a", StringComparison.Ordinal));
+
+        string targetsXml = File.ReadAllText(Path.Combine(nativeDir, "msbuild", "YGOProSharp.Native.targets"));
+        AssertTrue(targetsXml.Contains("Abi=\"arm64-v8a\"", StringComparison.Ordinal));
+        AssertTrue(targetsXml.Contains("Abi=\"armeabi-v7a\"", StringComparison.Ordinal));
+        AssertTrue(targetsXml.Contains("Abi=\"x86_64\"", StringComparison.Ordinal));
+        AssertTrue(targetsXml.Contains("Abi=\"x86\"", StringComparison.Ordinal));
+
+        string workflowYml = File.ReadAllText(Path.Combine(repoRoot, ".github", "workflows", "build-ocgcore.yml"));
+        AssertTrue(workflowYml.Contains("rid: android-arm64", StringComparison.Ordinal));
+        AssertTrue(workflowYml.Contains("rid: android-arm", StringComparison.Ordinal));
+        AssertTrue(workflowYml.Contains("rid: android-x64", StringComparison.Ordinal));
+        AssertTrue(workflowYml.Contains("rid: android-x86", StringComparison.Ordinal));
+        AssertTrue(workflowYml.Contains("pack-android", StringComparison.Ordinal));
+
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"ygp_android_pack_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            static byte[] BuildMinimalElfHeader(byte elfClass, ushort eMachine)
+            {
+                byte[] buf = new byte[64];
+                buf[0] = 0x7F;
+                buf[1] = (byte)'E';
+                buf[2] = (byte)'L';
+                buf[3] = (byte)'F';
+                buf[4] = elfClass; // 1 = 32-bit, 2 = 64-bit
+                buf[5] = 1;        // little-endian
+                buf[6] = 1;        // EV_CURRENT
+                BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(16, 2), 3); // ET_DYN
+                BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(18, 2), eMachine);
+                return buf;
+            }
+
+            // 2. 在隔离临时工程中验证 dotnet pack 对 runtimes/android-*/native/libocgcore.so 与 buildTransitive/*.targets 的打包布局
+            string tempPackProjDir = Path.Combine(tempRoot, "YGOProSharp.Native");
+            Directory.CreateDirectory(Path.Combine(tempPackProjDir, "msbuild"));
+            File.Copy(Path.Combine(repoRoot, "LICENSE"), Path.Combine(tempRoot, "LICENSE"));
+            File.Copy(Path.Combine(nativeDir, "YGOProSharp.Native.csproj"), Path.Combine(tempPackProjDir, "YGOProSharp.Native.csproj"));
+            File.Copy(Path.Combine(nativeDir, "README.md"), Path.Combine(tempPackProjDir, "README.md"));
+            File.Copy(Path.Combine(nativeDir, "msbuild", "YGOProSharp.Native.targets"), Path.Combine(tempPackProjDir, "msbuild", "YGOProSharp.Native.targets"));
+
+            (string Rid, string Abi, byte ElfClass, ushort Machine)[] specs =
+            [
+                ("android-arm64", "arm64-v8a", 2, 183),
+                ("android-arm", "armeabi-v7a", 1, 40),
+                ("android-x64", "x86_64", 2, 62),
+                ("android-x86", "x86", 1, 3)
+            ];
+
+            string fakeLibRoot = Path.Combine(tempPackProjDir, "lib");
+            foreach (var s in specs)
+            {
+                string ridDir = Path.Combine(fakeLibRoot, s.Rid);
+                Directory.CreateDirectory(ridDir);
+                File.WriteAllBytes(Path.Combine(ridDir, "libocgcore.so"), BuildMinimalElfHeader(s.ElfClass, s.Machine));
+            }
+
+            string nugetOutDir = Path.Combine(tempRoot, "nuget");
+            using (System.Diagnostics.Process packProc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "dotnet",
+                Arguments = $"pack \"{Path.Combine(tempPackProjDir, "YGOProSharp.Native.csproj")}\" -c Release -o \"{nugetOutDir}\"",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            })!)
+            {
+                string stdout = packProc.StandardOutput.ReadToEnd();
+                string stderr = packProc.StandardError.ReadToEnd();
+                packProc.WaitForExit();
+                if (packProc.ExitCode != 0)
+                    throw new InvalidOperationException($"dotnet pack failed ({packProc.ExitCode}): {stdout}\n{stderr}");
+            }
+
+            string? nupkgPath = Directory.EnumerateFiles(nugetOutDir, "YGOProSharp.Native.*.nupkg").FirstOrDefault();
+            AssertTrue(nupkgPath is not null && File.Exists(nupkgPath));
+
+            using (ZipArchive nupkg = ZipFile.OpenRead(nupkgPath!))
+            {
+                HashSet<string> entryNames = nupkg.Entries.Select(static e => e.FullName.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                AssertTrue(entryNames.Contains("build/YGOProSharp.Native.targets"));
+                AssertTrue(entryNames.Contains("buildTransitive/YGOProSharp.Native.targets"));
+                foreach (var s in specs)
+                    AssertTrue(entryNames.Contains($"runtimes/{s.Rid}/native/libocgcore.so"));
+            }
+
+            // 3. 若当前环境已安装 xmake，端到端实测 xmake pack-android 生成合法的 .aar（含 Prefab v2）与 jniLibs.zip，并拦截错误 ELF 架构
+            if (TryFindExecutableOnPath("xmake") is string xmakeExe &&
+                File.Exists(Path.Combine(nativeDir, "ygopro-core", "ocgapi.h")))
+            {
+                string aarOutDir = Path.Combine(tempRoot, "android_out");
+                using (System.Diagnostics.Process xmProc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = xmakeExe,
+                    Arguments = $"pack-android -P \"{nativeDir}\" --skip-build --libroot=\"{fakeLibRoot}\" -o \"{aarOutDir}\" --pkgver=0.1.0",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                })!)
+                {
+                    string stdout = xmProc.StandardOutput.ReadToEnd();
+                    string stderr = xmProc.StandardError.ReadToEnd();
+                    xmProc.WaitForExit();
+                    if (xmProc.ExitCode != 0)
+                        throw new InvalidOperationException($"xmake pack-android failed ({xmProc.ExitCode}): {stdout}\n{stderr}");
+                }
+
+                string aarPath = Path.Combine(aarOutDir, "ocgcore-android.aar");
+                string jniZipPath = Path.Combine(aarOutDir, "ocgcore-android-jnilibs.zip");
+                AssertTrue(File.Exists(aarPath));
+                AssertTrue(File.Exists(jniZipPath));
+
+                using (ZipArchive aar = ZipFile.OpenRead(aarPath))
+                {
+                    HashSet<string> aarEntries = aar.Entries.Select(static e => e.FullName.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    AssertTrue(aarEntries.Contains("AndroidManifest.xml"));
+                    AssertTrue(aarEntries.Contains("classes.jar"));
+                    AssertTrue(aarEntries.Contains("prefab/prefab.json"));
+                    AssertTrue(aarEntries.Contains("prefab/modules/ocgcore/module.json"));
+                    AssertTrue(aarEntries.Contains("prefab/modules/ocgcore/include/ocgapi.h"));
+                    AssertTrue(aarEntries.Contains("prefab/modules/ocgcore/include/card_data.h"));
+                    AssertTrue(aarEntries.Contains("prefab/modules/ocgcore/include/common.h"));
+
+                    foreach (var s in specs)
+                    {
+                        AssertTrue(aarEntries.Contains($"jni/{s.Abi}/libocgcore.so"));
+                        AssertTrue(aarEntries.Contains($"prefab/modules/ocgcore/libs/android.{s.Abi}/libocgcore.so"));
+                        AssertTrue(aarEntries.Contains($"prefab/modules/ocgcore/libs/android.{s.Abi}/abi.json"));
+                    }
+
+                    // 验证内嵌 classes.jar 本身也是合法的 ZIP/JAR 归档
+                    ZipArchiveEntry classesJarEntry = aar.GetEntry("classes.jar")!;
+                    using Stream jarStream = classesJarEntry.Open();
+                    using MemoryStream jarMem = new();
+                    jarStream.CopyTo(jarMem);
+                    jarMem.Position = 0;
+                    using ZipArchive innerJar = new(jarMem, ZipArchiveMode.Read);
+                    AssertTrue(innerJar.Entries.Any(static e => e.FullName.Replace('\\', '/').Equals("META-INF/MANIFEST.MF", StringComparison.OrdinalIgnoreCase)));
+                }
+
+                using (ZipArchive jniZip = ZipFile.OpenRead(jniZipPath))
+                {
+                    HashSet<string> jniEntries = jniZip.Entries.Select(static e => e.FullName.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    AssertTrue(jniEntries.Contains("include/ocgapi.h"));
+                    foreach (var s in specs)
+                        AssertTrue(jniEntries.Contains($"jniLibs/{s.Abi}/libocgcore.so"));
+                }
+
+                // 故意写入架构错位的 ELF（把 x86_64 放入 android-arm64），验证 pack-android 必须报错拦截
+                File.WriteAllBytes(Path.Combine(fakeLibRoot, "android-arm64", "libocgcore.so"), BuildMinimalElfHeader(2, 62));
+                using (System.Diagnostics.Process badProc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = xmakeExe,
+                    Arguments = $"pack-android -P \"{nativeDir}\" --skip-build --libroot=\"{fakeLibRoot}\" -o \"{Path.Combine(tempRoot, "bad_out")}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                })!)
+                {
+                    _ = badProc.StandardOutput.ReadToEnd();
+                    _ = badProc.StandardError.ReadToEnd();
+                    badProc.WaitForExit();
+                    AssertTrue(badProc.ExitCode != 0);
+                }
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                try { Directory.Delete(tempRoot, recursive: true); } catch { }
+            }
+        }
+    }
+
+    private static string FindRepoRoot()
+    {
+        DirectoryInfo? current = new(AppContext.BaseDirectory);
+        while (current is not null)
+        {
+            if (File.Exists(Path.Combine(current.FullName, "YGOProSharp.slnx")))
+                return current.FullName;
+            current = current.Parent;
+        }
+        throw new InvalidOperationException("Cannot locate YGOProSharp.slnx root.");
+    }
+
+    private static string? TryFindExecutableOnPath(string exeName)
+    {
+        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (string.IsNullOrWhiteSpace(pathEnv))
+            return null;
+        string[] exts = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? [".exe", ".cmd", ".bat", ""] : [""];
+        foreach (string dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            foreach (string ext in exts)
+            {
+                string candidate = Path.Combine(dir.Trim(), exeName + ext);
+                if (File.Exists(candidate))
+                    return candidate;
+            }
+        }
+        return null;
+    }
+
 }

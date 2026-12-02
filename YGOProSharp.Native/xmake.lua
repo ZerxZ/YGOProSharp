@@ -9,6 +9,9 @@ if is_plat("windows") then
     else
         set_runtimes("MTd")
     end
+elseif is_plat("android") then
+    -- 默认静态链接 libc++，使 libocgcore.so 自包含，免除宿主额外打包 libc++_shared.so
+    set_runtimes("c++_static")
 end
 
 local lua_version = "5.4.8"
@@ -26,17 +29,23 @@ local function native_rid()
         plat = "osx"
     elseif is_plat("linux") then
         plat = "linux"
+    elseif is_plat("android") then
+        plat = "android"
     else
-        plat = "$(plat)"
+        plat = get_config("plat") or "unknown"
     end
 
     local arch
-    if is_arch("x64", "x86_64", "amd64") then
-        arch = "x64"
-    elseif is_arch("arm64", "aarch64") then
+    if is_arch("arm64-v8a", "arm64", "aarch64") then
         arch = "arm64"
+    elseif is_arch("armeabi-v7a", "armeabi", "armv7-a", "arm") then
+        arch = "arm"
+    elseif is_arch("x64", "x86_64", "amd64") then
+        arch = "x64"
+    elseif is_arch("x86", "i386", "i686") then
+        arch = "x86"
     else
-        arch = "$(arch)"
+        arch = get_config("arch") or "unknown"
     end
 
     return plat .. "-" .. arch
@@ -91,6 +100,7 @@ target("lua")
         add_cxxflags("/EHsc")
         add_defines("_CRT_SECURE_NO_WARNINGS")
     else
+        set_symbols("hidden")
         add_cxxflags("-fPIC", {force = true})
     end
 
@@ -104,6 +114,10 @@ target("lua")
         add_defines("LUA_USE_MACOSX")
     elseif is_plat("linux") then
         add_defines("LUA_USE_LINUX")
+    elseif is_plat("android") then
+        add_defines("LUA_USE_LINUX")
+        -- 固定使用 '.' 作为小数点，兼容各版本 Android Bionic libc 并避免区域设置干扰脚本解析
+        add_defines("lua_getlocaledecpoint()='.'")
     end
 
 target("ocgcore")
@@ -131,14 +145,25 @@ target("ocgcore")
         if is_plat("windows") then
             set_policy("build.optimization.lto", true)
             add_cxflags("/wd4334")
+        elseif is_plat("linux", "android") then
+            set_strip("all")
         end
     end
 
     if is_plat("windows") then
         add_cxflags("/utf-8", "/permissive-")
         add_defines("_CRT_SECURE_NO_WARNINGS")
-    elseif is_plat("linux") then
-        add_syslinks("m", "dl")
+    else
+        -- 仅导出 ocgapi.h 标记为 OCGCORE_API 的 C 接口，隔离内部符号防止与宿主 Lua 运行时冲突
+        set_symbols("hidden")
+        if is_plat("linux") then
+            add_syslinks("m", "dl")
+            add_shflags("-Wl,-Bsymbolic", {force = true})
+        elseif is_plat("android") then
+            add_syslinks("m", "dl", "log")
+            -- 满足 Android 15+ 强制要求的 16 KB ELF 页大小对齐，并绑定内部符号表
+            add_shflags("-Wl,-z,max-page-size=16384", "-Wl,-Bsymbolic", {force = true})
+        end
     end
 
     after_build(function (target)

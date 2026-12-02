@@ -832,22 +832,52 @@ public sealed partial class AgentDuelSession
             {
                 int p = GetLocalPlayer(packet.ReadByte());
                 CardLocation loc = (CardLocation)packet.ReadByte();
-                IList<TrackedCard>? list = GetSide(p).GetZoneCollection(loc);
-                if (list is not null)
+                SideTracker side = GetSide(p);
+                if (loc is CardLocation.MonsterZone or CardLocation.SpellZone)
                 {
-                    foreach (TrackedCard card in list)
+                    int slotCount = loc == CardLocation.MonsterZone ? side.MonsterZone.Length : side.SpellZone.Length;
+                    for (int slot = 0; slot < slotCount; slot++)
                     {
                         if (packet.BaseStream.Position + 4 > packet.BaseStream.Length)
                             break;
                         int len = packet.ReadInt32();
                         long pos = packet.BaseStream.Position;
                         if (len > 8)
-                            card.ReadQueryBlock(packet, GetLocalPlayer);
+                        {
+                            TrackedCard? card = side.GetCard(loc, slot);
+                            if (card is not null)
+                            {
+                                card.ReadQueryBlock(packet, GetLocalPlayer);
+                                card.Location = loc;
+                                card.Sequence = slot;
+                            }
+                        }
                         long next = pos + len - 4;
                         if (next >= 0 && next <= packet.BaseStream.Length)
                             packet.BaseStream.Position = next;
                         else
                             break;
+                    }
+                }
+                else
+                {
+                    IList<TrackedCard>? list = side.GetZoneCollection(loc);
+                    if (list is not null)
+                    {
+                        foreach (TrackedCard card in list)
+                        {
+                            if (packet.BaseStream.Position + 4 > packet.BaseStream.Length)
+                                break;
+                            int len = packet.ReadInt32();
+                            long pos = packet.BaseStream.Position;
+                            if (len > 8)
+                                card.ReadQueryBlock(packet, GetLocalPlayer);
+                            long next = pos + len - 4;
+                            if (next >= 0 && next <= packet.BaseStream.Length)
+                                packet.BaseStream.Position = next;
+                            else
+                                break;
+                        }
                     }
                 }
                 break;

@@ -297,12 +297,13 @@ public sealed partial class AgentDuelSession
                     shortDesc = shortDesc[..160] + "...";
             }
 
+            int effectiveSeq = loc is "MonsterZone" or "SpellZone" ? index : c.Sequence;
             return new AgentCardView(
                 Index: index,
                 Code: hidden ? 0 : c.Code,
                 Name: hidden ? null : (nc?.Name ?? $"#{c.Code}"),
                 Location: loc,
-                Sequence: c.Sequence,
+                Sequence: effectiveSeq,
                 Position: ((CardPosition)c.Position).ToString(),
                 IsHidden: hidden,
                 Attack: hidden ? null : (c.Attack ?? ((nc is not null && (nc.Type & (int)CardType.Monster) != 0) ? nc.Attack : null)),

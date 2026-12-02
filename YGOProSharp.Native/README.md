@@ -19,14 +19,18 @@ NuGet 包遵循标准 .NET native runtime asset 布局：
 runtimes/<rid>/native/
 ```
 
-| RID | 原生文件 |
-|---|---|
-| `win-x64` | `ocgcore.dll` |
-| `win-arm64` | `ocgcore.dll` |
-| `linux-x64` | `libocgcore.so` |
-| `linux-arm64` | `libocgcore.so` |
-| `osx-x64` | `libocgcore.dylib` |
-| `osx-arm64` | `libocgcore.dylib` |
+| RID | Android ABI | 原生文件 |
+|---|---|---|
+| `win-x64` | - | `ocgcore.dll` |
+| `win-arm64` | - | `ocgcore.dll` |
+| `linux-x64` | - | `libocgcore.so` |
+| `linux-arm64` | - | `libocgcore.so` |
+| `osx-x64` | - | `libocgcore.dylib` |
+| `osx-arm64` | - | `libocgcore.dylib` |
+| `android-arm64` | `arm64-v8a` | `libocgcore.so` |
+| `android-arm` | `armeabi-v7a` | `libocgcore.so` |
+| `android-x64` | `x86_64` | `libocgcore.so` |
+| `android-x86` | `x86` | `libocgcore.so` |
 
 本地构建产物会先输出到：
 
@@ -34,11 +38,13 @@ runtimes/<rid>/native/
 YGOProSharp.Native/lib/<rid>/
 ```
 
-打包时，`YGOProSharp.Native.csproj` 再把这些文件放入 `runtimes/<rid>/native/`。
+打包时，`YGOProSharp.Native.csproj` 会把这些文件放入 `runtimes/<rid>/native/`，并同步附带 `build/YGOProSharp.Native.targets` 与 `buildTransitive/YGOProSharp.Native.targets` 供 `.NET for Android` / MAUI 宿主自动识别 `@(AndroidNativeLibrary)`。
 
-## 构建
+## 构建与 Android 打包
 
 本项目使用 xmake 构建 native 库。Lua 版本固定为 `5.4.8`，第一次构建时会下载到 `.deps/`。
+
+Windows 示例：
 
 ```powershell
 cd YGOProSharp.Native
@@ -53,6 +59,36 @@ cd YGOProSharp.Native
 xmake f -c -p linux -a arm64 -m release -y
 xmake build ocgcore
 ```
+
+Android NDK 单架构交叉编译示例（默认静态链接 `c++_static`、隐藏内部 Lua 符号并启用 Android 15+ `16 KB` 页大小对齐 `-Wl,-z,max-page-size=16384`）：
+
+```bash
+cd YGOProSharp.Native
+xmake f -c -p android -a arm64-v8a --ndk="$ANDROID_NDK_HOME" --ndk_sdkver=21 -m release -y
+xmake build ocgcore
+```
+
+一键构建全部 Android ABI（`arm64-v8a`、`armeabi-v7a`、`x86_64`、`x86`）并打包标准 `.aar`（含 Prefab v2 C/C++ 头文件模块）与 `jniLibs` 压缩包：
+
+```bash
+# 自动调用 NDK 编译全部 ABI 并生成 artifacts/android/ocgcore-android.aar 与 ocgcore-android-jnilibs.zip
+xmake pack-android -P YGOProSharp.Native --ndk="$ANDROID_NDK_HOME" --sdkver=21
+
+# 若 lib/android-*/libocgcore.so 已由 CI 矩阵构建完成，可跳过编译直接打包：
+xmake pack-android -P YGOProSharp.Native --skip-build -o artifacts/android
+```
+
+打包 NuGet 包（包含桌面端与 `runtimes/android-*/native/libocgcore.so`）：
+
+```bash
+dotnet pack YGOProSharp.Native/YGOProSharp.Native.csproj -c Release -o artifacts/nuget
+```
+
+### Android 产物接入方式
+
+- **.NET for Android / MAUI / Avalonia Android**：引用 `YGOProSharp.Native`（及托管封装 `YGOProSharp.NativeApi`），`.NET SDK` 会按 `android-arm64` / `android-arm` / `android-x64` / `android-x86` 自动将 `libocgcore.so` 打包进 APK/AAB 的 `lib/<abi>/`；源码引用场景下 `msbuild/YGOProSharp.Native.targets` 也会自动注入 `<AndroidNativeLibrary Abi="..." />`。
+- **Android Studio / Gradle（JNI 或 CMake Prefab）**：将 `ocgcore-android.aar` 放入 `app/libs/` 并在 `build.gradle.kts` 中配置 `implementation(files("libs/ocgcore-android.aar"))`；若在 C++/CMake 中直接调用 `ocgapi.h`，开启 `buildFeatures { prefab = true }` 后即可在 `CMakeLists.txt` 中 `find_package(ocgcore REQUIRED CONFIG)` 并链接 `ocgcore::ocgcore`。
+- **Unity / Godot / Flutter / 纯 CMake**：可直接使用 `ocgcore-android.aar`（例如放入 Unity `Assets/Plugins/Android/`），或解压 `ocgcore-android-jnilibs.zip` 获取 `jniLibs/<abi>/libocgcore.so` 与 `include/ocgapi.h`。
 
 > 注意：`ocgcore` 是构建 target，不是 xmake task。若直接执行 `xmake ocgcore` 遇到 `invalid task: ocgcore`，请改用 `xmake build ocgcore` 或 `xmake b ocgcore`。
 

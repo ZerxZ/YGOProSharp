@@ -1,0 +1,44 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+
+    <!--
+      当 .NET for Android / MAUI 宿主项目（net*-android）通过源码引用或显式开启目标嵌入时，
+      自动将对应 Android ABI 的 libocgcore.so 映射为 @(AndroidNativeLibrary)。
+      标准 NuGet PackageReference 场景默认由 .NET SDK 从 runtimes/android-*/native/ 自动解析，避免 XA4301 重复打包。
+    -->
+    <PropertyGroup>
+        <_YGOProSharpNativeSourceLibRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\lib'))</_YGOProSharpNativeSourceLibRoot>
+        <_YGOProSharpNativeRuntimesRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\runtimes'))</_YGOProSharpNativeRuntimesRoot>
+        <YGOProSharpEmbedAndroidNativeFromTargets Condition="'$(YGOProSharpEmbedAndroidNativeFromTargets)' == '' and Exists('$(_YGOProSharpNativeSourceLibRoot)')">true</YGOProSharpEmbedAndroidNativeFromTargets>
+    </PropertyGroup>
+
+    <ItemGroup Condition="'$(TargetPlatformIdentifier)' == 'android' and '$(YGOProSharpEmbedAndroidNativeFromTargets)' == 'true'">
+        <!-- Source tree layout: lib/android-*/libocgcore.so -->
+        <AndroidNativeLibrary Include="$(_YGOProSharpNativeSourceLibRoot)\android-arm64\libocgcore.so"
+                              Abi="arm64-v8a"
+                              Condition="Exists('$(_YGOProSharpNativeSourceLibRoot)\android-arm64\libocgcore.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-arm64')" />
+        <AndroidNativeLibrary Include="$(_YGOProSharpNativeSourceLibRoot)\android-arm\libocgcore.so"
+                              Abi="armeabi-v7a"
+                              Condition="Exists('$(_YGOProSharpNativeSourceLibRoot)\android-arm\libocgcore.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-arm')" />
+        <AndroidNativeLibrary Include="$(_YGOProSharpNativeSourceLibRoot)\android-x64\libocgcore.so"
+                              Abi="x86_64"
+                              Condition="Exists('$(_YGOProSharpNativeSourceLibRoot)\android-x64\libocgcore.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-x64')" />
+        <AndroidNativeLibrary Include="$(_YGOProSharpNativeSourceLibRoot)\android-x86\libocgcore.so"
+                              Abi="x86"
+                              Condition="Exists('$(_YGOProSharpNativeSourceLibRoot)\android-x86\libocgcore.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-x86')" />
+
+        <!-- NuGet fallback layout when YGOProSharpEmbedAndroidNativeFromTargets=true -->
+        <AndroidNativeLibrary Include="$(_YGOProSharpNativeRuntimesRoot)\android-arm64\native\libocgcore.so"
+                              Abi="arm64-v8a"
+                              Condition="!Exists('$(_YGOProSharpNativeSourceLibRoot)') and Exists('$(_YGOProSharpNativeRuntimesRoot)\android-arm64\native\libocgcore.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-arm64')" />
+        <AndroidNativeLibrary Include="$(_YGOProSharpNativeRuntimesRoot)\android-arm\native\libocgcore.so"
+                              Abi="armeabi-v7a"
+                              Condition="!Exists('$(_YGOProSharpNativeSourceLibRoot)') and Exists('$(_YGOProSharpNativeRuntimesRoot)\android-arm\native\libocgcore.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-arm')" />
+        <AndroidNativeLibrary Include="$(_YGOProSharpNativeRuntimesRoot)\android-x64\native\libocgcore.so"
+                              Abi="x86_64"
+                              Condition="!Exists('$(_YGOProSharpNativeSourceLibRoot)') and Exists('$(_YGOProSharpNativeRuntimesRoot)\android-x64\native\libocgcore.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-x64')" />
+        <AndroidNativeLibrary Include="$(_YGOProSharpNativeRuntimesRoot)\android-x86\native\libocgcore.so"
+                              Abi="x86"
+                              Condition="!Exists('$(_YGOProSharpNativeSourceLibRoot)') and Exists('$(_YGOProSharpNativeRuntimesRoot)\android-x86\native\libocgcore.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-x86')" />
+    </ItemGroup>
+
+</Project>
