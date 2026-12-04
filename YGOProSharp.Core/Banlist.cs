@@ -27,11 +27,38 @@ namespace YGOProSharp.Core
             Hash = 0x7dfcee6a;
         }
 
+        /// <summary>
+        /// 异画卡卡密偏移阈值（参考 EDOPro <c>CARD_ARTWORK_VERSIONS_OFFSET</c> 约定：<c>|id - alias| &lt; 10</c> 视为纯异画版本）。
+        /// </summary>
+        public const int ArtworkVersionOffset = 10;
+
+        public static bool IsArtworkVariant(int cardId, int alias) =>
+            alias > 0 && Math.Abs(cardId - alias) < ArtworkVersionOffset;
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int GetQuantity(int cardId)
         {
             if (_quantities.TryGetValue(cardId, out int quantity))
                 return quantity;
+
+            return WhitelistOnly ? 0 : 3;
+        }
+
+        /// <summary>
+        /// 按卡密与别名查询最大可投入数量：
+        /// 在 <see cref="WhitelistOnly"/>（<c>$whitelist</c>）模式下，仅当 <paramref name="alias"/> 属于同卡异画区间
+        /// （<see cref="IsArtworkVariant"/>）时才继承别名配额，防止“规则上视为同名”的其他卡绕过白名单。
+        /// </summary>
+        public int GetQuantity(int cardId, int alias)
+        {
+            if (_quantities.TryGetValue(cardId, out int direct))
+                return direct;
+
+            if (alias > 0 && (!WhitelistOnly || IsArtworkVariant(cardId, alias)))
+            {
+                if (_quantities.TryGetValue(alias, out int aliasQuantity))
+                    return aliasQuantity;
+            }
 
             return WhitelistOnly ? 0 : 3;
         }

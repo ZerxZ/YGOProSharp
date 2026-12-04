@@ -26,6 +26,14 @@ public sealed class EgoWireEventProjector(EgoMessageBuffer buffer)
                 buffer.WriteShuffleDeck(e.Player);
                 break;
 
+            case EgoHandShuffledEvent e:
+                buffer.WriteShuffleHand(e.Player, e.HandCards);
+                break;
+
+            case EgoExtraShuffledEvent e:
+                buffer.WriteShuffleExtra(e.Player, e.ExtraCards);
+                break;
+
             case EgoCardsDrawnEvent e:
                 buffer.WriteDraw(e.Player, e.Cards);
                 break;
@@ -87,6 +95,10 @@ public sealed class EgoWireEventProjector(EgoMessageBuffer buffer)
                 buffer.WriteAttack(e.Attacker, e.Target);
                 break;
 
+            case EgoAttackDisabledEvent:
+                buffer.WriteEmpty(GameMessage.AttackDisabled);
+                break;
+
             case EgoBattleCalculatedEvent e:
                 buffer.WriteBattle(
                     e.Attacker, e.AttackerAttack, e.AttackerDefense, e.AttackerDestroyed,
@@ -95,6 +107,30 @@ public sealed class EgoWireEventProjector(EgoMessageBuffer buffer)
 
             case EgoDamageStepEvent e:
                 buffer.WriteEmpty(e.IsStart ? GameMessage.DamageStepStart : GameMessage.DamageStepEnd);
+                break;
+
+            case EgoHintEvent e:
+                buffer.WriteHint(e.HintType, e.Player, e.Data);
+                break;
+
+            case EgoConfirmCardsEvent e:
+                buffer.WriteConfirmCards(e.Player, e.Cards, e.SkipPanel);
+                break;
+
+            case EgoEquipEvent e:
+                buffer.WriteEquip(e.EquipCard, e.TargetCard);
+                break;
+
+            case EgoBecomeTargetEvent e:
+                buffer.WriteBecomeTarget(e.Targets);
+                break;
+
+            case EgoTossCoinEvent e:
+                buffer.WriteTossCoin(e.Player, e.Results, e.IsDice);
+                break;
+
+            case EgoTagSwappedEvent e:
+                buffer.WriteTagSwap(e.Player, e.MainDeckCount, e.ExtraCards, e.PendulumCount, e.HandCards, e.TopDeckCode);
                 break;
 
             case EgoPromptIssuedEvent e:
@@ -128,13 +164,12 @@ public sealed class EgoWireEventProjector(EgoMessageBuffer buffer)
                 break;
 
             case EgoTributePrompt tribute:
-                buffer.WriteSelectCard(
+                buffer.WriteSelectTribute(
                     tribute.Player,
                     cancelable: true,
                     min: (byte)tribute.RequiredCount,
                     max: (byte)tribute.RequiredCount,
-                    tribute.Candidates,
-                    GameMessage.SelectTribute);
+                    tribute.Candidates);
                 break;
 
             case EgoAttackTargetPrompt attackTarget:

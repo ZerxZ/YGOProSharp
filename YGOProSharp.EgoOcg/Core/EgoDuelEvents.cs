@@ -20,6 +20,8 @@ public abstract record EgoDuelEvent;
 public sealed record EgoTurnStartedEvent(int TurnNumber, int TurnPlayer) : EgoDuelEvent;
 public sealed record EgoPhaseChangedEvent(DuelPhase Phase) : EgoDuelEvent;
 public sealed record EgoDeckShuffledEvent(int Player) : EgoDuelEvent;
+public sealed record EgoHandShuffledEvent(int Player, IReadOnlyList<EgoCard> HandCards) : EgoDuelEvent;
+public sealed record EgoExtraShuffledEvent(int Player, IReadOnlyList<EgoCard> ExtraCards) : EgoDuelEvent;
 public sealed record EgoCardsDrawnEvent(int Player, IReadOnlyList<EgoCard> Cards) : EgoDuelEvent;
 public sealed record EgoCardMovedEvent(EgoCard Card, uint PreviousInfoLocation, uint CurrentInfoLocation, EgoReason Reason) : EgoDuelEvent;
 public sealed record EgoPositionChangedEvent(EgoCard Card, CardPosition PreviousPosition, CardPosition CurrentPosition) : EgoDuelEvent;
@@ -30,6 +32,7 @@ public sealed record EgoChainLinkAddedEvent(EgoChainLink Link) : EgoDuelEvent;
 public sealed record EgoChainStepEvent(GameMessage StepMessage, int ChainNumber) : EgoDuelEvent;
 public sealed record EgoChainEndedEvent() : EgoDuelEvent;
 public sealed record EgoAttackAnnouncedEvent(EgoCard Attacker, EgoCard? Target) : EgoDuelEvent;
+public sealed record EgoAttackDisabledEvent() : EgoDuelEvent;
 public sealed record EgoBattleCalculatedEvent(
     EgoCard Attacker,
     int AttackerAttack,
@@ -40,6 +43,18 @@ public sealed record EgoBattleCalculatedEvent(
     int DefenderDefense,
     bool DefenderDestroyed) : EgoDuelEvent;
 public sealed record EgoDamageStepEvent(bool IsStart) : EgoDuelEvent;
+public sealed record EgoHintEvent(byte HintType, int Player, uint Data) : EgoDuelEvent;
+public sealed record EgoConfirmCardsEvent(int Player, IReadOnlyList<EgoCard> Cards, bool SkipPanel = false) : EgoDuelEvent;
+public sealed record EgoEquipEvent(EgoCard EquipCard, EgoCard TargetCard) : EgoDuelEvent;
+public sealed record EgoBecomeTargetEvent(IReadOnlyList<EgoCard> Targets) : EgoDuelEvent;
+public sealed record EgoTossCoinEvent(int Player, IReadOnlyList<byte> Results, bool IsDice = false) : EgoDuelEvent;
+public sealed record EgoTagSwappedEvent(
+    int Player,
+    int MainDeckCount,
+    IReadOnlyList<EgoCard> ExtraCards,
+    int PendulumCount,
+    IReadOnlyList<EgoCard> HandCards,
+    uint TopDeckCode) : EgoDuelEvent;
 public sealed record EgoPromptIssuedEvent(EgoPendingPrompt Prompt) : EgoDuelEvent;
 public sealed record EgoRetryEvent() : EgoDuelEvent;
 public sealed record EgoDuelEndedEvent(int Winner, EgoWinReason Reason) : EgoDuelEvent;

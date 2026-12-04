@@ -13,6 +13,8 @@
 
 ## 协议与核心流程
 
+- [edo9300/ygopro-core](https://github.com/edo9300/ygopro-core)（`AGPL-3.0-or-later`，**仅作公开架构与行为机制阅读参考，严禁复制代码或资产**）：现代实例隔离核心引擎参考，重点吸收其每局无全局状态隔离、256 位 `Xoshiro256**` 随机源、64 位正交对局规则标志组合（MR1–MR5 / GOAT / Speed / Rush / Relay）、分离式效果次数作用域（`OATH` / `DUEL` / `SINGLE` / `CHAIN` 与 `{code, hopt_index}`）、`ASSUME_LINK` / `ASSUME_LINKMARKER`、纵列/连接箭头与互连拓扑、2-boolean 早停剪枝 `CheckWithSumEqual` / `CheckWithSumGreater`、`Group.Match` / `Split` / `GetBinClassCount`、`ProgressiveBuffer` 四模式自适应选卡响应以及自描述 TLV 卡片查询格式。
+- [edo9300/edopro](https://github.com/edo9300/edopro)（`AGPL-3.0-or-later`，**仅作公开架构与格式规范阅读参考，严禁复制代码或资产**）：现代决斗客户端与统一宿主参考，重点吸收其 `YRPX` + 内嵌 `YRP1` 双层版本免疫回放容器、`ydke://` 与 Omega 卡组编解码、`mappings.json` 先行卡密迁移、解耦式 `DeckSizes` / 结构化 `DeckError` / `$whitelist` 异画安全判定、64 位 RPN 卡名宣言过滤虚拟机、双值 `MSG_SELECT_SUM` 组合裁剪求解器以及两级战争迷雾（含 `QUERY_IS_HIDDEN` 对持有者脱敏）思路。
 - [purerosefallen/koishipro-core.js](https://github.com/purerosefallen/koishipro-core.js)：JavaScript 侧核心流程、协议处理和数据组织参考。
 
 ## WindBot 来源与 Bot 客户端

@@ -2,8 +2,10 @@ using Microsoft.Extensions.Logging;
 using WindBot;
 using WindBot.Game.AI;
 using YGOProSharp.Abstractions.Logging;
+using YGOProSharp.Abstractions.Ocg;
 using YGOProSharp.Cli;
 using YGOProSharp.Core.Cards;
+using YGOProSharp.EgoOcg.Engine;
 using YGOProSharp.Mcp;
 using YGOProSharp.NativeApi;
 using YGOProSharp.Persistence;
@@ -356,8 +358,9 @@ static async Task<int> RunServerAsync(CliConfiguration configuration, LogRingBuf
         JoinAccessValidator = joinValidator
     };
 
-    using NativeOcgRuntime runtime = new NativeOcgRuntime();
-    logger.LogInformation("Starting YGOProSharp server.");
+    string ocgEngine = CliOptionsFactory.ResolveOcgEngine(configuration);
+    using IOcgRuntime runtime = ocgEngine == "ego" ? new EgoOcgRuntime() : new NativeOcgRuntime();
+    logger.LogInformation("Starting YGOProSharp server (OcgEngine={OcgEngine}).", ocgEngine);
 
     await using YGOProSharpServerHost serverHost = YGOProSharpServerHost.Create(options, runtime);
     activeHost = serverHost;

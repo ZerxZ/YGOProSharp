@@ -7,7 +7,7 @@ namespace YGOProSharp.Cli;
 
 /// <summary>
 /// 基于 NLua（Lua 5.4）实现的 <see cref="ILuaRuntime"/> 适配器，供 <c>YGOProSharp.Cli</c> 组合根装配给 WindBot。
-/// 每个脚本执行上下文持有独立的 <see cref="Lua"/> 实例，生命周期结束时随执行器一起释放。
+/// 每个脚本执行上下文持有独立的 <see cref="NLua.Lua"/> 实例，生命周期结束时随执行器一起释放。
 /// </summary>
 public sealed class NLuaRuntime : ILuaRuntime
 {
@@ -207,7 +207,7 @@ public sealed class NLuaRuntime : ILuaRuntime
             return wrap_clr_value
             """;
 
-        private readonly Lua _lua;
+        private readonly NLua.Lua _lua;
         private readonly LuaFunction? _wrapClrObjectFn;
         private readonly int _maxInstructionBatches;
         private readonly int _maxCallDurationMs;
@@ -221,7 +221,7 @@ public sealed class NLuaRuntime : ILuaRuntime
         {
             _maxInstructionBatches = maxInstructionBatches;
             _maxCallDurationMs = maxCallDurationMs;
-            _lua = new Lua();
+            _lua = new NLua.Lua();
             _lua.State.Encoding = Encoding.UTF8;
             _lua["__ygp_step_guard"] = (Action)CheckExecutionBudget;
             _lua["__ygp_is_budget_exceeded"] = (Func<bool>)(() => _budgetExceeded);

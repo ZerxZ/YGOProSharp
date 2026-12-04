@@ -40,6 +40,8 @@ public sealed class EgoDuelSession : IDuelSession
             ScriptReader = options.ScriptReader,
             ScriptRegistry = options.ScriptRegistry,
             LuaRuntime = options.LuaRuntime,
+            AllowDebugApi = options.AllowDebugApi,
+            ScriptExecutionTimeout = options.ScriptExecutionTimeout,
             LogHandler = (msg, type) =>
             {
                 options.LogHandler?.Invoke(msg, type);
@@ -131,7 +133,7 @@ public sealed class EgoDuelSession : IDuelSession
             {
                 return 2;
             }
-            else
+            else if (status == EgoDuelStatus.Awaiting)
             {
                 return 1;
             }
@@ -172,6 +174,17 @@ public sealed class EgoDuelSession : IDuelSession
     {
         ThrowIfDisposed();
         return Duel.QueryFieldInfo(destination);
+    }
+
+    public byte[] QueryCardTlv(
+        int player,
+        CardLocation location,
+        int sequence,
+        Protocol.EgoTlvQueryTag mask = Protocol.EgoTlvQueryTag.All,
+        Protocol.EgoQueryViewer viewer = Protocol.EgoQueryViewer.OmniscientReplay)
+    {
+        ThrowIfDisposed();
+        return Duel.QueryCardTlv(player, location, sequence, mask, viewer);
     }
 
     public int PreloadScript(string scriptName)

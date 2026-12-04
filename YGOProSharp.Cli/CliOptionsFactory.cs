@@ -147,6 +147,16 @@ public static class CliOptionsFactory
         return info;
     }
 
+    public static string ResolveOcgEngine(CliConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        string raw = (configuration.GetString("OcgEngine")
+                      ?? configuration.GetString("Engine")
+                      ?? Environment.GetEnvironmentVariable("YGOPRO_OCG_ENGINE")
+                      ?? "ygo").Trim().ToLowerInvariant();
+        return raw is "ego" or "egoocg" or "pure" ? "ego" : "ygo";
+    }
+
     public static bool ShouldStartServerBot(CliConfiguration configuration)
     {
         ArgumentNullException.ThrowIfNull(configuration);

@@ -143,12 +143,72 @@ public sealed class EgoMessageBuffer
     public void WriteShuffleDeck(int player) =>
         WriteWireMessage(new EgoShuffleDeckWireMessage((byte)player));
 
+    public void WriteShuffleHand(int player, IReadOnlyList<EgoCard> handCards) => WriteMessage(GameMessage.ShuffleHand, w =>
+    {
+        w.WriteByte((byte)player);
+        w.WriteByte((byte)handCards.Count);
+        for (int i = 0; i < handCards.Count; i++)
+            w.WriteUInt32(handCards[i].Code);
+    });
+
+    public void WriteShuffleExtra(int player, IReadOnlyList<EgoCard> extraCards) => WriteMessage(GameMessage.ShuffleExtra, w =>
+    {
+        w.WriteByte((byte)player);
+        w.WriteByte((byte)extraCards.Count);
+        for (int i = 0; i < extraCards.Count; i++)
+            w.WriteUInt32(extraCards[i].Code);
+    });
+
+    public void WriteHint(byte hintType, int player, uint data) =>
+        WriteWireMessage(new EgoHintWireMessage(hintType, (byte)player, data));
+
+    public void WriteConfirmCards(int player, IReadOnlyList<EgoCard> cards, bool skipPanel = false) => WriteMessage(GameMessage.ConfirmCards, w =>
+    {
+        w.WriteByte((byte)player);
+        w.WriteBool(skipPanel);
+        w.WriteCardRefList(cards);
+    });
+
+    public void WriteEquip(EgoCard equipCard, EgoCard targetCard) =>
+        WriteWireMessage(new EgoEquipWireMessage(equipCard.GetInfoLocation(), targetCard.GetInfoLocation()));
+
+    public void WriteBecomeTarget(IReadOnlyList<EgoCard> targets) => WriteMessage(GameMessage.BecomeTarget, w =>
+    {
+        w.WriteByte((byte)targets.Count);
+        for (int i = 0; i < targets.Count; i++)
+            w.WriteUInt32(targets[i].GetInfoLocation());
+    });
+
+    public void WriteTossCoin(int player, IReadOnlyList<byte> results, bool isDice = false) =>
+        WriteMessage(isDice ? GameMessage.TossDice : GameMessage.TossCoin, w =>
+        {
+            w.WriteByte((byte)player);
+            w.WriteByte((byte)results.Count);
+            for (int i = 0; i < results.Count; i++)
+                w.WriteByte(results[i]);
+        });
+
+    public void WriteTagSwap(int player, int mainCount, IReadOnlyList<EgoCard> extraCards, int pendulumCount, IReadOnlyList<EgoCard> handCards, uint topDeckCode) =>
+        WriteMessage(GameMessage.TagSwap, w =>
+        {
+            w.WriteByte((byte)player);
+            w.WriteByte((byte)Math.Min(255, mainCount));
+            w.WriteByte((byte)Math.Min(255, extraCards.Count));
+            w.WriteByte((byte)Math.Min(255, pendulumCount));
+            w.WriteByte((byte)Math.Min(255, handCards.Count));
+            w.WriteUInt32(topDeckCode);
+            for (int i = 0; i < handCards.Count; i++)
+                w.WriteUInt32(handCards[i].Code | (handCards[i].IsFaceUp ? 0x80000000U : 0U));
+            for (int i = 0; i < extraCards.Count; i++)
+                w.WriteUInt32(extraCards[i].Code | (extraCards[i].IsFaceUp ? 0x80000000U : 0U));
+        });
+
     public void WriteDraw(int player, IReadOnlyList<EgoCard> drawnCards) => WriteMessage(GameMessage.Draw, w =>
     {
         w.WriteByte((byte)player);
         w.WriteByte((byte)drawnCards.Count);
         for (int i = 0; i < drawnCards.Count; i++)
-            w.WriteUInt32(drawnCards[i].Code);
+            w.WriteUInt32(drawnCards[i].Code | (drawnCards[i].IsFaceUp ? 0x80000000U : 0U));
     });
 
     public void WriteMove(EgoCard card, uint prevInfoLoc, uint currInfoLoc, EgoReason reason) =>
@@ -204,11 +264,11 @@ public sealed class EgoMessageBuffer
 
     public void WriteChaining(EgoChainLink link) =>
         WriteWireMessage(new EgoChainingWireMessage(
-            link.Handler.Code,
+            link.TriggerCode != 0 ? link.TriggerCode : link.Handler.Code,
             link.Handler.GetInfoLocation(),
-            (byte)link.TriggerPlayer,
-            (byte)link.Handler.Location,
-            (byte)link.Handler.Sequence,
+            (byte)link.TriggerController,
+            (byte)link.TriggerLocation,
+            (byte)link.TriggerSequence,
             link.Effect.Description,
             (byte)link.ChainNumber));
 
@@ -297,7 +357,7 @@ public sealed class EgoMessageBuffer
         {
             EgoEffect eff = chainable[i];
             w.WriteByte(0);
-            w.WriteByte(0);
+            w.WriteByte((eff.Type & (EgoEffectType.TriggerForced | EgoEffectType.QuickForced)) != 0 ? (byte)1 : (byte)0);
             w.WriteUInt32(eff.Handler.Code);
             w.WriteUInt32(eff.Handler.GetInfoLocation());
             w.WriteUInt32(eff.Description);
@@ -317,6 +377,29 @@ public sealed class EgoMessageBuffer
                 EgoCard c = candidates[i];
                 w.WriteUInt32(c.Code);
                 w.WriteUInt32(c.GetInfoLocation());
+            }
+        });
+
+    /// <summary>
+    /// 按 <c>playerop.cpp:534</c> 格式写出 <c>MSG_SELECT_TRIBUTE</c>：尾字节为 <c>release_param</c>（1 或 2），而非表示形式位掩码。
+    /// </summary>
+    public void WriteSelectTribute(int player, bool cancelable, byte min, byte max, IReadOnlyList<EgoCard> candidates) =>
+        WriteMessage(GameMessage.SelectTribute, w =>
+        {
+            w.WriteByte((byte)player);
+            w.WriteBool(cancelable);
+            w.WriteByte(min);
+            w.WriteByte(max);
+            w.WriteByte((byte)candidates.Count);
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                EgoCard c = candidates[i];
+                byte releaseParam = c.HasActiveEffect(EgoEffectCode.DoubleTribute) ? (byte)2 : (byte)1;
+                w.WriteUInt32(c.Code);
+                w.WriteByte((byte)c.Controller);
+                w.WriteByte((byte)c.Location);
+                w.WriteByte((byte)c.Sequence);
+                w.WriteByte(releaseParam);
             }
         });
 

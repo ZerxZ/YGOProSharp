@@ -17,6 +17,12 @@ public readonly partial record struct EgoNewPhaseWireMessage(ushort Phase);
 [EgoWireMessage(GameMessage.ShuffleDeck)]
 public readonly partial record struct EgoShuffleDeckWireMessage(byte Player);
 
+[EgoWireMessage(GameMessage.Hint)]
+public readonly partial record struct EgoHintWireMessage(byte HintType, byte Player, uint Data);
+
+[EgoWireMessage(GameMessage.Equip)]
+public readonly partial record struct EgoEquipWireMessage(uint EquipInfoLocation, uint TargetInfoLocation);
+
 [EgoWireMessage(GameMessage.Move)]
 public readonly partial record struct EgoMoveWireMessage(
     uint Code,

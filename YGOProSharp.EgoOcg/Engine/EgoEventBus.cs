@@ -9,8 +9,8 @@ public readonly record struct EgoRuleEvent(
     EgoReason Reason);
 
 /// <summary>
-/// 规则级事件总线：收集召唤成功、送墓、破坏、攻击宣言等规则事件，
-/// 按回合玩家优先顺序扫描双方符合条件的 <c>TriggerOptional</c> / <c>TriggerForced</c> 诱发效果并开启诱发连锁窗口。
+/// 规则级事件总线：收集召唤成功、反转、送墓、破坏、攻击宣言等规则事件，
+/// 按回合玩家优先顺序扫描双方符合条件的 <c>TriggerOptional</c> / <c>TriggerForced</c> / <c>Flip</c> 诱发效果并开启诱发连锁窗口。
 /// </summary>
 internal sealed class EgoEventBus(EgoDuel duel)
 {
@@ -41,7 +41,7 @@ internal sealed class EgoEventBus(EgoDuel duel)
 
         // 回合玩家优先（SEGOC 基本顺序）
         int[] playerOrder = [duel.TurnPlayer, 1 - duel.TurnPlayer];
-        List<(int Player, EgoEffect Effect, bool IsForced)> candidates = [];
+        List<(int Player, EgoEffect Effect, bool IsForced, EgoGroup EventGroup, int EventPlayer, EgoReason Reason)> candidates = [];
 
         foreach (int player in playerOrder)
         {
@@ -54,30 +54,44 @@ internal sealed class EgoEventBus(EgoDuel duel)
                     if (!eff.IsActive)
                         continue;
 
-                    bool isForced = (eff.Type & EgoEffectType.TriggerForced) != 0;
-                    bool isOptional = (eff.Type & EgoEffectType.TriggerOptional) != 0;
+                    bool isForced = (eff.Type & (EgoEffectType.TriggerForced | EgoEffectType.QuickForced)) != 0 ||
+                                    ((eff.Type & EgoEffectType.Flip) != 0 && (eff.Type & EgoEffectType.TriggerOptional) == 0);
+                    bool isEventBoundManual =
+                        (eff.Type & (EgoEffectType.Activate | EgoEffectType.QuickOptional)) != 0 &&
+                        eff.Code != EgoEffectCode.None &&
+                        eff.Code != EgoEffectCode.FreeChain;
+                    bool isOptional = (eff.Type & EgoEffectType.TriggerOptional) != 0 || isEventBoundManual;
                     if (!isForced && !isOptional)
                         continue;
 
+                    EgoGroup matchedGroup = new();
+                    int matchedEventPlayer = player;
+                    EgoReason matchedReason = EgoReason.None;
                     bool matched = false;
+
                     foreach (EgoRuleEvent ev in batch)
                     {
-                        if (eff.Code != ev.Code)
+                        bool codeMatches = eff.Code == ev.Code ||
+                            ((eff.Type & EgoEffectType.Flip) != 0 && ev.Code == EgoEffectCode.EventFlip);
+                        if (!codeMatches)
                             continue;
-                        // 单卡自身诱发（Single）仅匹配事件主卡自身；场地诱发（Field）匹配全局事件
-                        if ((eff.Type & EgoEffectType.Single) != 0 && !ReferenceEquals(ev.SubjectCard, card))
+                        // 单卡自身诱发（Single / Flip）仅匹配事件主卡自身；场地诱发（Field）匹配全局事件
+                        if ((eff.Type & (EgoEffectType.Single | EgoEffectType.Flip)) != 0 && !ReferenceEquals(ev.SubjectCard, card))
                             continue;
+                        if (ev.SubjectCard is not null)
+                            matchedGroup.AddCard(ev.SubjectCard);
+                        matchedEventPlayer = ev.TriggerPlayer;
+                        matchedReason = ev.Reason;
                         matched = true;
-                        break;
                     }
 
                     if (!matched)
                         continue;
 
-                    if (!duel.Chains.CanTriggerEffect(player, card, eff))
+                    if (!duel.Chains.CanTriggerEffect(player, card, eff, matchedGroup, matchedEventPlayer, matchedReason))
                         continue;
 
-                    candidates.Add((player, eff, isForced));
+                    candidates.Add((player, eff, isForced, matchedGroup, matchedEventPlayer, matchedReason));
                 }
             }
         }
@@ -89,7 +103,7 @@ internal sealed class EgoEventBus(EgoDuel duel)
         var forced = candidates.FirstOrDefault(static c => c.IsForced);
         if (forced.Effect is not null)
         {
-            duel.Chains.BeginActivateEffect(forced.Effect, forced.Player, continuation, fallbackPrompt: null);
+            duel.Chains.BeginActivateEffect(forced.Effect, forced.Player, continuation, fallbackPrompt: null, forced.EventGroup, forced.EventPlayer, forced.Reason);
             return true;
         }
 

@@ -3,7 +3,18 @@ using YGOProSharp.Abstractions.Ocg.Enums;
 namespace YGOProSharp.EgoOcg.Core;
 
 /// <summary>
-/// 单方玩家运行时场面数据（支持 7 格怪兽区含 EMZ、8 格魔陷/场地/灵摆区、以及 Tag 双打后备卡组）。
+/// 队伍内后备队员的独立卡组/额外/手牌槽（支持 2v2 / 3v3 / 不对称人数 Tag 与 Relay 接力模式）。
+/// </summary>
+public sealed class EgoTeamMemberDeck
+{
+    public List<EgoCard> MainDeck { get; } = [];
+    public List<EgoCard> ExtraDeck { get; } = [];
+    public List<EgoCard> Hand { get; } = [];
+    public bool HasCards => MainDeck.Count > 0 || ExtraDeck.Count > 0 || Hand.Count > 0;
+}
+
+/// <summary>
+/// 单方玩家运行时场面数据（支持 7 格怪兽区含 EMZ、8 格魔陷/场地/灵摆区、以及任意人数的 Tag/Relay 后备队员卡组）。
 /// 槽位策略由 <see cref="EgoDuelRuleset"/> 注入，避免硬编码模式分支与重复数组分配。
 /// </summary>
 public sealed class EgoPlayerField(int teamId)
@@ -15,6 +26,7 @@ public sealed class EgoPlayerField(int teamId)
     public const int FieldSpellSlot = 5;
 
     public int TeamId { get; } = teamId;
+    public int StartingLifePoints { get; set; } = 8000;
     public int LifePoints { get; set; } = 8000;
     public int StartHandCount { get; set; } = 5;
     public int DrawCountPerTurn { get; set; } = 1;
@@ -29,9 +41,23 @@ public sealed class EgoPlayerField(int teamId)
 
     public List<EgoCard> TagMainDeck { get; } = [];
     public List<EgoCard> TagExtraDeck { get; } = [];
+    public List<EgoCard> TagHand { get; } = [];
+
+    /// <summary>任意人数队伍的后备队员列表（索引 0 对应下一位后备队员，支持 2v2/3v3 与 Relay 接力）。</summary>
+    public List<EgoTeamMemberDeck> ReserveTeammates { get; } = [];
+    /// <summary>Relay 模式下已退场队员数（保持 <see cref="PlayerCount"/> 在整局内恒定）。</summary>
+    public int EliminatedTeammatesCount { get; set; }
+    /// <summary>当前在场执子队员序号（0 为首发队员）。</summary>
+    public int ActiveDuelistIndex { get; set; }
+    /// <summary>本队伍总人数（含首发、已退场与现存后备队员）。</summary>
+    public int PlayerCount => 1 + EliminatedTeammatesCount +
+        (ReserveTeammates.Count > 0 ? ReserveTeammates.Count : (TagMainDeck.Count > 0 || TagExtraDeck.Count > 0 || TagHand.Count > 0 ? 1 : 0));
 
     public int NormalSummonsUsedThisTurn { get; set; }
-    public Dictionary<uint, int> EffectUsageThisTurn { get; } = [];
+    public Dictionary<ulong, int> EffectUsageThisTurn { get; } = [];
+    public Dictionary<ulong, int> EffectUsageThisDuel { get; } = [];
+    public Dictionary<ulong, int> EffectUsageThisChain { get; } = [];
+    public List<EgoFlagEffect> PlayerFlagEffects { get; } = [];
 
     public int GetMainMonsterCount()
     {
@@ -53,6 +79,28 @@ public sealed class EgoPlayerField(int teamId)
                 count++;
         }
         return count;
+    }
+
+    public int CountFreeMonsterZones(ReadOnlySpan<int> allowedSlots)
+    {
+        int free = 0;
+        foreach (int slot in allowedSlots)
+        {
+            if ((uint)slot < (uint)MonsterZones.Length && MonsterZones[slot] is null)
+                free++;
+        }
+        return free;
+    }
+
+    public int CountFreeSpellZones(ReadOnlySpan<int> allowedSlots)
+    {
+        int free = 0;
+        foreach (int slot in allowedSlots)
+        {
+            if ((uint)slot < (uint)SpellZones.Length && SpellZones[slot] is null)
+                free++;
+        }
+        return free;
     }
 
     public int FindFirstFreeMonsterZone(ReadOnlySpan<int> allowedSlots)
@@ -106,6 +154,21 @@ public sealed class EgoPlayerField(int teamId)
             yield return spell;
         for (int i = 0; i < Grave.Count; i++)
             yield return Grave[i];
+        for (int i = 0; i < Removed.Count; i++)
+            yield return Removed[i];
+        for (int i = 0; i < Extra.Count; i++)
+            yield return Extra[i];
+    }
+
+    public IEnumerable<EgoCard> EnumerateAllCards()
+    {
+        for (int i = 0; i < MainDeck.Count; i++) yield return MainDeck[i];
+        for (int i = 0; i < Hand.Count; i++) yield return Hand[i];
+        foreach (EgoCard monster in EnumerateMonsters()) yield return monster;
+        foreach (EgoCard spell in EnumerateSpells()) yield return spell;
+        for (int i = 0; i < Grave.Count; i++) yield return Grave[i];
+        for (int i = 0; i < Removed.Count; i++) yield return Removed[i];
+        for (int i = 0; i < Extra.Count; i++) yield return Extra[i];
     }
 
     public List<EgoCard>? GetCardList(CardLocation location) => location switch
@@ -127,7 +190,7 @@ public sealed class EgoPlayerField(int teamId)
             list[i].Sequence = i;
     }
 
-    public void ResetTurnCounters()
+    public void ResetTurnCounters(int previousTurnPlayer)
     {
         NormalSummonsUsedThisTurn = 0;
         EffectUsageThisTurn.Clear();
@@ -137,14 +200,26 @@ public sealed class EgoPlayerField(int teamId)
             monster.AttackedCount = 0;
             monster.PositionChangedThisTurn = false;
             monster.AnnouncedAttackThisTurn = false;
-            monster.Status &= ~(EgoCardStatus.SetTurn | EgoCardStatus.SummonTurn | EgoCardStatus.FlipSummonTurn | EgoCardStatus.SpSummonTurn);
-            monster.RemoveResetEffects(EgoResetFlags.PhaseEnd);
+            monster.Status &= ~(EgoCardStatus.SetTurn | EgoCardStatus.SummonTurn | EgoCardStatus.FlipSummonTurn |
+                                EgoCardStatus.SpSummonTurn | EgoCardStatus.CannotChangeForm | EgoCardStatus.AttackCanceled);
         }
 
         foreach (EgoCard spell in EnumerateSpells())
         {
             spell.Status &= ~EgoCardStatus.SetTurn;
-            spell.RemoveResetEffects(EgoResetFlags.PhaseEnd);
+        }
+
+        foreach (EgoCard card in EnumerateAllCards())
+            card.RemoveResetEffectsOnPhase(DuelPhase.End, previousTurnPlayer);
+
+        for (int i = PlayerFlagEffects.Count - 1; i >= 0; i--)
+        {
+            EgoFlagEffect flag = PlayerFlagEffects[i];
+            if (!EgoCard.MatchesPhaseReset(flag.Reset, (uint)DuelPhase.End, TeamId, previousTurnPlayer))
+                continue;
+            flag.ResetCount--;
+            if (flag.ResetCount <= 0)
+                PlayerFlagEffects.RemoveAt(i);
         }
     }
 }

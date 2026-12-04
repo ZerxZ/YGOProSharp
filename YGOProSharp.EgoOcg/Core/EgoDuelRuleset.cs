@@ -31,6 +31,12 @@ public sealed record EgoDuelRuleset
     public bool DrawsUntilTargetHandSize => (Flags & EgoDuelFlags.DrawUntil5) != 0;
     public bool DestroysZeroAtkInBattle => (Flags & EgoDuelFlags.ZeroAtkDestroyed) != 0;
     public bool IsPseudoShuffle => (Flags & EgoDuelFlags.PseudoShuffle) != 0;
+    public bool IsRelayMode => (Flags & EgoDuelFlags.Relay) != 0;
+    public bool HasOneFaceupField => (Flags & EgoDuelFlags.OneFaceupField) != 0;
+    public bool AllowsNormalSummonFaceupDefense => (Flags & EgoDuelFlags.NormalSummonFaceupDef) != 0;
+    public bool HasInvertedQuickPriority => (Flags & EgoDuelFlags.InvertedQuickPriority) != 0;
+    public bool HasExtraDeckRitual => (Flags & EgoDuelFlags.ExtraDeckRitual) != 0;
+    public bool CanRepositionIfNonSummonPlayer => (Flags & EgoDuelFlags.CanReposIfNonSumPlayer) != 0;
 
     public static EgoDuelRuleset From(EgoDuelFlags flags, int masterRule)
     {
@@ -56,17 +62,26 @@ public sealed record EgoDuelRuleset
     public int GetRequiredTributes(EgoCard monster)
     {
         uint level = monster.GetLevel();
+        int tributes = 0;
         if (level >= TwoTributesMinLevel)
-            return 2;
-        if (level >= OneTributeMinLevel)
-            return 1;
-        return 0;
+            tributes = 2;
+        else if (level >= OneTributeMinLevel)
+            tributes = 1;
+
+        if (tributes > 0 && monster.HasActiveEffect(EgoEffectCode.DecreaseTribute))
+        {
+            int dec = monster.GetEffectSum(EgoEffectCode.DecreaseTribute);
+            tributes = Math.Max(0, tributes - Math.Max(1, dec));
+        }
+
+        return tributes;
     }
 
     public bool CanNormalSummonOrSet(EgoCard card, int freeMonsterZone, int currentMonsterCount)
     {
-        if (!card.IsMonster || card.IsExtraDeckMonster || card.IsType(CardType.Ritual))
+        if (!card.IsMonster || card.IsExtraDeckMonster || card.IsType(CardType.Ritual) || card.IsType(CardType.SpSummon) || card.ReviveLimitEnabled)
             return false;
+
         int tributes = GetRequiredTributes(card);
         return tributes == 0 ? freeMonsterZone >= 0 : currentMonsterCount >= tributes;
     }
