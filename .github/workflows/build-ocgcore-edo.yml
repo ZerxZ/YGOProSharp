@@ -1,0 +1,248 @@
+name: Build YGOProSharp Native (EDOPro ocgcore_edo)
+
+on:
+  workflow_dispatch:
+
+env:
+  NATIVE_DIR: YGOProSharp.Native.Edo
+  CONFIGURATION: Release
+
+jobs:
+  build-native-edo:
+    name: Build ocgcore_edo for ${{ matrix.rid }}
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Windows
+          - os: windows-2025
+            rid: win-x64
+            xmake_plat: windows
+            xmake_arch: x64
+
+          - os: windows-11-arm
+            rid: win-arm64
+            xmake_plat: windows
+            xmake_arch: arm64
+
+          # Linux
+          - os: ubuntu-latest
+            rid: linux-x64
+            xmake_plat: linux
+            xmake_arch: x64
+
+          - os: ubuntu-24.04-arm
+            rid: linux-arm64
+            xmake_plat: linux
+            xmake_arch: arm64
+
+          # macOS
+          - os: macos-15-intel
+            rid: osx-x64
+            xmake_plat: macosx
+            xmake_arch: x86_64
+
+          - os: macos-latest
+            rid: osx-arm64
+            xmake_plat: macosx
+            xmake_arch: arm64
+
+          # Android (64-bit NDK cross-compile)
+          - os: ubuntu-latest
+            rid: android-arm64
+            xmake_plat: android
+            xmake_arch: arm64-v8a
+
+          - os: ubuntu-latest
+            rid: android-x64
+            xmake_plat: android
+            xmake_arch: x86_64
+
+          # WebAssembly (Browser/Node ESM + .NET browser-wasm static archive)
+          - os: ubuntu-latest
+            rid: browser-wasm
+            xmake_plat: wasm
+            xmake_arch: wasm32
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+          actions-cache-folder: .xmake-cache
+          package-cache: true
+          package-cache-key: native-edo-packages-${{ runner.os }}-${{ matrix.rid }}-${{ hashFiles('YGOProSharp.Native.Edo/xmake.lua') }}
+          build-cache: true
+          build-cache-key: native-edo-build-${{ runner.os }}-${{ matrix.rid }}-${{ hashFiles('YGOProSharp.Native.Edo/xmake.lua') }}
+          project-path: ${{ env.NATIVE_DIR }}
+
+      - name: Setup Emscripten SDK
+        if: matrix.xmake_plat == 'wasm'
+        uses: emscripten-core/setup-emsdk@v16
+        with:
+          version: '3.1.56'
+          actions-cache-folder: emsdk-cache
+
+      - name: Setup Node.js for WebAssembly smoke test
+        if: matrix.xmake_plat == 'wasm'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Cache native downloads
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.NATIVE_DIR }}/.deps
+          key: native-edo-downloads-${{ runner.os }}-${{ hashFiles('YGOProSharp.Native.Edo/xmake.lua') }}
+
+      - name: Configure xmake
+        working-directory: ${{ env.NATIVE_DIR }}
+        shell: bash
+        run: |
+          EXTRA_ARGS=()
+          if [ "${{ matrix.xmake_plat }}" = "android" ]; then
+            NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-$ANDROID_NDK_ROOT}}"
+            if [ -z "${NDK_DIR}" ] && [ -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk" ]; then
+              NDK_DIR="$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk"/* | sort -V | tail -n 1)"
+            fi
+            if [ -z "${NDK_DIR}" ] || [ ! -d "${NDK_DIR}" ]; then
+              echo "Android NDK not found on runner." >&2
+              exit 1
+            fi
+            echo "Using Android NDK: ${NDK_DIR}"
+            EXTRA_ARGS+=("--ndk=${NDK_DIR}" "--ndk_sdkver=21")
+          elif [ "${{ matrix.xmake_plat }}" = "wasm" ]; then
+            if [ -n "${EMSDK:-}" ] && [ -d "${EMSDK}" ]; then
+              echo "Using Emscripten SDK: ${EMSDK}"
+              EXTRA_ARGS+=("--emsdk=${EMSDK}")
+            fi
+          fi
+
+          xmake f -c \
+            -p ${{ matrix.xmake_plat }} \
+            -a ${{ matrix.xmake_arch }} \
+            -m release \
+            --policies=build.ccache:y \
+            "${EXTRA_ARGS[@]}" \
+            -y
+
+      - name: Build ocgcore_edo
+        working-directory: ${{ env.NATIVE_DIR }}
+        shell: bash
+        run: |
+          if [ "${{ matrix.xmake_plat }}" = "wasm" ]; then
+            xmake build -v ocgcore_edo ocgcore_edo-wasm
+          else
+            xmake build -v ocgcore_edo
+          fi
+
+      - name: Smoke test ocgcore_edo-wasm (Node.js)
+        if: matrix.xmake_plat == 'wasm'
+        working-directory: ${{ env.NATIVE_DIR }}
+        shell: bash
+        run: |
+          node --version
+          node wasm/smoke-test.mjs
+
+      - name: Show native output
+        working-directory: ${{ env.NATIVE_DIR }}
+        shell: bash
+        run: |
+          ls -R lib/${{ matrix.rid }}
+          if [ "${{ matrix.xmake_plat }}" = "wasm" ]; then
+            ls -lh wasm/dist
+          fi
+
+      - name: Upload native artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: edo-${{ matrix.rid }}
+          path: ${{ env.NATIVE_DIR }}/lib/${{ matrix.rid }}/
+          if-no-files-found: error
+
+      - name: Upload WebAssembly ESM dist artifact
+        if: matrix.xmake_plat == 'wasm'
+        uses: actions/upload-artifact@v4
+        with:
+          name: edo-wasm-esm
+          path: ${{ env.NATIVE_DIR }}/wasm/dist/
+          if-no-files-found: error
+
+  pack-edo:
+    name: Pack EDO NuGet and WebAssembly (Artifacts Only — AGPL-3.0-or-later)
+    runs-on: ubuntu-latest
+    needs: build-native-edo
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download EDO native artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts/edo-raw
+
+      - name: Stage downloaded EDO native libraries and WASM ESM dist
+        shell: bash
+        run: |
+          rm -rf "${NATIVE_DIR}/lib" "${NATIVE_DIR}/wasm/dist"
+          mkdir -p "${NATIVE_DIR}/lib" "${NATIVE_DIR}/wasm/dist"
+
+          for dir in artifacts/edo-raw/edo-*; do
+            name="$(basename "${dir}")"
+            if [ "${name}" = "edo-wasm-esm" ]; then
+              cp -R "${dir}"/* "${NATIVE_DIR}/wasm/dist/"
+            else
+              rid="${name#edo-}"
+              mkdir -p "${NATIVE_DIR}/lib/${rid}"
+              cp -R "${dir}"/* "${NATIVE_DIR}/lib/${rid}/"
+            fi
+          done
+
+          find "${NATIVE_DIR}/lib" -maxdepth 4 -type f | sort
+          find "${NATIVE_DIR}/wasm/dist" -maxdepth 2 -type f | sort
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Setup xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+
+      - name: Pack NuGet (YGOProSharp.Native.Edo)
+        shell: bash
+        run: |
+          dotnet pack "${NATIVE_DIR}/YGOProSharp.Native.Edo.csproj" \
+            -c "${CONFIGURATION}" \
+            -o artifacts/nuget-edo
+
+      - name: Pack WebAssembly bundle (ocgcore-edo-wasm.zip)
+        shell: bash
+        run: |
+          xmake pack-wasm \
+            -P "${NATIVE_DIR}" \
+            --skip-build \
+            -o "$(pwd)/artifacts/wasm-edo"
+          ls -lh artifacts/wasm-edo
+
+      - name: Upload EDO NuGet package
+        uses: actions/upload-artifact@v4
+        with:
+          name: YGOProSharp.Native.Edo-nuget
+          path: artifacts/nuget-edo/*.nupkg
+          if-no-files-found: error
+
+      - name: Upload EDO WebAssembly bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: YGOProSharp.Native.Edo-wasm
+          path: artifacts/wasm-edo/*
+          if-no-files-found: error

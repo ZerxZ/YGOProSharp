@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using YGOProSharp.Abstractions.Ocg;
 using YGOProSharp.Abstractions.Ocg.Enums;
 using YGOProSharp.Core.Cards;
 
@@ -203,13 +204,17 @@ public sealed partial class DiyPackageManager
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", RegexOptions.CultureInvariant)]
     private static partial Regex SafePackageIdRegex();
 
-    // 针对 OCGCore 原生 C Lua 5.4 卡脚本的安全审计：
-    // 拦截 os/io/package/debug/luanet 与外部代码加载（dofile/loadfile/load/loadstring/require/import）；
-    // 放行官方 OCGCore 标准 API（如 Card:GetType() / Effect:GetType()）及官方脚本表查询（如 _G["c"..code]）。
-    [GeneratedRegex(@"(?<![A-Za-z0-9_])(os|io|package|debug|luanet)\s*(?:\.|:|\[)|(?<![A-Za-z0-9_])(dofile|loadfile|load|loadstring|require|import)\s*(?:\(|['""\[])", RegexOptions.CultureInvariant)]
+    // 针对 OCGCore 原生 C Lua 5.4 卡脚本的安全审计（仅在上传/校验期运行，零对局热路径开销）：
+    // 拦截 os/io/package/debug/luanet、外部代码加载及其别名引用（dofile/loadfile/load/loadstring/require/import/collectgarbage）、
+    // _ENV、破坏性 Debug 写接口、string.dump、EDO Group.__gc/FromLuaRef 与核心元表篡改；
+    // 放行官方 OCGCore 标准 API（如 Card:GetType() / Debug.Message()）及官方脚本表查询（如 _G["c"..code]）。
+    [GeneratedRegex(@"(?<![A-Za-z0-9_.:])(os|io|package|debug|luanet)\s*(?:\.|:|\[)|(?<![A-Za-z0-9_.:])(dofile|loadfile|load|loadstring|require|import|collectgarbage)(?![A-Za-z0-9_])(?!\s*=)", RegexOptions.CultureInvariant)]
     private static partial Regex DangerousLuaCallRegex();
 
-    [GeneratedRegex(@"(?<![A-Za-z0-9_])_G\s*\[\s*['""](os|io|package|debug|luanet|dofile|loadfile|load|loadstring|require|import)['""]\s*\]|(?<![A-Za-z0-9_])rawget\s*\(\s*_G\s*,\s*['""](os|io|package|debug|luanet|dofile|loadfile|load|loadstring|require|import)['""]\s*\)", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?<![A-Za-z0-9_.:])_ENV(?![A-Za-z0-9_])|(?<![A-Za-z0-9_.:])Debug\s*(?:\.|:|\[\s*['""])(?:ReloadFieldBegin|ReloadFieldEnd|AddCard|PreAddCard|SetPlayerInfo|PreSummon|PreEquip|PreSetTarget|PreAddCounter|SetAIName|ShowHint)(?![A-Za-z0-9_])|(?<![A-Za-z0-9_.:])string\s*\.\s*dump(?![A-Za-z0-9_])|(?<![A-Za-z0-9_.:])Group\s*(?:\.|:)\s*__gc(?![A-Za-z0-9_])|(?<![A-Za-z0-9_.:])(?:Card|Effect|Group)\s*(?:\.|:)\s*FromLuaRef(?![A-Za-z0-9_])|(?<![A-Za-z0-9_.:])Duel\s*(?:\.|:)\s*GetCardFromCardID(?![A-Za-z0-9_])|(?<![A-Za-z0-9_.:])(?:setmetatable|getmetatable)\s*\(\s*(?:_G|Card|Group|Effect|Duel|Debug)\b|(?<![A-Za-z0-9_.:])_G\s*\.\s*(?:Card|Group|Effect|Duel|Debug|load|loadstring|dofile|loadfile|os|io|package|debug)\s*=|(?<![A-Za-z0-9_.:])rawset\s*\(\s*_G\b", RegexOptions.CultureInvariant)]
+    private static partial Regex DangerousSandboxEscapeRegex();
+
+    [GeneratedRegex(@"(?<![A-Za-z0-9_])_G\s*\[\s*['""](os|io|package|debug|luanet|dofile|loadfile|load|loadstring|require|import|collectgarbage|Debug|Card|Group|Effect|Duel)['""]\s*\]|(?<![A-Za-z0-9_])rawget\s*\(\s*_G\s*,\s*['""](os|io|package|debug|luanet|dofile|loadfile|load|loadstring|require|import|collectgarbage|Debug)['""]\s*\)|(?<![A-Za-z0-9_.:])(?:setmetatable|getmetatable)\s*\(\s*['""]", RegexOptions.CultureInvariant)]
     private static partial Regex DangerousGlobalIndexRegex();
 
     public static bool IsValidPackageId(string? packageId)
@@ -266,6 +271,9 @@ public sealed partial class DiyPackageManager
     /// </summary>
     public static LuaScriptSecurityAudit AuditLuaScript(ReadOnlySpan<byte> utf8Bytes)
     {
+        if (!OcgScriptSecurity.IsSafeLuaScriptPayload(utf8Bytes, out string? payloadReason))
+            return new LuaScriptSecurityAudit(false, [payloadReason ?? "Unsafe Lua binary payload."]);
+
         if (utf8Bytes.Length >= 3 && utf8Bytes[0] == 0xEF && utf8Bytes[1] == 0xBB && utf8Bytes[2] == 0xBF)
             utf8Bytes = utf8Bytes[3..];
 
@@ -277,7 +285,7 @@ public sealed partial class DiyPackageManager
         }
         catch (DecoderFallbackException)
         {
-            // 部分老旧社区 .ypk 的 Lua 中文注释使用 ANSI/GBK 编码，回退 Latin1 仍可精确审计全部 ASCII 危险 API 调用
+            // 部分老旧社区 .ypk 的 Lua 中文注释使用 ANSI/GBK 编码，在已确认无字节码与 NUL 后回退 Latin1 审计 ASCII 危险调用
             source = Encoding.Latin1.GetString(utf8Bytes);
         }
 
@@ -287,6 +295,9 @@ public sealed partial class DiyPackageManager
     public static LuaScriptSecurityAudit AuditLuaScript(string luaSource)
     {
         ArgumentNullException.ThrowIfNull(luaSource);
+
+        if (luaSource.Length > 0 && (luaSource[0] == '\x1b' || luaSource.IndexOf('\0') >= 0))
+            return new LuaScriptSecurityAudit(false, ["Precompiled Lua bytecode or NUL character is forbidden."]);
 
         string strippedNoStrings = StripLuaCommentsPreservingStringsAndLines(luaSource, keepQuotedStrings: false);
         string strippedWithStrings = StripLuaCommentsPreservingStringsAndLines(luaSource, keepQuotedStrings: true);
@@ -301,6 +312,9 @@ public sealed partial class DiyPackageManager
 
             foreach (Match match in DangerousLuaCallRegex().Matches(codePart))
                 violations.Add($"Line {i + 1}: forbidden Lua token '{match.Value.Trim()}'.");
+
+            foreach (Match match in DangerousSandboxEscapeRegex().Matches(codePart))
+                violations.Add($"Line {i + 1}: forbidden Lua sandbox-escape pattern '{match.Value.Trim()}'.");
         }
 
         string[] rawCodeLines = strippedWithStrings.Split('\n');
@@ -488,6 +502,8 @@ public sealed partial class DiyPackageManager
 
             using Stream s = entry.Open();
             bool isLua = ext.Equals(".lua", StringComparison.OrdinalIgnoreCase);
+            if (isLua && OcgScriptSecurity.IsProtectedCoreScriptFileName(entryPath))
+                errors.Add($"Archive entry '{entry.FullName}' attempts to override protected core script.");
             using MemoryStream? luaMs = isLua ? new MemoryStream() : null;
             long entryActual = 0;
             bool exceeded = false;

@@ -73,13 +73,15 @@ public sealed class OcgRuntimeOptions
         string scriptDirectory,
         string databaseFile,
         ICardDataProvider cardDataProvider,
-        IScriptProvider scriptProvider)
+        IScriptProvider scriptProvider,
+        bool enableLuaHardening = true)
     {
         RootPath = rootPath;
         ScriptDirectory = scriptDirectory;
         DatabaseFile = databaseFile;
         CardDataProvider = cardDataProvider;
         ScriptProvider = scriptProvider;
+        EnableLuaHardening = enableLuaHardening;
     }
 
     public string RootPath { get; }
@@ -91,6 +93,11 @@ public sealed class OcgRuntimeOptions
     public ICardDataProvider CardDataProvider { get; }
 
     public IScriptProvider ScriptProvider { get; }
+
+    /// <summary>
+    /// 是否在每局初始化时自动注入低开销 Lua 硬化引导脚本（默认开启；仅受信任残局/调试模式可关闭）。
+    /// </summary>
+    public bool EnableLuaHardening { get; }
 }
 
 /// <summary>

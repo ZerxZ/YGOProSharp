@@ -1,6 +1,6 @@
 # YGOProSharp.Native
 
-`YGOProSharp.Native` 是 YGOProSharp 的原生运行时（native runtime）项目。它只负责构建、保存和打包 `ocgcore` 动态库，不提供托管业务 API。
+`YGOProSharp.Native` 是 YGOProSharp 的原生运行时（native runtime）项目。它只负责构建、保存和打包 `ocgcore` 原生库（桌面/Android 动态库以及 WebAssembly `.wasm` / `.NET browser-wasm` 静态归档），不提供托管业务 API。
 
 托管调用入口位于 `YGOProSharp.NativeApi`：它封装 `ocgapi.h` 的 raw binding、native handle、callback pinning 和 unsafe buffer。业务层应依赖 `YGOProSharp.Abstractions` / `YGOProSharp.NativeApi` 暴露的安全托管接口，不应直接调用 `ygopro-core`。
 
@@ -29,6 +29,7 @@ runtimes/<rid>/native/
 | `osx-arm64` | - | `libocgcore.dylib` |
 | `android-arm64` | `arm64-v8a` | `libocgcore.so` |
 | `android-x64` | `x86_64` | `libocgcore.so` |
+| `browser-wasm` | - | `libocgcore.a`（`.NET browser-wasm` 静态归档，已合并 `lua-5.4.8`） |
 
 本地构建产物会先输出到：
 
@@ -36,7 +37,16 @@ runtimes/<rid>/native/
 YGOProSharp.Native/lib/<rid>/
 ```
 
-打包时，`YGOProSharp.Native.csproj` 会把这些文件放入 `runtimes/<rid>/native/`，并同步附带 `build/YGOProSharp.Native.targets` 与 `buildTransitive/YGOProSharp.Native.targets` 供 `.NET for Android` / MAUI 宿主自动识别 `@(AndroidNativeLibrary)`。
+打包时，`YGOProSharp.Native.csproj` 会把这些文件放入 `runtimes/<rid>/native/`，并同步附带 `build/YGOProSharp.Native.targets` 与 `buildTransitive/YGOProSharp.Native.targets`，分别供 `.NET for Android` / MAUI 自动识别 `@(AndroidNativeLibrary)`，以及供 `.NET browser-wasm` / Blazor WebAssembly 自动注入 `@(NativeFileReference)`。
+
+浏览器 / Node.js 直接加载的 ESM 产物输出到：
+
+```text
+YGOProSharp.Native/wasm/dist/ocgcore.mjs
+YGOProSharp.Native/wasm/dist/ocgcore.wasm
+```
+
+该目录不会混入 NuGet `runtimes/`，而是通过 `xmake pack-wasm` 独立打包为 `ocgcore-wasm.zip`。
 
 ## 构建与 Android 打包
 
@@ -87,6 +97,58 @@ dotnet pack YGOProSharp.Native/YGOProSharp.Native.csproj -c Release -o artifacts
 - **.NET for Android / MAUI / Avalonia Android**：引用 `YGOProSharp.Native`（及托管封装 `YGOProSharp.NativeApi`），`.NET SDK` 会按 `android-arm64` / `android-x64` 自动将 `libocgcore.so` 打包进 APK/AAB 的 `lib/<abi>/`；源码引用场景下 `msbuild/YGOProSharp.Native.targets` 也会自动注入 `<AndroidNativeLibrary Abi="..." />`。
 - **Android Studio / Gradle（JNI 或 CMake Prefab）**：将 `ocgcore-android.aar` 放入 `app/libs/` 并在 `build.gradle.kts` 中配置 `implementation(files("libs/ocgcore-android.aar"))`；若在 C++/CMake 中直接调用 `ocgapi.h`，开启 `buildFeatures { prefab = true }` 后即可在 `CMakeLists.txt` 中 `find_package(ocgcore REQUIRED CONFIG)` 并链接 `ocgcore::ocgcore`。
 - **Unity / Godot / Flutter / 纯 CMake**：可直接使用 `ocgcore-android.aar`（例如放入 Unity `Assets/Plugins/Android/`），或解压 `ocgcore-android-jnilibs.zip` 获取 `jniLibs/<abi>/libocgcore.so` 与 `include/ocgapi.h`。
+
+## WebAssembly 构建与打包
+
+`YGOProSharp.Native` 同时提供两套 WebAssembly 产物，均使用 **Emscripten `3.1.56`** 与原生 WebAssembly 异常展开（`-fwasm-exceptions`）构建：
+
+- **与 .NET 10 ABI 对齐**：.NET 10 `browser-wasm` 工具链固定绑定 Emscripten `3.1.56` 并默认开启 `WasmEnableExceptionHandling=true`；`lua-5.4.8` 以 C++ 模式编译并直接走 C++ 异常展开（无 `setjmp`/`longjmp` 依赖），因此 `libocgcore.a` 可与 Blazor WebAssembly / `.NET browser-wasm` 零冲突静态链接。
+- **双形态输出**：
+  - `lib/browser-wasm/libocgcore.a`：合并了 `ocgcore` 与 `lua-5.4.8` 全部 `.o` 的静态归档，随 NuGet `runtimes/browser-wasm/native/libocgcore.a` 发布。
+  - `wasm/dist/ocgcore.mjs` + `wasm/dist/ocgcore.wasm`：供浏览器主线程、Web Worker、Electron/WebView 与 Node.js 使用的模块化 ESM 产物，配套 [wasm/index.mjs](wasm/index.mjs) 与 [wasm/index.d.ts](wasm/index.d.ts)。
+
+本地编译与 Node.js 冒烟测试（需提前安装并激活 Emscripten `3.1.56`）：
+
+```bash
+cd YGOProSharp.Native
+xmake f -c -p wasm -a wasm32 -m release --emsdk="$EMSDK" -y
+xmake build ocgcore ocgcore-wasm
+node wasm/smoke-test.mjs
+```
+
+一键构建并打包 `artifacts/wasm/ocgcore-wasm.zip`（包含 `dist/ocgcore.mjs`、`dist/ocgcore.wasm`、`index.mjs`、`index.d.ts`、`package.json`、`include/*.h` 与 `browser-wasm/libocgcore.a`）：
+
+```bash
+# 编译并打包
+xmake pack-wasm -P YGOProSharp.Native --emsdk="$EMSDK"
+
+# 若 wasm/dist 与 lib/browser-wasm 已由 CI 构建完成，可跳过编译直接打包：
+xmake pack-wasm -P YGOProSharp.Native --skip-build -o artifacts/wasm
+```
+
+### WebAssembly 产物接入方式
+
+- **浏览器 / Web Worker / Node.js（ESM + TypeScript）**：
+
+```js
+import { createOcgCoreRuntime } from './index.mjs';
+
+const runtime = await createOcgCoreRuntime({
+  scriptReader: (name) => scriptMap.get(name) ?? null,
+  cardReader: (code) => cardMap.get(code) ?? null,
+  messageHandler: (_duel, msgType, log) => {
+    console.warn(`[ocgcore:${msgType}] ${log}`);
+    return 0;
+  }
+});
+
+const duel = runtime.createDuelV2([1, 2, 3, 4, 5, 6, 7, 8]);
+// ... setPlayerInfo / newCard / startDuel / process / getMessage ...
+runtime.endDuel(duel);
+runtime.dispose();
+```
+
+- **`.NET browser-wasm` / Blazor WebAssembly**：安装 `wasm-tools` workload 并引用 `YGOProSharp.Native`（及 `YGOProSharp.NativeApi`）后，`msbuild/YGOProSharp.Native.targets` 会在 `RuntimeIdentifier == browser-wasm` 或 `TargetPlatformIdentifier == browser` 时自动把 `libocgcore.a` 注入为 `<NativeFileReference>`，与 `OcgCoreImports` 的 `[LibraryImport("ocgcore")]` 静态链接。如需关闭自动注入，可在项目属性中设置 `<YGOProSharpEmbedWasmNativeFromTargets>false</YGOProSharpEmbedWasmNativeFromTargets>`。
 
 > 注意：`ocgcore` 是构建 target，不是 xmake task。若直接执行 `xmake ocgcore` 遇到 `invalid task: ocgcore`，请改用 `xmake build ocgcore` 或 `xmake b ocgcore`。
 

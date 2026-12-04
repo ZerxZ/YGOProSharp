@@ -1,0 +1,112 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <RootNamespace>YGOProSharp.Native.Edo</RootNamespace>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+
+        <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+        <IncludeBuildOutput>false</IncludeBuildOutput>
+        <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+        <SkipCompilerExecution>true</SkipCompilerExecution>
+        <CopyBuildOutputToOutputDirectory>false</CopyBuildOutputToOutputDirectory>
+        <CopyOutputSymbolsToOutputDirectory>false</CopyOutputSymbolsToOutputDirectory>
+        <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+
+        <Configurations>Debug;Release;Prerelease</Configurations>
+        <Platforms>AnyCPU</Platforms>
+        <LangVersion>14.0</LangVersion>
+        <TargetFramework>net10.0</TargetFramework>
+    </PropertyGroup>
+
+    <PropertyGroup>
+        <YGOProSharpEdoNativeCurrentRid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</YGOProSharpEdoNativeCurrentRid>
+        <YGOProSharpEdoNativeCurrentRid Condition="'$(YGOProSharpEdoNativeCurrentRid)' == '' and '$(OS)' == 'Windows_NT'">win-x64</YGOProSharpEdoNativeCurrentRid>
+    </PropertyGroup>
+
+    <PropertyGroup Label="NuGet">
+        <PackageId>YGOProSharp.Native.Edo</PackageId>
+        <VersionPrefix>0.1.0</VersionPrefix>
+
+        <Title>YGOProSharp EDOPro Native library (ocgcore_edo)</Title>
+        <Authors>ZerxZ</Authors>
+        <Company>ZerxZ</Company>
+
+        <Description>Optional native runtime package for edo9300/ygopro-core (ocgcore_edo, AGPL-3.0-or-later), side-by-side compatible with YGOProSharp.Native.</Description>
+        <Copyright>Copyright (c) 2026 ZerxZ. Upstream edo9300/ygopro-core is licensed under AGPL-3.0-or-later.</Copyright>
+
+        <PackageProjectUrl>https://github.com/ZerxZ/YGOProSharp</PackageProjectUrl>
+        <RepositoryUrl>https://github.com/ZerxZ/YGOProSharp</RepositoryUrl>
+        <RepositoryType>git</RepositoryType>
+
+        <PackageTags>YGOPro;EDOPro;YGOProSharp;OCGCore;edo9300;ygopro-core;native;Android;WebAssembly;WASM;browser-wasm</PackageTags>
+
+        <PackageReadmeFile>README.md</PackageReadmeFile>
+        <PackageLicenseExpression>AGPL-3.0-or-later</PackageLicenseExpression>
+
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
+        <NoWarn>1591</NoWarn>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <Content Remove="lib\**" />
+        <None Remove="lib\**" />
+        <None Remove="build\**" />
+        <None Remove=".deps\**" />
+        <None Remove="ygopro-core\**" />
+        <None Remove="plugins\**" />
+        <None Remove="msbuild\**" />
+        <None Remove="wasm\**" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <None Include="..\LICENSE" Pack="true" PackagePath="\" />
+        <None Include="README.md" Pack="true" Visible="true" PackagePath="\" />
+
+        <None Include="msbuild\YGOProSharp.Native.Edo.targets"
+              Pack="true"
+              PackagePath="build\YGOProSharp.Native.Edo.targets" />
+        <None Include="msbuild\YGOProSharp.Native.Edo.targets"
+              Pack="true"
+              PackagePath="buildTransitive\YGOProSharp.Native.Edo.targets" />
+
+        <None Include="lib\**\*.*"
+              Pack="true"
+              PackagePath="runtimes\%(RecursiveDir)native\%(Filename)%(Extension)"
+              Link="runtimes\%(RecursiveDir)native\%(Filename)%(Extension)"
+              TargetPath="runtimes\%(RecursiveDir)native\%(Filename)%(Extension)"
+              CopyToOutputDirectory="PreserveNewest"
+              CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+
+    <Target Name="_YGOProSharpEdoStageCurrentRidNativeRoot"
+            BeforeTargets="AssignTargetPaths"
+            Condition="'$(YGOProSharpEdoNativeCurrentRid)' != '' and Exists('lib\$(YGOProSharpEdoNativeCurrentRid)')">
+        <ItemGroup>
+            <_YGOProSharpEdoCurrentRidLib Include="lib\$(YGOProSharpEdoNativeCurrentRid)\*.dll;lib\$(YGOProSharpEdoNativeCurrentRid)\*.so;lib\$(YGOProSharpEdoNativeCurrentRid)\*.dylib" />
+            <ContentWithTargetPath Include="@(_YGOProSharpEdoCurrentRidLib)"
+                                   TargetPath="%(_YGOProSharpEdoCurrentRidLib.Filename)%(_YGOProSharpEdoCurrentRidLib.Extension)"
+                                   CopyToOutputDirectory="PreserveNewest"
+                                   CopyToPublishDirectory="PreserveNewest" />
+        </ItemGroup>
+    </Target>
+
+    <ItemGroup>
+        <Compile Remove="build\**" />
+        <Compile Remove=".deps\**" />
+        <Compile Remove="ygopro-core\**" />
+        <Compile Remove="plugins\**" />
+        <Compile Remove="msbuild\**" />
+        <Compile Remove="wasm\**" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <EmbeddedResource Remove="build\**" />
+        <EmbeddedResource Remove=".deps\**" />
+        <EmbeddedResource Remove="ygopro-core\**" />
+        <EmbeddedResource Remove="plugins\**" />
+        <EmbeddedResource Remove="msbuild\**" />
+        <EmbeddedResource Remove="wasm\**" />
+    </ItemGroup>
+
+</Project>

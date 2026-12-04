@@ -22,6 +22,10 @@ local lua_src = path.join(lua_root, "src")
 local lua_archive = path.join(deps_dir, "lua-" .. lua_version .. ".tar.gz")
 
 local function native_rid()
+    if is_plat("wasm") then
+        return "browser-wasm"
+    end
+
     local plat
     if is_plat("windows") then
         plat = "win"
@@ -52,7 +56,9 @@ local function native_outdir()
 end
 
 target("lua")
-    set_kind("static")
+    -- 在 wasm 下构建为 object target，使 target("ocgcore") 产出的 libocgcore.a 自动合入全部 Lua 目标文件，
+    -- 供 .NET browser-wasm 通过单个 <NativeFileReference> 静态链接。
+    set_kind(is_plat("wasm") and "object" or "static")
 
     on_load(function (target)
         import("net.http")
@@ -78,11 +84,16 @@ target("lua")
 
         target:add("includedirs", lua_src, {public = true})
 
-        -- 对齐原 Premake: compileas "C++" 并排除独立 CLI / 聚合源码
+        -- 对齐原 Premake: compileas "C++" 并排除独立 CLI、聚合源码以及 ocgcore 从未开启的危险标准库（os/debug/package/coroutine）
         local excluded_lua_files = {
+            ["lcorolib.c"] = true,
+            ["ldblib.c"] = true,
+            ["linit.c"] = true,
+            ["loadlib.c"] = true,
+            ["loslib.c"] = true,
+            ["ltests.c"] = true,
             ["lua.c"] = true,
             ["luac.c"] = true,
-            ["linit.c"] = true,
             ["onelua.c"] = true
         }
         for _, filepath in ipairs(os.files(path.join(lua_src, "*.c"))) do
@@ -95,6 +106,10 @@ target("lua")
     if is_plat("windows") then
         add_cxxflags("/EHsc")
         add_defines("_CRT_SECURE_NO_WARNINGS")
+    elseif is_plat("wasm") then
+        set_symbols("hidden")
+        -- 对齐 .NET 10 browser-wasm (WasmEnableExceptionHandling=true) 及现代浏览器原生 WASM 异常展开
+        add_cxxflags("-fwasm-exceptions", {force = true})
     else
         set_symbols("hidden")
         add_cxxflags("-fPIC", {force = true})
@@ -114,10 +129,13 @@ target("lua")
         add_defines("LUA_USE_LINUX")
         -- 固定使用 '.' 作为小数点，兼容各版本 Android Bionic libc 并避免区域设置干扰脚本解析
         add_defines("lua_getlocaledecpoint()='.'")
+    elseif is_plat("wasm") then
+        -- WASM 走纯 ISO C（不开启 popen/dlopen），固定小数点避免区域设置差异
+        add_defines("lua_getlocaledecpoint()='.'")
     end
 
 target("ocgcore")
-    set_kind("shared")
+    set_kind(is_plat("wasm") and "static" or "shared")
     add_deps("lua")
     add_defines("OCGCORE_EXPORT_FUNCTIONS")
 
@@ -133,7 +151,7 @@ target("ocgcore")
         end
 
         target:add("files", path.join(ocg_dir, "*.cpp"))
-        target:add("includedirs", ocg_dir)
+        target:add("includedirs", ocg_dir, {public = true})
     end)
 
     if is_mode("release") then
@@ -149,6 +167,9 @@ target("ocgcore")
     if is_plat("windows") then
         add_cxflags("/utf-8", "/permissive-")
         add_defines("_CRT_SECURE_NO_WARNINGS")
+    elseif is_plat("wasm") then
+        set_symbols("hidden")
+        add_cxflags("-fwasm-exceptions", {force = true})
     else
         -- 仅导出 ocgapi.h 标记为 OCGCORE_API 的 C 接口，隔离内部符号防止与宿主 Lua 运行时冲突
         set_symbols("hidden")
@@ -172,5 +193,51 @@ target("ocgcore")
             local name = path.basename(target:targetfile())
             os.trycp(path.join(target:targetdir(), name .. ".lib"), outdir)
             os.trycp(path.join(target:targetdir(), name .. ".pdb"), outdir)
+        end
+    end)
+
+target("ocgcore-wasm")
+    set_enabled(is_plat("wasm"))
+    set_kind("binary")
+    add_deps("ocgcore")
+    add_defines("OCGCORE_EXPORT_FUNCTIONS")
+    add_files("wasm/ocgcore_wasm_entry.cpp")
+    add_includedirs("ygopro-core")
+    set_filename("ocgcore.mjs")
+
+    if is_mode("release") then
+        set_optimize("fastest")
+    end
+
+    add_cxflags("-fwasm-exceptions", {force = true})
+    add_ldflags(
+        "-fwasm-exceptions",
+        "-sMODULARIZE=1",
+        "-sEXPORT_ES6=1",
+        "-sEXPORT_NAME=createOcgCoreModule",
+        "-sENVIRONMENT=web,webview,worker,node",
+        "-sNO_EXIT_RUNTIME=1",
+        "-sMALLOC=emmalloc",
+        "-sALLOW_MEMORY_GROWTH=1",
+        "-sALLOW_TABLE_GROWTH=1",
+        "-sINITIAL_MEMORY=16777216",
+        "-sSTACK_SIZE=1048576",
+        "-sWASM_BIGINT=1",
+        "-sEXPORTED_FUNCTIONS=_set_script_reader,_set_card_reader,_set_message_handler,_create_duel,_create_duel_v2,_start_duel,_end_duel,_set_player_info,_get_log_message,_get_message,_process,_new_card,_new_tag_card,_query_card,_query_field_count,_query_field_card,_query_field_info,_set_responsei,_set_responseb,_preload_script,_default_script_reader,_ocgcore_wasm_card_data_size,_malloc,_free",
+        "-sEXPORTED_RUNTIME_METHODS=addFunction,removeFunction,HEAPU8,HEAPU16,HEAPU32,HEAP32,UTF8ToString,stringToUTF8,lengthBytesUTF8",
+        {force = true}
+    )
+
+    after_build(function (target)
+        local distdir = path.join(os.projectdir(), "wasm", "dist")
+        os.mkdir(distdir)
+
+        local js_file = target:targetfile()
+        local wasm_file = path.join(target:targetdir(), path.basename(js_file) .. ".wasm")
+        os.cp(js_file, distdir)
+        if os.isfile(wasm_file) then
+            os.cp(wasm_file, distdir)
+        else
+            raise("Expected Emscripten WebAssembly output not found: " .. wasm_file)
         end
     end)

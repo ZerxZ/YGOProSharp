@@ -1,0 +1,28 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <_YGOProSharpEdoNativeRepoLibRoot>$(MSBuildThisFileDirectory)..\lib\</_YGOProSharpEdoNativeRepoLibRoot>
+    <_YGOProSharpEdoNativeNuGetRuntimesRoot>$(MSBuildThisFileDirectory)..\runtimes\</_YGOProSharpEdoNativeNuGetRuntimesRoot>
+  </PropertyGroup>
+
+  <!-- .NET for Android / MAUI：自动注入 64 位 libocgcore_edo.so -->
+  <ItemGroup Condition="('$(TargetPlatformIdentifier)' == 'android' or '$(AndroidApplication)' == 'true') and '$(YGOProSharpEdoEmbedAndroidNativeFromTargets)' != 'false'">
+    <AndroidNativeLibrary Include="$(_YGOProSharpEdoNativeRepoLibRoot)android-arm64\libocgcore_edo.so"
+                          Condition="Exists('$(_YGOProSharpEdoNativeRepoLibRoot)android-arm64\libocgcore_edo.so')">
+      <Abi>arm64-v8a</Abi>
+      <Link>lib\arm64-v8a\libocgcore_edo.so</Link>
+    </AndroidNativeLibrary>
+    <AndroidNativeLibrary Include="$(_YGOProSharpEdoNativeRepoLibRoot)android-x64\libocgcore_edo.so"
+                          Condition="Exists('$(_YGOProSharpEdoNativeRepoLibRoot)android-x64\libocgcore_edo.so')">
+      <Abi>x86_64</Abi>
+      <Link>lib\x86_64\libocgcore_edo.so</Link>
+    </AndroidNativeLibrary>
+  </ItemGroup>
+
+  <!-- .NET browser-wasm / Blazor WebAssembly：自动注入 libocgcore_edo.a（与 libocgcore.a 可同进程共存） -->
+  <ItemGroup Condition="('$(RuntimeIdentifier)' == 'browser-wasm' or '$(TargetPlatformIdentifier)' == 'browser') and '$(YGOProSharpEdoEmbedWasmNativeFromTargets)' != 'false'">
+    <NativeFileReference Include="$(_YGOProSharpEdoNativeRepoLibRoot)browser-wasm\libocgcore_edo.a"
+                         Condition="Exists('$(_YGOProSharpEdoNativeRepoLibRoot)browser-wasm\libocgcore_edo.a')" />
+    <NativeFileReference Include="$(_YGOProSharpEdoNativeNuGetRuntimesRoot)browser-wasm\native\libocgcore_edo.a"
+                         Condition="!Exists('$(_YGOProSharpEdoNativeRepoLibRoot)browser-wasm\libocgcore_edo.a') and Exists('$(_YGOProSharpEdoNativeNuGetRuntimesRoot)browser-wasm\native\libocgcore_edo.a')" />
+  </ItemGroup>
+</Project>

@@ -50,7 +50,18 @@ public sealed class FileScriptProvider : IScriptProvider
 
             if (File.Exists(candidate))
             {
-                script = File.ReadAllBytes(candidate);
+                if (HasReparsePointInRelativeChain(baseDir, candidate))
+                    continue;
+
+                FileInfo info = new(candidate);
+                if (info.Length <= 0 || info.Length > OcgScriptSecurity.MaxScriptBytes)
+                    continue;
+
+                byte[] bytes = File.ReadAllBytes(candidate);
+                if (!OcgScriptSecurity.IsSafeLuaScriptPayload(bytes, out _))
+                    continue;
+
+                script = bytes;
                 return true;
             }
         }
@@ -72,7 +83,7 @@ public sealed class FileScriptProvider : IScriptProvider
             normalized = normalized["script/".Length..];
 
         normalized = normalized.TrimStart('/');
-        if (normalized.Length == 0 || normalized.Contains("..", StringComparison.Ordinal))
+        if (normalized.Length == 0 || !OcgScriptSecurity.IsSafeLuaScriptName(normalized, requireLuaExtension: true))
             return null;
 
         return normalized;
@@ -85,5 +96,30 @@ public sealed class FileScriptProvider : IScriptProvider
             : baseDirectoryFullPath + Path.DirectorySeparatorChar;
         return candidateFullPath.StartsWith(baseWithSeparator, StringComparison.OrdinalIgnoreCase) ||
                string.Equals(candidateFullPath, baseDirectoryFullPath, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool HasReparsePointInRelativeChain(string baseDirFullPath, string candidateFullPath)
+    {
+        string normalizedBase = baseDirFullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string? current = candidateFullPath;
+        while (!string.IsNullOrEmpty(current))
+        {
+            if (File.Exists(current) || Directory.Exists(current))
+            {
+                FileAttributes attrs = File.GetAttributes(current);
+                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                    return true;
+            }
+
+            if (string.Equals(current.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), normalizedBase, StringComparison.OrdinalIgnoreCase))
+                break;
+
+            string? parent = Path.GetDirectoryName(current);
+            if (string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+                break;
+            current = parent;
+        }
+
+        return false;
     }
 }

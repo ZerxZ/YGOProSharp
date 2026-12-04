@@ -29,4 +29,16 @@
                               Condition="!Exists('$(_YGOProSharpNativeSourceLibRoot)') and Exists('$(_YGOProSharpNativeRuntimesRoot)\android-x64\native\libocgcore.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-x64')" />
     </ItemGroup>
 
+    <!--
+      当 .NET WebAssembly（Blazor WASM / Avalonia Browser / browser-wasm）宿主项目引用本包时，
+      自动注入 <NativeFileReference> 将合并后的 libocgcore.a（含 Lua 5.4.8）静态链接进 dotnet.native.wasm。
+      可通过设置 YGOProSharpEmbedWasmNativeFromTargets=false 显式关闭。
+    -->
+    <ItemGroup Condition="('$(RuntimeIdentifier)' == 'browser-wasm' or '$(TargetPlatformIdentifier)' == 'browser') and '$(YGOProSharpEmbedWasmNativeFromTargets)' != 'false'">
+        <NativeFileReference Include="$(_YGOProSharpNativeSourceLibRoot)\browser-wasm\libocgcore.a"
+                             Condition="Exists('$(_YGOProSharpNativeSourceLibRoot)\browser-wasm\libocgcore.a')" />
+        <NativeFileReference Include="$(_YGOProSharpNativeRuntimesRoot)\browser-wasm\native\libocgcore.a"
+                             Condition="!Exists('$(_YGOProSharpNativeSourceLibRoot)\browser-wasm\libocgcore.a') and Exists('$(_YGOProSharpNativeRuntimesRoot)\browser-wasm\native\libocgcore.a')" />
+    </ItemGroup>
+
 </Project>

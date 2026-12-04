@@ -37,6 +37,7 @@ namespace YGOProSharp.Server
         public int StartHand { get; set; }
         public int DrawCount { get; set; }
         public int Timer { get; set; }
+        public bool IsTimerEnabled => Timer > 0;
         public bool EnablePriority { get; set; }
         public bool NoCheckDeck { get; set; }
         public bool NoShuffleDeck { get; set; }
@@ -238,7 +239,7 @@ namespace YGOProSharp.Server
             EnablePriority = _options.EnablePriority;
             NoCheckDeck = _options.NoCheckDeck;
             NoShuffleDeck = _options.NoShuffleDeck;
-            Timer = _options.GameTimer;
+            Timer = Math.Max(0, _options.GameTimer);
             RandomDeckMode = _options.RandomDeck;
             ChaosMainDeckSize = Math.Clamp(_options.ChaosMainDeckSize, 1, 60);
             if (_options.SuddenDeath)
@@ -476,7 +477,7 @@ namespace YGOProSharp.Server
             if (overrides.DrawCount.HasValue)
                 DrawCount = overrides.DrawCount.Value;
             if (overrides.GameTimer.HasValue)
-                Timer = overrides.GameTimer.Value;
+                Timer = Math.Max(0, overrides.GameTimer.Value);
             if (overrides.EnablePriority.HasValue)
                 EnablePriority = overrides.EnablePriority.Value;
             if (overrides.NoCheckDeck.HasValue)
@@ -557,7 +558,7 @@ namespace YGOProSharp.Server
             LifePoints[1] = StartLp;
             StartHand = merged.StartHand;
             DrawCount = merged.DrawCount;
-            Timer = merged.GameTimer;
+            Timer = Math.Max(0, merged.GameTimer);
             RandomDeckMode = merged.RandomDeck;
             ChaosMainDeckSize = Math.Clamp(merged.ChaosMainDeckSize, 1, 60);
             IsSuddenDeath = merged.SuddenDeath;
@@ -619,7 +620,7 @@ namespace YGOProSharp.Server
             LifePoints[1] = StartLp;
             StartHand = hostInfo.StartHand;
             DrawCount = hostInfo.DrawCount;
-            Timer = hostInfo.TimeLimit;
+            Timer = Math.Max(0, hostInfo.TimeLimit);
         }
 
         public void Start()
@@ -1897,6 +1898,8 @@ namespace YGOProSharp.Server
                 _logger.LogDebug("Waiting for response from player slot {Player}.", player);
             using (BinaryWriter waiting = GamePacketFactory.Create(GameMessage.Waiting))
                 SendToAllBut(waiting, player);
+            if (!IsTimerEnabled)
+                return;
             TimeStart();
             using BinaryWriter packet = GamePacketFactory.Create(StocMessage.TimeLimit);
             packet.Write((byte)player);
@@ -2006,17 +2009,32 @@ namespace YGOProSharp.Server
 
         public void TimeReset()
         {
-            _timelimit[0] = Timer;
-            _timelimit[1] = Timer;
+            int limit = Math.Max(0, Timer);
+            _timelimit[0] = limit;
+            _timelimit[1] = limit;
+            if (!IsTimerEnabled)
+                _time = null;
         }
 
         public void TimeStart()
         {
+            if (!IsTimerEnabled)
+            {
+                _time = null;
+                return;
+            }
+
             _time = DateTime.UtcNow;
         }
 
         public void TimeStop()
         {
+            if (!IsTimerEnabled)
+            {
+                _time = null;
+                return;
+            }
+
             if (_time != null)
             {
                 TimeSpan elapsed = DateTime.UtcNow - _time.Value;
@@ -2029,6 +2047,9 @@ namespace YGOProSharp.Server
 
         public void TimeTick()
         {
+            if (!IsTimerEnabled)
+                return;
+
             if (State == GameState.Duel)
             {
                 if (_time != null)
@@ -2206,7 +2227,7 @@ namespace YGOProSharp.Server
             join.Write(StartLp);
             join.Write((byte)StartHand);
             join.Write((byte)DrawCount);
-            join.Write((short)Timer);
+            join.Write((short)Math.Clamp(Timer, 0, short.MaxValue));
             player.Send(join);
 
             if (State != GameState.Lobby)

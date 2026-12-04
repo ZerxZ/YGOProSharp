@@ -124,7 +124,8 @@ public sealed class ChatCommandAddon : AddonBase
             string randTag = g.RandomDeckMode != RandomDeckMode.None ? $", RandDeck={g.RandomDeckMode}({g.ChaosMainDeckSize})" : string.Empty;
             string deathTag = g.IsSuddenDeath ? ", SuddenDeath=ON" : string.Empty;
             string extra = g.ExtraScripts.Count > 0 ? $", ExtraScripts={string.Join(",", g.ExtraScripts)}" : string.Empty;
-            ctx.Reply($"[Rules] Room={g.RoomName}, Mode={modeName}, Region={regionName}, MR={g.MasterRule}, LP={g.StartLp}, Hand={g.StartHand}, Draw={g.DrawCount}, Timer={g.Timer}s, Banlist={banlistName}, NoCheck={g.NoCheckDeck}, NoShuffle={g.NoShuffleDeck}{randTag}{deathTag}{extra}");
+            string timerText = g.IsTimerEnabled ? $"{g.Timer}s" : "0s(不限时)";
+            ctx.Reply($"[Rules] Room={g.RoomName}, Mode={modeName}, Region={regionName}, MR={g.MasterRule}, LP={g.StartLp}, Hand={g.StartHand}, Draw={g.DrawCount}, Timer={timerText}, Banlist={banlistName}, NoCheck={g.NoCheckDeck}, NoShuffle={g.NoShuffleDeck}{randTag}{deathTag}{extra}");
         }, "/rules", "查询", "rule");
 
         RegisterCommand("room", "查看当前房间玩家、准备状态与观战人数", ctx =>
@@ -512,11 +513,12 @@ public sealed class ChatCommandAddon : AddonBase
             ctx.Broadcast($"[Rules] 房主已将每回合抽卡数修改为 {draw}。");
         }, "/draw <0-35>", "房主", "dr");
 
-        RegisterCommand("timer", "查看或修改回合计时秒数（房主）", ctx =>
+        RegisterCommand("timer", "查看或修改回合计时秒数（0 表示不限时，房主）", ctx =>
         {
             if (ctx.Arguments.Count == 0)
             {
-                ctx.Reply($"[Timer] 当前每回合时间={ctx.Game.Timer}s（房主可用 /timer <秒数> 修改）");
+                string currentTimer = ctx.Game.IsTimerEnabled ? $"{ctx.Game.Timer}s" : "0s（不限时）";
+                ctx.Reply($"[Timer] 当前每回合时间={currentTimer}（房主可用 /timer <秒数> 修改，0 表示不限时）");
                 return;
             }
 
@@ -525,13 +527,15 @@ public sealed class ChatCommandAddon : AddonBase
 
             if (!int.TryParse(ctx.Arguments[0], out int seconds) || seconds < 0 || seconds > 9999)
             {
-                ctx.Reply("[Timer] 请输入 0~9999 之间的秒数。");
+                ctx.Reply("[Timer] 请输入 0~9999 之间的秒数（0 表示不限时）。");
                 return;
             }
 
             ctx.Game.Timer = seconds;
             ctx.Game.SyncLobbyRulesToClients();
-            ctx.Broadcast($"[Rules] 房主已将每回合时间修改为 {seconds}s。");
+            ctx.Broadcast(seconds == 0
+                ? "[Rules] 房主已关闭回合计时（不限时）。"
+                : $"[Rules] 房主已将每回合时间修改为 {seconds}s。");
         }, "/timer [0~9999]", "房主", "time", "tm");
 
         RegisterCommand("mode", "切换单局/比赛/2v2双打模式（房主）", ctx =>

@@ -1,0 +1,169 @@
+using YGOProSharp.Abstractions.Ocg.Enums;
+using YGOProSharp.EgoOcg.Core;
+
+namespace YGOProSharp.EgoOcg.Engine;
+
+/// <summary>
+/// 脚本协程挂起响应载荷（强类型判别联合）。
+/// </summary>
+public abstract record EgoInteractionAnswer;
+public sealed record EgoCardsSelectedAnswer(IReadOnlyList<EgoCard> Cards) : EgoInteractionAnswer;
+public sealed record EgoYesNoAnswer(bool Accepted) : EgoInteractionAnswer;
+public sealed record EgoOptionSelectedAnswer(int SelectedIndex) : EgoInteractionAnswer;
+public sealed record EgoPositionSelectedAnswer(CardPosition Position) : EgoInteractionAnswer;
+
+/// <summary>
+/// 无竞态异步协程交互门控：
+/// 支撑新一代 <c>.ers</c> 卡脚（<c>ctx.select_card</c> / <c>ctx.ask_yes_no</c> / <c>ctx.choose_option</c>）
+/// 与兼容 Lua（<c>Duel.SelectMatchingCard</c> / <c>Duel.SelectYesNo</c>）在函数体任意位置零 <c>await</c> 挂起，
+/// 并与同步 <see cref="EgoDuel.Step"/> 及异步 <c>StepAsync</c> 双向无缝衔接。
+/// </summary>
+internal sealed class EgoInteractionGate
+{
+    private readonly object _sync = new();
+    private Task? _activeTask;
+    private Action? _onCompleted;
+    private TaskCompletionSource<EgoInteractionAnswer>? _pendingResume;
+    private TaskCompletionSource<EgoPendingPrompt>? _pendingSuspendWaiter;
+    private EgoPendingPrompt? _pendingPrompt;
+
+    public bool HasActiveCoroutine
+    {
+        get { lock (_sync) return _activeTask is not null; }
+    }
+
+    public EgoPendingPrompt? PendingPrompt
+    {
+        get { lock (_sync) return _pendingPrompt; }
+    }
+
+    /// <summary>
+    /// 启动一个可挂起的异步引擎步骤（如连锁结算），立即同步推进到“执行完毕”或“首次挂起”。
+    /// </summary>
+    public EgoPendingPrompt? StartAndPump(Func<CancellationToken, Task> coroutineFactory, Action? onCompleted = null)
+    {
+        lock (_sync)
+        {
+            if (_activeTask is not null)
+                throw new InvalidOperationException("Cannot start a new EgoOcg interaction coroutine while another is active.");
+            _onCompleted = onCompleted;
+        }
+
+        Task task = coroutineFactory(CancellationToken.None);
+        lock (_sync)
+            _activeTask = task;
+
+        return PumpUntilSuspendOrComplete();
+    }
+
+    /// <summary>
+    /// 投递玩家交互响应并恢复挂起中的脚本协程，推进到“下一次挂起”或“执行完毕”。
+    /// </summary>
+    public EgoPendingPrompt? ResumeAndPump(EgoInteractionAnswer answer)
+    {
+        TaskCompletionSource<EgoInteractionAnswer>? tcs;
+        lock (_sync)
+        {
+            tcs = _pendingResume;
+            _pendingResume = null;
+            _pendingPrompt = null;
+        }
+
+        if (tcs is null)
+            return null;
+
+        tcs.TrySetResult(answer);
+        return PumpUntilSuspendOrComplete();
+    }
+
+    /// <summary>
+    /// 由脚本侧交互原语（<c>ctx.select_card</c> / <c>ctx.ask_yes_no</c> 等）在协程内调用以挂起执行。
+    /// </summary>
+    public ValueTask<EgoInteractionAnswer> SuspendAsync(EgoPendingPrompt prompt, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(prompt);
+        TaskCompletionSource<EgoInteractionAnswer> resumeTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<EgoPendingPrompt>? waiter;
+
+        lock (_sync)
+        {
+            if (_pendingResume is not null)
+                throw new InvalidOperationException("EgoInteractionGate is already suspended awaiting a response.");
+
+            _pendingResume = resumeTcs;
+            _pendingPrompt = prompt;
+            waiter = _pendingSuspendWaiter;
+            _pendingSuspendWaiter = null;
+        }
+
+        waiter?.TrySetResult(prompt);
+        return new ValueTask<EgoInteractionAnswer>(resumeTcs.Task);
+    }
+
+    public void CancelAll()
+    {
+        TaskCompletionSource<EgoInteractionAnswer>? tcs;
+        TaskCompletionSource<EgoPendingPrompt>? waiter;
+        lock (_sync)
+        {
+            tcs = _pendingResume;
+            waiter = _pendingSuspendWaiter;
+            _pendingResume = null;
+            _pendingSuspendWaiter = null;
+            _pendingPrompt = null;
+            _activeTask = null;
+            _onCompleted = null;
+        }
+        tcs?.TrySetCanceled();
+        waiter?.TrySetCanceled();
+    }
+
+    private EgoPendingPrompt? PumpUntilSuspendOrComplete()
+    {
+        while (true)
+        {
+            Task? active;
+            Task<EgoPendingPrompt>? suspendTask = null;
+            EgoPendingPrompt? alreadyPending;
+
+            lock (_sync)
+            {
+                active = _activeTask;
+                alreadyPending = _pendingPrompt;
+                if (active is null)
+                    return null;
+
+                if (alreadyPending is not null)
+                    return alreadyPending;
+
+                if (!active.IsCompleted)
+                {
+                    _pendingSuspendWaiter ??= new TaskCompletionSource<EgoPendingPrompt>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    suspendTask = _pendingSuspendWaiter.Task;
+                }
+            }
+
+            if (active.IsCompleted)
+            {
+                Action? done;
+                lock (_sync)
+                {
+                    _activeTask = null;
+                    _pendingSuspendWaiter = null;
+                    done = _onCompleted;
+                    _onCompleted = null;
+                }
+
+                // 传播脚本协程内部未捕获异常（若有）
+                active.GetAwaiter().GetResult();
+                done?.Invoke();
+                return null;
+            }
+
+            if (suspendTask is not null)
+            {
+                Task.WhenAny(active, suspendTask).GetAwaiter().GetResult();
+            }
+        }
+    }
+}

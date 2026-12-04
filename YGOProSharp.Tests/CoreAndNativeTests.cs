@@ -563,6 +563,185 @@ public sealed class CoreAndNativeTests
         }
     }
 
+    [Fact]
+    public void NativeWasmPackagingTargetsNuGetAndXmakeZipWorkEndToEnd()
+    {
+        string repoRoot = FindRepoRoot();
+        string nativeDir = Path.Combine(repoRoot, "YGOProSharp.Native");
+        string wasmDir = Path.Combine(nativeDir, "wasm");
+        string xmakeLua = File.ReadAllText(Path.Combine(nativeDir, "xmake.lua"));
+        string targetsXml = File.ReadAllText(Path.Combine(nativeDir, "msbuild", "YGOProSharp.Native.targets"));
+        string workflowYml = File.ReadAllText(Path.Combine(repoRoot, ".github", "workflows", "build-ocgcore.yml"));
+        string entryCpp = File.ReadAllText(Path.Combine(wasmDir, "ocgcore_wasm_entry.cpp"));
+        string wrapperMjs = File.ReadAllText(Path.Combine(wasmDir, "index.mjs"));
+
+        // 1. 校验 xmake / MSBuild targets / GitHub Actions / ESM 封装与类型声明契约
+        AssertTrue(xmakeLua.Contains("is_plat(\"wasm\")", StringComparison.Ordinal));
+        AssertTrue(xmakeLua.Contains("browser-wasm", StringComparison.Ordinal));
+        AssertTrue(xmakeLua.Contains("target(\"ocgcore-wasm\")", StringComparison.Ordinal));
+        AssertTrue(xmakeLua.Contains("-fwasm-exceptions", StringComparison.Ordinal));
+        AssertTrue(xmakeLua.Contains("ocgcore.mjs", StringComparison.Ordinal));
+
+        AssertTrue(targetsXml.Contains("browser-wasm", StringComparison.Ordinal));
+        AssertTrue(targetsXml.Contains("NativeFileReference", StringComparison.Ordinal));
+        AssertTrue(targetsXml.Contains("libocgcore.a", StringComparison.Ordinal));
+        AssertTrue(targetsXml.Contains("YGOProSharpEmbedWasmNativeFromTargets", StringComparison.Ordinal));
+
+        AssertTrue(workflowYml.Contains("rid: browser-wasm", StringComparison.Ordinal));
+        AssertTrue(workflowYml.Contains("emscripten-core/setup-emsdk", StringComparison.Ordinal));
+        AssertTrue(workflowYml.Contains("version: '3.1.56'", StringComparison.Ordinal));
+        AssertTrue(workflowYml.Contains("xmake build -v ocgcore ocgcore-wasm", StringComparison.Ordinal));
+        AssertTrue(workflowYml.Contains("node wasm/smoke-test.mjs", StringComparison.Ordinal));
+        AssertTrue(workflowYml.Contains("xmake pack-wasm", StringComparison.Ordinal));
+        AssertTrue(workflowYml.Contains("YGOProSharp.Native-wasm", StringComparison.Ordinal));
+
+        AssertTrue(File.Exists(Path.Combine(wasmDir, "index.d.ts")));
+        AssertTrue(File.Exists(Path.Combine(wasmDir, "package.json")));
+        AssertTrue(File.Exists(Path.Combine(wasmDir, "smoke-test.mjs")));
+        AssertTrue(entryCpp.Contains("static_assert(sizeof(card_data) == 80", StringComparison.Ordinal));
+        AssertTrue(wrapperMjs.Contains("CARD_DATA_SIZE = 80", StringComparison.Ordinal));
+        AssertTrue(wrapperMjs.Contains("createOcgCoreRuntime", StringComparison.Ordinal));
+
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"ygp_wasm_pack_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            byte[] validWasmHeader = [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
+            byte[] validArHeader = "!<arch>\n"u8.ToArray();
+
+            // 2. 在隔离临时工程中验证 dotnet pack：打入 runtimes/browser-wasm/native/libocgcore.a，且不把 wasm/ 泄漏进 NuGet
+            string tempPackProjDir = Path.Combine(tempRoot, "YGOProSharp.Native");
+            Directory.CreateDirectory(Path.Combine(tempPackProjDir, "msbuild"));
+            Directory.CreateDirectory(Path.Combine(tempPackProjDir, "lib", "browser-wasm"));
+            Directory.CreateDirectory(Path.Combine(tempPackProjDir, "wasm", "dist"));
+            File.Copy(Path.Combine(repoRoot, "LICENSE"), Path.Combine(tempRoot, "LICENSE"));
+            File.Copy(Path.Combine(nativeDir, "YGOProSharp.Native.csproj"), Path.Combine(tempPackProjDir, "YGOProSharp.Native.csproj"));
+            File.Copy(Path.Combine(nativeDir, "README.md"), Path.Combine(tempPackProjDir, "README.md"));
+            File.Copy(Path.Combine(nativeDir, "msbuild", "YGOProSharp.Native.targets"), Path.Combine(tempPackProjDir, "msbuild", "YGOProSharp.Native.targets"));
+            File.WriteAllBytes(Path.Combine(tempPackProjDir, "lib", "browser-wasm", "libocgcore.a"), validArHeader);
+            File.WriteAllText(Path.Combine(tempPackProjDir, "wasm", "dist", "ocgcore.mjs"), "export default async function() { return {}; }\n");
+            File.WriteAllBytes(Path.Combine(tempPackProjDir, "wasm", "dist", "ocgcore.wasm"), validWasmHeader);
+
+            string nugetOutDir = Path.Combine(tempRoot, "nuget");
+            using (System.Diagnostics.Process packProc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "dotnet",
+                Arguments = $"pack \"{Path.Combine(tempPackProjDir, "YGOProSharp.Native.csproj")}\" -c Release -o \"{nugetOutDir}\"",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            })!)
+            {
+                string stdout = packProc.StandardOutput.ReadToEnd();
+                string stderr = packProc.StandardError.ReadToEnd();
+                packProc.WaitForExit();
+                if (packProc.ExitCode != 0)
+                    throw new InvalidOperationException($"dotnet pack failed ({packProc.ExitCode}): {stdout}\n{stderr}");
+            }
+
+            string? nupkgPath = Directory.EnumerateFiles(nugetOutDir, "YGOProSharp.Native.*.nupkg").FirstOrDefault();
+            AssertTrue(nupkgPath is not null && File.Exists(nupkgPath));
+
+            using (ZipArchive nupkg = ZipFile.OpenRead(nupkgPath!))
+            {
+                HashSet<string> entryNames = nupkg.Entries.Select(static e => e.FullName.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                AssertTrue(entryNames.Contains("build/YGOProSharp.Native.targets"));
+                AssertTrue(entryNames.Contains("buildTransitive/YGOProSharp.Native.targets"));
+                AssertTrue(entryNames.Contains("runtimes/browser-wasm/native/libocgcore.a"));
+                AssertFalse(entryNames.Any(static e => e.StartsWith("wasm/", StringComparison.OrdinalIgnoreCase)));
+                AssertFalse(entryNames.Any(static e => e.Contains("ocgcore.wasm", StringComparison.OrdinalIgnoreCase)));
+            }
+
+            // 3. 若当前环境已安装 xmake，端到端实测 xmake pack-wasm 生成 ocgcore-wasm.zip，并校验魔数拦截
+            if (TryFindExecutableOnPath("xmake") is string xmakeExe &&
+                File.Exists(Path.Combine(nativeDir, "ygopro-core", "ocgapi.h")))
+            {
+                string fakeDistRoot = Path.Combine(tempPackProjDir, "wasm", "dist");
+                string fakeLibRoot = Path.Combine(tempPackProjDir, "lib");
+                string wasmOutDir = Path.Combine(tempRoot, "wasm_out");
+
+                using (System.Diagnostics.Process xmProc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = xmakeExe,
+                    Arguments = $"pack-wasm -P \"{nativeDir}\" --skip-build --distroot=\"{fakeDistRoot}\" --libroot=\"{fakeLibRoot}\" -o \"{wasmOutDir}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                })!)
+                {
+                    string stdout = xmProc.StandardOutput.ReadToEnd();
+                    string stderr = xmProc.StandardError.ReadToEnd();
+                    xmProc.WaitForExit();
+                    if (xmProc.ExitCode != 0)
+                        throw new InvalidOperationException($"xmake pack-wasm failed ({xmProc.ExitCode}): {stdout}\n{stderr}");
+                }
+
+                string wasmZipPath = Path.Combine(wasmOutDir, "ocgcore-wasm.zip");
+                AssertTrue(File.Exists(wasmZipPath));
+
+                using (ZipArchive wasmZip = ZipFile.OpenRead(wasmZipPath))
+                {
+                    HashSet<string> zipEntries = wasmZip.Entries.Select(static e => e.FullName.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    AssertTrue(zipEntries.Contains("dist/ocgcore.mjs"));
+                    AssertTrue(zipEntries.Contains("dist/ocgcore.wasm"));
+                    AssertTrue(zipEntries.Contains("index.mjs"));
+                    AssertTrue(zipEntries.Contains("index.d.ts"));
+                    AssertTrue(zipEntries.Contains("package.json"));
+                    AssertTrue(zipEntries.Contains("include/ocgapi.h"));
+                    AssertTrue(zipEntries.Contains("include/card_data.h"));
+                    AssertTrue(zipEntries.Contains("include/common.h"));
+                    AssertTrue(zipEntries.Contains("browser-wasm/libocgcore.a"));
+                }
+
+                // 故意破坏 ocgcore.wasm 魔数，验证 pack-wasm 必须报错拦截
+                File.WriteAllBytes(Path.Combine(fakeDistRoot, "ocgcore.wasm"), [0x7F, 0x45, 0x4C, 0x46, 0x02, 0x01, 0x01, 0x00]);
+                using (System.Diagnostics.Process badWasmProc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = xmakeExe,
+                    Arguments = $"pack-wasm -P \"{nativeDir}\" --skip-build --distroot=\"{fakeDistRoot}\" --libroot=\"{fakeLibRoot}\" -o \"{Path.Combine(tempRoot, "bad_wasm")}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                })!)
+                {
+                    _ = badWasmProc.StandardOutput.ReadToEnd();
+                    _ = badWasmProc.StandardError.ReadToEnd();
+                    badWasmProc.WaitForExit();
+                    AssertTrue(badWasmProc.ExitCode != 0);
+                }
+
+                // 恢复合法 wasm 魔数，故意破坏 libocgcore.a 归档头，验证 pack-wasm 必须报错拦截
+                File.WriteAllBytes(Path.Combine(fakeDistRoot, "ocgcore.wasm"), validWasmHeader);
+                File.WriteAllBytes(Path.Combine(fakeLibRoot, "browser-wasm", "libocgcore.a"), "NOT_AN_ARCHIVE"u8.ToArray());
+                using (System.Diagnostics.Process badArProc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = xmakeExe,
+                    Arguments = $"pack-wasm -P \"{nativeDir}\" --skip-build --distroot=\"{fakeDistRoot}\" --libroot=\"{fakeLibRoot}\" -o \"{Path.Combine(tempRoot, "bad_ar")}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                })!)
+                {
+                    _ = badArProc.StandardOutput.ReadToEnd();
+                    _ = badArProc.StandardError.ReadToEnd();
+                    badArProc.WaitForExit();
+                    AssertTrue(badArProc.ExitCode != 0);
+                }
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                try { Directory.Delete(tempRoot, recursive: true); } catch { }
+            }
+        }
+    }
+
     private static string FindRepoRoot()
     {
         DirectoryInfo? current = new(AppContext.BaseDirectory);

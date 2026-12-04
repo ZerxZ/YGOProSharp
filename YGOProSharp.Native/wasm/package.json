@@ -1,0 +1,27 @@
+{
+  "name": "@ygoprosharp/ocgcore-wasm",
+  "version": "0.1.0",
+  "description": "WebAssembly (Emscripten ESM) build of Fluorohydride/ygopro-core (ocgcore) with Lua 5.4.8 for browsers, Web Workers, and Node.js.",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs"
+    },
+    "./raw": {
+      "import": "./dist/ocgcore.mjs"
+    },
+    "./wasm": "./dist/ocgcore.wasm"
+  },
+  "files": [
+    "index.mjs",
+    "index.d.ts",
+    "dist/ocgcore.mjs",
+    "dist/ocgcore.wasm",
+    "include"
+  ],
+  "license": "MIT"
+}

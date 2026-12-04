@@ -72,8 +72,11 @@ public sealed unsafe class NativeDuelFactory : IDuelFactory
         if (nativeHandle == IntPtr.Zero)
             throw new InvalidOperationException("Could not create native duel. Ensure YGOProSharp.Native runtime assets are available.");
 
-        NativeDuelSession session = new(_runtime, new DuelHandle(nativeHandle));
+        DuelHandle handle = new(nativeHandle);
+        NativeDuelSession session = new(_runtime, handle);
         _runtime.Register(session);
+        // 在任何卡牌脚本与外部 PreloadScript 加载前，每局仅执行一次极低开销的 Lua 硬化引导
+        _runtime.ApplyDuelHardening(handle);
         return session;
     }
 

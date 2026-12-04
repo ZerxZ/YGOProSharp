@@ -27,6 +27,7 @@ public sealed unsafe class NativeOcgRuntime : IOcgRuntime
 
     private OcgRuntimeOptions? _options;
     private IntPtr _scriptBuffer;
+    private bool _loadingInternalHardening;
 
     public NativeOcgRuntime()
     {
@@ -36,6 +37,8 @@ public sealed unsafe class NativeOcgRuntime : IOcgRuntime
     public IDuelFactory DuelFactory => _duelFactory;
 
     internal bool IsInitialized => _options is not null;
+
+    internal bool EnableLuaHardening => _options?.EnableLuaHardening ?? true;
 
     /// <summary>
     /// 向 ocgcore 注册托管 provider，并为后续 duel session 准备 callback 状态。
@@ -183,12 +186,50 @@ public sealed unsafe class NativeOcgRuntime : IOcgRuntime
         return code;
     }
 
+    internal void ApplyDuelHardening(DuelHandle handle)
+    {
+        if (!EnableLuaHardening || _scriptBuffer == IntPtr.Zero)
+            return;
+
+        _loadingInternalHardening = true;
+        try
+        {
+            _ = OcgCoreImports.PreloadScript(handle, OcgScriptSecurity.InternalYgoHardeningScriptName);
+        }
+        finally
+        {
+            _loadingInternalHardening = false;
+        }
+    }
+
     private IntPtr OnScriptReader(string scriptName, int* length)
     {
         if (_scriptBuffer == IntPtr.Zero || _options is null)
             return IntPtr.Zero;
 
+        // 仅在宿主内部建局硬化阶段放行内置静态硬化引导脚本，外部脚本请求一律拒绝该保留名
+        if (string.Equals(scriptName, OcgScriptSecurity.InternalYgoHardeningScriptName, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!_loadingInternalHardening)
+                return IntPtr.Zero;
+
+            ReadOnlySpan<byte> bootstrap = OcgScriptSecurity.YgoHardeningBootstrapLuaUtf8.Span;
+            if ((nuint)bootstrap.Length > ScriptBufferSize)
+                return IntPtr.Zero;
+
+            bootstrap.CopyTo(new Span<byte>((void*)_scriptBuffer, bootstrap.Length));
+            *length = bootstrap.Length;
+            return _scriptBuffer;
+        }
+
+        if (!OcgScriptSecurity.IsSafeLuaScriptName(scriptName, requireLuaExtension: false))
+            return IntPtr.Zero;
+
         if (!_options.ScriptProvider.TryGetScript(scriptName, out byte[] script))
+            return IntPtr.Zero;
+
+        // O(1)/SIMD 载荷预检：在进入 native Lua 加载器前拦截二进制字节码（0x1B）、内嵌 NUL 与超限载荷
+        if (!OcgScriptSecurity.IsSafeLuaScriptPayload(script, out _))
             return IntPtr.Zero;
 
         if ((nuint)script.Length > ScriptBufferSize)

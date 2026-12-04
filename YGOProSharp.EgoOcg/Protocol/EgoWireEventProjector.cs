@@ -1,0 +1,176 @@
+using YGOProSharp.Abstractions.Ocg.Enums;
+using YGOProSharp.EgoOcg.Core;
+using YGOProSharp.EgoOcg.Engine;
+
+namespace YGOProSharp.EgoOcg.Protocol;
+
+/// <summary>
+/// 边缘线协议投影器：将核心引擎发射的强类型 <see cref="EgoDuelEvent"/> 无损投影为
+/// YGOPro 原始字节流与 EDOPro 分帧流（消费 Roslyn 生成的 <see cref="IEgoWireMessage"/> 结构体）。
+/// </summary>
+public sealed class EgoWireEventProjector(EgoMessageBuffer buffer)
+{
+    public void Project(EgoDuelEvent duelEvent)
+    {
+        switch (duelEvent)
+        {
+            case EgoTurnStartedEvent e:
+                buffer.WriteNewTurn(e.TurnPlayer);
+                break;
+
+            case EgoPhaseChangedEvent e:
+                buffer.WriteNewPhase(e.Phase);
+                break;
+
+            case EgoDeckShuffledEvent e:
+                buffer.WriteShuffleDeck(e.Player);
+                break;
+
+            case EgoCardsDrawnEvent e:
+                buffer.WriteDraw(e.Player, e.Cards);
+                break;
+
+            case EgoCardMovedEvent e:
+                buffer.WriteMove(e.Card, e.PreviousInfoLocation, e.CurrentInfoLocation, e.Reason);
+                break;
+
+            case EgoPositionChangedEvent e:
+                buffer.WritePosChange(e.Card, e.PreviousPosition, e.CurrentPosition);
+                break;
+
+            case EgoCardSetEvent e:
+                buffer.WriteSet(e.Card);
+                break;
+
+            case EgoCardSummonedEvent e:
+                buffer.WriteSummoning(e.SummonMessage, e.Card);
+                buffer.WriteEmpty(e.SummonMessage switch
+                {
+                    GameMessage.SpSummoning => GameMessage.SpSummoned,
+                    GameMessage.FlipSummoning => GameMessage.FlipSummoned,
+                    _ => GameMessage.Summoned
+                });
+                break;
+
+            case EgoLifePointsChangedEvent e:
+                switch (e.Kind)
+                {
+                    case EgoLpChangeKind.Damage:
+                        buffer.WriteDamage(e.Player, e.Amount);
+                        break;
+                    case EgoLpChangeKind.Recover:
+                        buffer.WriteRecover(e.Player, e.Amount);
+                        break;
+                    case EgoLpChangeKind.PayCost:
+                        buffer.WritePayLpCost(e.Player, e.Amount);
+                        break;
+                    case EgoLpChangeKind.Set:
+                        buffer.WriteLpUpdate(e.Player, e.CurrentLifePoints);
+                        break;
+                }
+                break;
+
+            case EgoChainLinkAddedEvent e:
+                buffer.WriteChaining(e.Link);
+                buffer.WriteChainByte(GameMessage.Chained, (byte)e.Link.ChainNumber);
+                break;
+
+            case EgoChainStepEvent e:
+                buffer.WriteChainByte(e.StepMessage, (byte)e.ChainNumber);
+                break;
+
+            case EgoChainEndedEvent:
+                buffer.WriteEmpty(GameMessage.ChainEnd);
+                break;
+
+            case EgoAttackAnnouncedEvent e:
+                buffer.WriteAttack(e.Attacker, e.Target);
+                break;
+
+            case EgoBattleCalculatedEvent e:
+                buffer.WriteBattle(
+                    e.Attacker, e.AttackerAttack, e.AttackerDefense, e.AttackerDestroyed,
+                    e.Defender, e.DefenderAttack, e.DefenderDefense, e.DefenderDestroyed);
+                break;
+
+            case EgoDamageStepEvent e:
+                buffer.WriteEmpty(e.IsStart ? GameMessage.DamageStepStart : GameMessage.DamageStepEnd);
+                break;
+
+            case EgoPromptIssuedEvent e:
+                ProjectPrompt(e.Prompt);
+                break;
+
+            case EgoRetryEvent:
+                buffer.WriteRetry();
+                break;
+
+            case EgoDuelEndedEvent e:
+                buffer.WriteWin(e.Winner, e.Reason);
+                break;
+        }
+    }
+
+    private void ProjectPrompt(EgoPendingPrompt prompt)
+    {
+        switch (prompt)
+        {
+            case EgoIdlePrompt idle:
+                buffer.WriteSelectIdleCmd(idle);
+                break;
+
+            case EgoBattlePrompt battle:
+                buffer.WriteSelectBattleCmd(battle);
+                break;
+
+            case EgoChainPrompt chain:
+                buffer.WriteSelectChain(chain.Player, chain.Candidates);
+                break;
+
+            case EgoTributePrompt tribute:
+                buffer.WriteSelectCard(
+                    tribute.Player,
+                    cancelable: true,
+                    min: (byte)tribute.RequiredCount,
+                    max: (byte)tribute.RequiredCount,
+                    tribute.Candidates,
+                    GameMessage.SelectTribute);
+                break;
+
+            case EgoAttackTargetPrompt attackTarget:
+                buffer.WriteSelectCard(
+                    attackTarget.Player,
+                    cancelable: true,
+                    min: 1,
+                    max: 1,
+                    attackTarget.Candidates,
+                    GameMessage.SelectCard);
+                break;
+
+            case EgoCardSelectPrompt selectCard:
+                buffer.WriteSelectCard(
+                    selectCard.Player,
+                    selectCard.Cancelable,
+                    (byte)selectCard.MinCount,
+                    (byte)selectCard.MaxCount,
+                    selectCard.Candidates,
+                    GameMessage.SelectCard);
+                break;
+
+            case EgoYesNoPrompt yesNo:
+                buffer.WriteSelectYesNo(yesNo.Player, yesNo.Description);
+                break;
+
+            case EgoOptionPrompt option:
+                uint[] descs = new uint[option.Options.Count];
+                for (int i = 0; i < descs.Length; i++)
+                    descs[i] = (uint)(i + 1);
+                buffer.WriteSelectOption(option.Player, descs);
+                break;
+
+            case EgoPositionPrompt pos:
+                buffer.WriteSelectPosition(pos.Player, pos.Card.Code, pos.AllowedPositions);
+                break;
+        }
+    }
+}

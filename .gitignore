@@ -56,6 +56,13 @@ YGOProSharp.Native/.deps/
 YGOProSharp.Native/lua_src/
 YGOProSharp.Native/ygopro-core/
 
+# Optional EDOPro native module (AGPL-3.0-or-later: never commit upstream source or compiled binaries)
+YGOProSharp.Native.Edo/.xmake/
+YGOProSharp.Native.Edo/build/
+YGOProSharp.Native.Edo/.deps/
+YGOProSharp.Native.Edo/ygopro-core/
+YGOProSharp.Native.Edo/lib/
+
 # Optional old local dependency dirs
 lua_src/
 ygopro-core/

@@ -105,10 +105,41 @@ public sealed class ZipArchiveScriptProvider : IScriptProvider, IDisposable
                 return false;
             }
 
+            if (entry.Length < 0 || entry.Length > OcgScriptSecurity.MaxScriptBytes)
+            {
+                script = [];
+                return false;
+            }
+
             using Stream stream = entry.Open();
-            using MemoryStream ms = new();
-            stream.CopyTo(ms);
-            script = ms.ToArray();
+            int initialCapacity = entry.Length > 0 ? (int)Math.Min(entry.Length, OcgScriptSecurity.MaxScriptBytes) : 4096;
+            using MemoryStream ms = new(initialCapacity);
+            byte[] buffer = new byte[Math.Min(16 * 1024, OcgScriptSecurity.MaxScriptBytes)];
+            int totalRead = 0;
+            while (true)
+            {
+                int read = stream.Read(buffer, 0, buffer.Length);
+                if (read <= 0)
+                    break;
+
+                totalRead += read;
+                if (totalRead > OcgScriptSecurity.MaxScriptBytes)
+                {
+                    script = [];
+                    return false;
+                }
+
+                ms.Write(buffer, 0, read);
+            }
+
+            byte[] bytes = ms.ToArray();
+            if (!OcgScriptSecurity.IsSafeLuaScriptPayload(bytes, out _))
+            {
+                script = [];
+                return false;
+            }
+
+            script = bytes;
             return true;
         }
     }

@@ -121,6 +121,19 @@ remain with their respective authors.
     License: Apache License 2.0 (@heroui/react, @heroui/styles) / Apache License 2.0 (Adobe React Aria) / MIT License (@heroui/react-mcp)
     Copyright (c) HeroUI Inc. and Adobe Inc.
 
+17. edo9300/ygopro-core (optional EDOPro / Project Ignis OCG core support)
+    Source: https://github.com/edo9300/ygopro-core
+    Role: optional on-demand native/WebAssembly build target (ocgcore_edo) referenced by YGOProSharp.Native.Edo and YGOProSharp.NativeApi.Edo; upstream source and compiled binaries are NOT vendored in this MIT repository
+    License: GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)
+    Copyright (c) 2019-2026 Edoardo Lolletti (edo9300) and contributors
+    Note: Building, linking, or distributing compiled ocgcore_edo artifacts or services linking against them is subject to AGPL-3.0-or-later obligations.
+
+18. EraScript (optional typed Lua superset compiler & pure-C# LuaCSharp sandbox runtime for YGOProSharp.EgoOcg)
+    Source: https://github.com/ZerxZ/EraScript
+    Role: optional conditional script compiler/runtime integration (EraScript / EraScript.Runtime, plus transitive MIT libraries Lua-CSharp by nuskey8 and Pidgin by Benjamin Hodgson) for compiling and executing .ers and .lua card scripts in YGOProSharp.EgoOcg with zero native DLLs
+    License: MIT License
+    Copyright (c) 2026 EraScript Contributors, nuskey8 (Lua-CSharp), Benjamin Hodgson (Pidgin)
+
 YGOProSharp is an experimental AI-assisted adaptation and refactoring project.
 It does not imply endorsement by the upstream projects and does not guarantee
 compatibility with upstream clients, scripts, databases, or runtime behavior.

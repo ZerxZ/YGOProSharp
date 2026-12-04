@@ -1018,4 +1018,139 @@ public sealed class ServerAndRoomTests
         await Task.CompletedTask;
     }
 
+    [Fact]
+    public async Task UntimedRoomWithTimerZeroOmitsTimeLimitAndDoesNotTimeoutAsync()
+    {
+        List<Card> cards = new();
+        for (int i = 1; i <= 20; i++)
+            cards.Add(TestCard(2000 + i));
+        ICardRepository repo = TestRepository(cards.ToArray());
+
+        InMemoryScriptProvider stubScripts = new();
+        stubScripts.RegisterText("constant.lua", "-- stub");
+        stubScripts.RegisterText("utility.lua", "-- stub");
+        stubScripts.RegisterText("procedure.lua", "-- stub");
+
+        using NativeOcgRuntime runtime = new();
+        runtime.Initialize(new OcgRuntimeOptions(".", "script", "cards.cdb", new RepositoryCardDataProvider(repo), stubScripts));
+
+        CoreServer server = new(runtime.DuelFactory, repo, new ServerOptions
+        {
+            EnableNetworkListener = false,
+            EnableMultiRoom = true,
+            EnableChatCommands = true,
+            Game = new GameOptions
+            {
+                Banlist = -1,
+                DeckRules = new DeckRules(MainDeckMinSize: 10, MainDeckMaxSize: 40)
+            }
+        });
+        server.StartEmbedded();
+
+        // 1. TM0 房间口令解析为 GameTimer=0（不限时）
+        ParsedRoomPassword parsed = server.PasswordParser.Parse("TM0,RDM#Untimed01");
+        AssertEqual(0, parsed.Overrides.GameTimer!.Value);
+
+        Game untimedRoom = server.CreateRoom("Untimed01", parsed.ApplyTo(server.Options.Game) with { ChaosMainDeckSize = 15 });
+        AssertEqual(0, untimedRoom.Timer);
+        AssertFalse(untimedRoom.IsTimerEnabled);
+
+        YGOClient p0 = server.ConnectLocalClient();
+        YGOClient p1 = server.ConnectLocalClient();
+        int untimedTimeLimitPackets = 0;
+        short? joinGameTimeLimit = null;
+        List<string> p0Chats = new();
+
+        p0.PacketReceivedRaw += pkt =>
+        {
+            if (pkt.Length == 0)
+                return;
+            PacketReader r = new(pkt.Span);
+            StocMessage stoc = (StocMessage)r.ReadByte();
+            if (stoc == StocMessage.TimeLimit)
+            {
+                untimedTimeLimitPackets++;
+            }
+            else if (stoc == StocMessage.JoinGame && pkt.Length >= 21)
+            {
+                joinGameTimeLimit = BinaryPrimitives.ReadInt16LittleEndian(pkt.Span.Slice(19, 2));
+            }
+            else if (stoc == StocMessage.Chat)
+            {
+                r.ReadInt16();
+                p0Chats.Add(r.ReadUnicodeAutoLength(256));
+            }
+        };
+
+        SendPlayerJoin(p0, "UntimedA", "Untimed01");
+        SendPlayerJoin(p1, "UntimedB", "Untimed01");
+        PumpServerAndClients(server, p0, p1);
+        AssertEqual(0, joinGameTimeLimit ?? -1);
+
+        // 验证 /rules 与 /timer 聊天命令在 Timer=0 时展示“不限时”
+        SendChat(p0, "/timer");
+        SendChat(p0, "/rules");
+        PumpServerAndClients(server, p0, p1);
+        AssertTrue(p0Chats.Any(m => m.Contains("不限时")));
+
+        // 开局进入 Duel，验证不下发 StocMessage.TimeLimit 且超过 1 秒后 TimeTick 不会判超时投降
+        SendSimpleCtos(p0, CtosMessage.HsReady);
+        SendSimpleCtos(p1, CtosMessage.HsReady);
+        PumpServerAndClients(server, p0, p1);
+        SendSimpleCtos(p0, CtosMessage.HsStart);
+        PumpServerAndClients(server, p0, p1);
+        SendByteCtos(p0, CtosMessage.HandResult, 2);
+        SendByteCtos(p1, CtosMessage.HandResult, 1);
+        PumpServerAndClients(server, p0, p1);
+        SendByteCtos(p0, CtosMessage.TpResult, 1);
+        PumpServerAndClients(server, p0, p1);
+
+        AssertEqual((int)GameState.Duel, (int)untimedRoom.State);
+        AssertEqual(0, untimedTimeLimitPackets);
+
+        await Task.Delay(1150);
+        untimedRoom.TimeTick();
+        PumpServerAndClients(server, p0, p1);
+
+        AssertEqual((int)GameState.Duel, (int)untimedRoom.State);
+        AssertEqual(0, untimedTimeLimitPackets);
+
+        // 2. 对照验证：正数 Timer 房间仍正常下发 StocMessage.TimeLimit
+        Game timedRoom = server.CreateRoom("Timed01", server.Options.Game with
+        {
+            GameTimer = 120,
+            RandomDeck = RandomDeckMode.MirrorRandom,
+            ChaosMainDeckSize = 15
+        });
+        AssertTrue(timedRoom.IsTimerEnabled);
+
+        YGOClient q0 = server.ConnectLocalClient();
+        YGOClient q1 = server.ConnectLocalClient();
+        int timedTimeLimitPackets = 0;
+        q0.PacketReceivedRaw += pkt =>
+        {
+            if (pkt.Length > 0 && (StocMessage)pkt.Span[0] == StocMessage.TimeLimit)
+                timedTimeLimitPackets++;
+        };
+
+        SendPlayerJoin(q0, "TimedA", "Timed01");
+        SendPlayerJoin(q1, "TimedB", "Timed01");
+        PumpServerAndClients(server, q0, q1);
+        SendSimpleCtos(q0, CtosMessage.HsReady);
+        SendSimpleCtos(q1, CtosMessage.HsReady);
+        PumpServerAndClients(server, q0, q1);
+        SendSimpleCtos(q0, CtosMessage.HsStart);
+        PumpServerAndClients(server, q0, q1);
+        SendByteCtos(q0, CtosMessage.HandResult, 2);
+        SendByteCtos(q1, CtosMessage.HandResult, 1);
+        PumpServerAndClients(server, q0, q1);
+        SendByteCtos(q0, CtosMessage.TpResult, 1);
+        PumpServerAndClients(server, q0, q1);
+
+        AssertEqual((int)GameState.Duel, (int)timedRoom.State);
+        AssertTrue(timedTimeLimitPackets > 0);
+
+        server.Stop();
+    }
+
 }

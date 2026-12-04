@@ -39,7 +39,7 @@
         <RepositoryUrl>https://github.com/ZerxZ/YGOProSharp</RepositoryUrl>
         <RepositoryType>git</RepositoryType>
 
-        <PackageTags>YGOPro;YGOProSharp;OCGCore;ygopro-core;native;Android;android-arm64</PackageTags>
+        <PackageTags>YGOPro;YGOProSharp;OCGCore;ygopro-core;native;Android;android-arm64;WebAssembly;WASM;browser-wasm</PackageTags>
 
         <PackageReadmeFile>README.md</PackageReadmeFile>
         <PackageLicenseFile>LICENSE</PackageLicenseFile>
@@ -67,6 +67,7 @@
         <None Remove="ygopro-core\**" />
         <None Remove="plugins\**" />
         <None Remove="msbuild\**" />
+        <None Remove="wasm\**" />
     </ItemGroup>
 
     <ItemGroup>
@@ -114,6 +115,7 @@
         <Compile Remove="ygopro-core\**" />
         <Compile Remove="plugins\**" />
         <Compile Remove="msbuild\**" />
+        <Compile Remove="wasm\**" />
     </ItemGroup>
 
     <ItemGroup>
@@ -123,6 +125,7 @@
         <EmbeddedResource Remove="ygopro-core\**" />
         <EmbeddedResource Remove="plugins\**" />
         <EmbeddedResource Remove="msbuild\**" />
+        <EmbeddedResource Remove="wasm\**" />
     </ItemGroup>
 
 </Project>

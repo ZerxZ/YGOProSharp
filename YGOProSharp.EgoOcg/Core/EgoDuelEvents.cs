@@ -1,0 +1,45 @@
+using YGOProSharp.Abstractions.Ocg.Enums;
+using YGOProSharp.EgoOcg.Engine;
+
+namespace YGOProSharp.EgoOcg.Core;
+
+public enum EgoLpChangeKind
+{
+    Damage,
+    Recover,
+    PayCost,
+    Set
+}
+
+/// <summary>
+/// EgoOcg v2 强类型不可变领域事件基类：
+/// 核心引擎仅发射领域事件，彻底解耦具体线协议格式（YGOPro 裸流 / EDOPro 分帧 / Web / MCP / 回放均可独立消费）。
+/// </summary>
+public abstract record EgoDuelEvent;
+
+public sealed record EgoTurnStartedEvent(int TurnNumber, int TurnPlayer) : EgoDuelEvent;
+public sealed record EgoPhaseChangedEvent(DuelPhase Phase) : EgoDuelEvent;
+public sealed record EgoDeckShuffledEvent(int Player) : EgoDuelEvent;
+public sealed record EgoCardsDrawnEvent(int Player, IReadOnlyList<EgoCard> Cards) : EgoDuelEvent;
+public sealed record EgoCardMovedEvent(EgoCard Card, uint PreviousInfoLocation, uint CurrentInfoLocation, EgoReason Reason) : EgoDuelEvent;
+public sealed record EgoPositionChangedEvent(EgoCard Card, CardPosition PreviousPosition, CardPosition CurrentPosition) : EgoDuelEvent;
+public sealed record EgoCardSetEvent(EgoCard Card) : EgoDuelEvent;
+public sealed record EgoCardSummonedEvent(EgoCard Card, GameMessage SummonMessage) : EgoDuelEvent;
+public sealed record EgoLifePointsChangedEvent(int Player, int Amount, int CurrentLifePoints, EgoLpChangeKind Kind) : EgoDuelEvent;
+public sealed record EgoChainLinkAddedEvent(EgoChainLink Link) : EgoDuelEvent;
+public sealed record EgoChainStepEvent(GameMessage StepMessage, int ChainNumber) : EgoDuelEvent;
+public sealed record EgoChainEndedEvent() : EgoDuelEvent;
+public sealed record EgoAttackAnnouncedEvent(EgoCard Attacker, EgoCard? Target) : EgoDuelEvent;
+public sealed record EgoBattleCalculatedEvent(
+    EgoCard Attacker,
+    int AttackerAttack,
+    int AttackerDefense,
+    bool AttackerDestroyed,
+    EgoCard? Defender,
+    int DefenderAttack,
+    int DefenderDefense,
+    bool DefenderDestroyed) : EgoDuelEvent;
+public sealed record EgoDamageStepEvent(bool IsStart) : EgoDuelEvent;
+public sealed record EgoPromptIssuedEvent(EgoPendingPrompt Prompt) : EgoDuelEvent;
+public sealed record EgoRetryEvent() : EgoDuelEvent;
+public sealed record EgoDuelEndedEvent(int Winner, EgoWinReason Reason) : EgoDuelEvent;

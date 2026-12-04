@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+        <LangVersion>14.0</LangVersion>
+        <TargetFramework>net10.0</TargetFramework>
+        <!-- 自动探测同级 EraScript 仓库（可通过 -p:EraScriptRepoRoot=... 指定路径，或 -p:EnableLocalEraScript=false 关闭以兼容独立 CI 构建） -->
+        <EnableLocalEraScript Condition="'$(EnableLocalEraScript)' == ''">true</EnableLocalEraScript>
+        <EraScriptRepoRoot Condition="'$(EraScriptRepoRoot)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\EraScript'))</EraScriptRepoRoot>
+        <HasLocalEraScript Condition="'$(EnableLocalEraScript)' == 'true' and Exists('$(EraScriptRepoRoot)\src\EraScript\EraScript.csproj') and Exists('$(EraScriptRepoRoot)\src\EraScript.Runtime\EraScript.Runtime.csproj')">true</HasLocalEraScript>
+        <DefineConstants Condition="'$(HasLocalEraScript)' == 'true'">$(DefineConstants);EGOCG_HAS_ERASCRIPT</DefineConstants>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\YGOProSharp.Abstractions\YGOProSharp.Abstractions.csproj" />
+        <ProjectReference Include="..\YGOProSharp.Generators\YGOProSharp.Generators.csproj"
+                          OutputItemType="Analyzer"
+                          ReferenceOutputAssembly="false" />
+    </ItemGroup>
+
+    <ItemGroup Condition="'$(HasLocalEraScript)' == 'true'">
+        <ProjectReference Include="$(EraScriptRepoRoot)\src\EraScript\EraScript.csproj" />
+        <ProjectReference Include="$(EraScriptRepoRoot)\src\EraScript.Runtime\EraScript.Runtime.csproj" />
+    </ItemGroup>
+
+</Project>
