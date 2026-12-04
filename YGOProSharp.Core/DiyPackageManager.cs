@@ -2835,6 +2835,12 @@ public sealed partial class DiyPackageManager
         {
             foreach (string luaFile in Directory.EnumerateFiles(scriptDir, "*.lua", SearchOption.AllDirectories))
             {
+                if (OcgScriptSecurity.IsProtectedCoreScriptFileName(luaFile))
+                {
+                    errors.Add($"{Path.GetFileName(luaFile)}: DIY package cannot override protected core script.");
+                    continue;
+                }
+
                 LuaScriptSecurityAudit audit = AuditLuaScript(File.ReadAllBytes(luaFile));
                 if (!audit.IsSafe)
                 {

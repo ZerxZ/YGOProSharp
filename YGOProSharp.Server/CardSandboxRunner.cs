@@ -110,12 +110,19 @@ internal sealed class SandboxOverlayScriptProvider(IScriptProvider inner) : IScr
 
     public bool TryGetScript(string scriptName, out byte[] content)
     {
+        if (!OcgScriptSecurity.IsSafeLuaScriptName(scriptName, requireLuaExtension: true))
+        {
+            content = [];
+            return false;
+        }
+
         SandboxThreadOverlay? overlay = SandboxThreadOverlay.Current;
         if (overlay is not null)
         {
             string fileName = Path.GetFileName(scriptName);
-            if (overlay.Scripts.TryGetValue(fileName, out content!) ||
-                overlay.Scripts.TryGetValue(scriptName, out content!))
+            if ((overlay.Scripts.TryGetValue(fileName, out content!) ||
+                 overlay.Scripts.TryGetValue(scriptName, out content!)) &&
+                OcgScriptSecurity.IsSafeLuaScriptPayload(content, out _))
             {
                 return true;
             }
@@ -159,6 +166,7 @@ internal sealed class SandboxOverlayScriptProvider(IScriptProvider inner) : IScr
 internal static class CardSandboxRunner
 {
     private const int DummyFillerMonsterId = 99999990;
+    private const double MaxSandboxDurationMs = 2000;
 
     public static CardSandboxResult Run(IDuelFactory? duelFactory, CardSandboxRequest request)
     {
@@ -167,10 +175,28 @@ internal static class CardSandboxRunner
 
         Stopwatch sw = Stopwatch.StartNew();
 
-        // 1. 先执行静态安全审计，拦截危险 Lua 调用与非法编码
+        // 1. 先执行二进制载荷预检与静态安全审计，拦截字节码、超限载荷与危险 Lua 调用
+        byte[]? scriptBytes = null;
         if (!string.IsNullOrEmpty(request.LuaScript))
         {
-            LuaScriptSecurityAudit audit = DiyPackageManager.AuditLuaScript(request.LuaScript);
+            scriptBytes = Encoding.UTF8.GetBytes(request.LuaScript);
+            if (!OcgScriptSecurity.IsSafeLuaScriptPayload(scriptBytes, out string? payloadErr))
+            {
+                return new CardSandboxResult(
+                    Success: false,
+                    NativeExecuted: false,
+                    ElapsedMs: Math.Round(sw.Elapsed.TotalMilliseconds, 2),
+                    StaticAuditViolations: [payloadErr ?? "Unsafe Lua payload."],
+                    LuaErrors: [],
+                    ObservedMessages: [],
+                    SummonableCount: 0,
+                    SpSummonableCount: 0,
+                    ActivatableCount: 0,
+                    PostPlayer0Lp: 8000,
+                    PostPlayer1Lp: 8000);
+            }
+
+            LuaScriptSecurityAudit audit = DiyPackageManager.AuditLuaScript(scriptBytes);
             if (!audit.IsSafe)
             {
                 return new CardSandboxResult(
@@ -231,8 +257,8 @@ internal static class CardSandboxRunner
         if (singleProvider.TryGetCardData(DummyFillerMonsterId, out OcgCardData fillerOcgData))
             overlay.Cards[DummyFillerMonsterId] = fillerOcgData;
 
-        if (request.LuaScript is not null)
-            overlay.Scripts[$"c{domainCard.Id}.lua"] = Encoding.UTF8.GetBytes(request.LuaScript);
+        if (scriptBytes is not null)
+            overlay.Scripts[$"c{domainCard.Id}.lua"] = scriptBytes;
 
         List<string> luaErrors = new();
         List<string> observedMessages = new();
@@ -472,6 +498,12 @@ internal static class CardSandboxRunner
 
             for (int step = 0; step < 8 && luaErrors.Count == 0 && !idleSeen; step++)
             {
+                if (sw.Elapsed.TotalMilliseconds > MaxSandboxDurationMs)
+                {
+                    luaErrors.Add($"Sandbox execution exceeded wall-clock budget ({MaxSandboxDurationMs} ms).");
+                    break;
+                }
+
                 int res = duel.Process();
                 if (res < 0)
                     break;
@@ -483,6 +515,12 @@ internal static class CardSandboxRunner
                 duel.SetResponse((0 << 16) | 5);
                 for (int step = 0; step < 6 && luaErrors.Count == 0; step++)
                 {
+                    if (sw.Elapsed.TotalMilliseconds > MaxSandboxDurationMs)
+                    {
+                        luaErrors.Add($"Sandbox activation exceeded wall-clock budget ({MaxSandboxDurationMs} ms).");
+                        break;
+                    }
+
                     int res = duel.Process();
                     if (res != 0)
                         break;

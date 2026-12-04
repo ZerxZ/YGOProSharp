@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using YGOProSharp.Abstractions.Ocg;
 using YGOProSharp.Abstractions.Ocg.Enums;
 using YGOProSharp.EgoOcg.Core;
 using YGOProSharp.EgoOcg.Formats;
@@ -55,6 +56,7 @@ public sealed class EgoDuel : IDisposable
     internal EgoEventBus EventBus { get; }
     internal EgoInteractionGate Interactions { get; } = new();
 
+    public EgoDuelOptions Options { get; }
     public EgoDuelRuleset Ruleset { get; private set; }
     public EgoDuelFlags Flags => Ruleset.Flags;
     public int MasterRule => Ruleset.MasterRule;
@@ -81,6 +83,7 @@ public sealed class EgoDuel : IDisposable
     public EgoDuel(EgoDuelOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        Options = options;
         Ruleset = EgoDuelRuleset.From(options.Flags, options.MasterRule);
         Rng = options.Rng ?? new EgoXoshiro256Rng(DefaultRngSeed);
         _contentCatalog = options.ContentCatalog;

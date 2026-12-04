@@ -102,10 +102,12 @@ internal sealed class EgoInteractionGate
 
     public void CancelAll()
     {
+        Task? active;
         TaskCompletionSource<EgoInteractionAnswer>? tcs;
         TaskCompletionSource<EgoPendingPrompt>? waiter;
         lock (_sync)
         {
+            active = _activeTask;
             tcs = _pendingResume;
             waiter = _pendingSuspendWaiter;
             _pendingResume = null;
@@ -116,6 +118,18 @@ internal sealed class EgoInteractionGate
         }
         tcs?.TrySetCanceled();
         waiter?.TrySetCanceled();
+
+        if (active is { IsCompleted: false })
+        {
+            try
+            {
+                active.Wait(TimeSpan.FromMilliseconds(250));
+            }
+            catch
+            {
+                // 取消中的协程异常或超时均可安全忽略
+            }
+        }
     }
 
     private EgoPendingPrompt? PumpUntilSuspendOrComplete()

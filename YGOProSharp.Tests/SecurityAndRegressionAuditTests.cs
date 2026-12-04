@@ -1,5 +1,15 @@
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.EntityFrameworkCore;
 using WindBot.Game.AI.Lua;
+using YGOProSharp.Abstractions.Ocg;
+using YGOProSharp.Abstractions.Ocg.Enums;
+using YGOProSharp.EgoOcg.Core;
+using YGOProSharp.EgoOcg.Engine;
+using YGOProSharp.EgoOcg.Scripting;
+using YGOProSharp.NativeApi;
+using YGOProSharp.NativeApi.Edo;
 
 namespace YGOProSharp.Tests;
 
@@ -381,5 +391,351 @@ public sealed class SecurityAndRegressionAuditTests
         AssertFalse(retried.Success);
         AssertEqual("engine_retry", retried.StopReason ?? string.Empty);
         AssertTrue(session.GetPendingPrompt() is not null);
+    }
+
+    [Fact]
+    public void OcgScriptSecurityAndProvidersBlockBytecodeNulSizeAndCoreOverrides()
+    {
+        // 1. O(1)/SIMD 载荷校验：拒绝 \x1bLua 字节码（含带 BOM）、NUL 字节与超 1 MiB 载荷
+        byte[] rawBytecode = [0x1B, (byte)'L', (byte)'u', (byte)'a', 0x54, 0x00];
+        byte[] bomBytecode = [0xEF, 0xBB, 0xBF, 0x1B, (byte)'L', (byte)'u', (byte)'a'];
+        byte[] embeddedNul = Encoding.UTF8.GetBytes("local x = 1\0--hidden");
+        byte[] oversized = new byte[OcgScriptSecurity.MaxScriptBytes + 1];
+        Array.Fill(oversized, (byte)' ');
+
+        AssertFalse(OcgScriptSecurity.IsSafeLuaScriptPayload(rawBytecode, out _));
+        AssertFalse(OcgScriptSecurity.IsSafeLuaScriptPayload(bomBytecode, out _));
+        AssertFalse(OcgScriptSecurity.IsSafeLuaScriptPayload(embeddedNul, out _));
+        AssertFalse(OcgScriptSecurity.IsSafeLuaScriptPayload(oversized, out _));
+        AssertTrue(OcgScriptSecurity.IsSafeLuaScriptPayload("local s,id=GetID()\n"u8, out _));
+
+        // 2. DIY 静态审计升级：拦截字节码、别名 load、_ENV、破坏性 Debug、Group.__gc、FromLuaRef、string.dump 与核心表篡改
+        AssertFalse(DiyPackageManager.AuditLuaScript(rawBytecode).IsSafe);
+        AssertFalse(DiyPackageManager.AuditLuaScript("local f = load\nf('return 1')()").IsSafe);
+        AssertFalse(DiyPackageManager.AuditLuaScript("local x = _ENV['lo'..'ad']").IsSafe);
+        AssertFalse(DiyPackageManager.AuditLuaScript("Debug.ReloadFieldBegin(0)").IsSafe);
+        AssertFalse(DiyPackageManager.AuditLuaScript("Debug.AddCard(100,0,0,LOCATION_HAND,0,POS_FACEUP)").IsSafe);
+        AssertFalse(DiyPackageManager.AuditLuaScript("Group.__gc(g)").IsSafe);
+        AssertFalse(DiyPackageManager.AuditLuaScript("local c = Card.FromLuaRef(1)").IsSafe);
+        AssertFalse(DiyPackageManager.AuditLuaScript("local b = string.dump(function() end)").IsSafe);
+        AssertFalse(DiyPackageManager.AuditLuaScript("_G.Effect = Group").IsSafe);
+        AssertFalse(DiyPackageManager.AuditLuaScript("rawset(_G, 'Card', Group)").IsSafe);
+        AssertFalse(DiyPackageManager.AuditLuaScript("setmetatable(Group, Card)").IsSafe);
+        AssertFalse(DiyPackageManager.AuditLuaScript("getmetatable('').__index = nil").IsSafe);
+
+        // 合法官方卡脚本与 Debug.Message 继续零误报放行
+        AssertTrue(DiyPackageManager.AuditLuaScript(
+            "local s,id=GetID()\n" +
+            "function s.initial_effect(c)\n" +
+            "  local m = _G[\"c\"..c:GetCode()]\n" +
+            "  local t = c:GetType()\n" +
+            "  Debug.Message(\"safe\")\n" +
+            "end\n").IsSafe);
+
+        // 3. DIY 压缩包审计禁止覆写受保护底层脚本（constant.lua / utility.lua / procedure.lua）
+        using (MemoryStream badZip = new())
+        {
+            using (ZipArchive archive = new(badZip, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                ZipArchiveEntry e = archive.CreateEntry("script/utility.lua");
+                using Stream es = e.Open();
+                es.Write("-- hijacked utility\n"u8);
+            }
+            badZip.Position = 0;
+            IReadOnlyList<string> archiveErrors = DiyPackageManager.AuditArchiveEntries(badZip);
+            AssertTrue(archiveErrors.Any(static err => err.Contains("protected core script", StringComparison.OrdinalIgnoreCase)));
+        }
+
+        // 4. FileScriptProvider 与 ZipArchiveScriptProvider 拦截非 .lua、字节码与解压炸弹
+        string tempDir = Path.Combine(Path.GetTempPath(), $"ygp_sec_prov_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(tempDir, "c1001.lua"), rawBytecode);
+            File.WriteAllText(Path.Combine(tempDir, "secret.txt"), "not lua");
+            File.WriteAllText(Path.Combine(tempDir, "c1002.lua"), "local ok = true\n");
+
+            FileScriptProvider fileProvider = new([tempDir]);
+            AssertFalse(fileProvider.TryGetScript("c1001.lua", out _));
+            AssertFalse(fileProvider.TryGetScript("secret.txt", out _));
+            AssertFalse(fileProvider.TryGetScript("C:c1002.lua", out _));
+            AssertTrue(fileProvider.TryGetScript("c1002.lua", out byte[] goodBytes));
+            AssertTrue(goodBytes.Length > 0);
+
+            string zipPath = Path.Combine(tempDir, "test.ypk");
+            using (ZipArchive z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                ZipArchiveEntry eBytecode = z.CreateEntry("script/c2001.lua");
+                using (Stream s = eBytecode.Open()) s.Write(rawBytecode);
+
+                ZipArchiveEntry eBomb = z.CreateEntry("script/c2002.lua");
+                using (Stream s = eBomb.Open()) s.Write(oversized);
+
+                ZipArchiveEntry eGood = z.CreateEntry("script/c2003.lua");
+                using (Stream s = eGood.Open()) s.Write("local safe = 1\n"u8);
+            }
+
+            using ZipArchiveScriptProvider zipProvider = new(zipPath);
+            AssertFalse(zipProvider.TryGetScript("c2001.lua", out _));
+            AssertFalse(zipProvider.TryGetScript("c2002.lua", out _));
+            AssertTrue(zipProvider.TryGetScript("c2003.lua", out _));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void YgoNativeCoreHardeningBlocksBytecodeLoadTypeConfusionDebugAndDos()
+    {
+        const uint probeCode = 99110001;
+        const uint bytecodeCode = 99110002;
+
+        InMemoryScriptProvider scripts = new();
+        scripts.RegisterText("constant.lua", "EFFECT_TYPE_IGNITION = 0x0040\n");
+        scripts.RegisterText("utility.lua", "");
+        scripts.RegisterText("procedure.lua", "");
+        scripts.Register($"c{bytecodeCode}.lua", [0x1B, (byte)'L', (byte)'u', (byte)'a', 0x54, 0x00]);
+        scripts.RegisterText($"c{probeCode}.lua", """
+            function c99110001.initial_effect(c)
+                if load ~= nil then error("load not stripped") end
+                if dofile ~= nil then error("dofile not stripped") end
+                if loadfile ~= nil then error("loadfile not stripped") end
+                if collectgarbage ~= nil then error("collectgarbage not stripped") end
+                if string.dump ~= nil then error("string.dump not stripped") end
+                if Debug.ReloadFieldBegin ~= nil then error("Debug.ReloadFieldBegin not stripped") end
+                if Debug.AddCard ~= nil then error("Debug.AddCard not stripped") end
+                if Debug.SetPlayerInfo ~= nil then error("Debug.SetPlayerInfo not stripped") end
+                if Debug.ShowHint ~= nil then error("Debug.ShowHint not stripped") end
+
+                -- 必须阻断 YGOPro check_data_type 全局表篡改与 setmetatable(Group, Card) C++ 类型混淆
+                local ok1 = pcall(function() _G.Effect = Group end)
+                if ok1 then error("_G.Effect overwrite succeeded") end
+
+                local ok2 = pcall(function() rawset(_G, "Card", Group) end)
+                if ok2 then error("rawset(_G, Card) succeeded") end
+
+                local ok3 = pcall(function() setmetatable(Group, Card) end)
+                if ok3 then error("setmetatable(Group, Card) succeeded") end
+
+                if getmetatable("") ~= nil then error("string metatable exposed") end
+
+                -- 必须阻断 string.rep 内存炸弹与 Effect.UseCountLimit 42 亿次 C++ 死循环
+                local ok4 = pcall(function() return string.rep("A", 200000) end)
+                if ok4 then error("string.rep bomb not blocked") end
+
+                local e = Effect.CreateEffect(c)
+                local ok5 = pcall(function() e:UseCountLimit(0, -1) end)
+                if ok5 then error("UseCountLimit negative count not blocked") end
+
+                local ok6 = pcall(function() e:UseCountLimit(0, 999999) end)
+                if ok6 then error("UseCountLimit huge count not blocked") end
+
+                -- 正常原生对象操作与 Debug.Message 仍应完全正常
+                local g = Group.CreateGroup()
+                g:AddCard(c)
+                if g:GetCount() ~= 1 then error("normal Group ops broken") end
+                e:SetType(EFFECT_TYPE_IGNITION)
+                c:RegisterEffect(e)
+                Debug.Message("YGO_HARDENING_OK")
+            end
+            """);
+
+        SimpleSecurityCardProvider cards = new(probeCode, bytecodeCode);
+        using NativeOcgRuntime runtime = new();
+        runtime.Initialize(new OcgRuntimeOptions(".", "script", "cards.cdb", cards, scripts, enableLuaHardening: true));
+
+        List<string> logs = [];
+        using IDuelSession duel = runtime.DuelFactory.Create(0x12345678U);
+        duel.SetErrorHandler(msg => logs.Add(msg));
+        duel.InitPlayers(8000, 5, 1);
+
+        // 加载含二进制字节码的卡脚本会被托管层直接拒绝而不触发原生字节码解析
+        duel.AddCard((int)bytecodeCode, 0, CardLocation.Deck);
+        // 加载安全探针卡，验证全套开局硬化生效且无任何报错
+        duel.AddCard((int)probeCode, 0, CardLocation.Deck);
+
+        if (!logs.Contains("YGO_HARDENING_OK"))
+            throw new InvalidOperationException($"Missing YGO_HARDENING_OK. Logs: [{string.Join(" | ", logs)}]");
+        AssertFalse(logs.Any(static l => l.Contains("not stripped", StringComparison.Ordinal) ||
+                                         l.Contains("succeeded", StringComparison.Ordinal) ||
+                                         l.Contains("not blocked", StringComparison.Ordinal) ||
+                                         l.Contains("broken", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void EdoNativeCoreHardeningBlocksBytecodeGroupGcUafFromLuaRefAndDebug()
+    {
+        if (!HasLocalEdoBinary())
+            return;
+
+        const uint probeCode = 99120001;
+        List<string> logs = [];
+        byte[] rawBytecode = [0x1B, (byte)'L', (byte)'u', (byte)'a', 0x54, 0x00];
+
+        using EdoDuelSession session = EdoDuelSession.Create(new EdoDuelOptions
+        {
+            Seed = [11UL, 22UL, 33UL, 44UL],
+            Flags = EdoDuelFlags.ModeMr5,
+            EnableLuaHardening = true,
+            CardReader = code => new EdoCardData
+            {
+                Code = code,
+                Type = EdoCardType.Monster | EdoCardType.Effect,
+                Level = 4,
+                Attribute = EdoAttribute.Light,
+                Race = EdoRace.Warrior,
+                Attack = 1800,
+                Defense = 1200
+            },
+            ScriptReader = name =>
+            {
+                if (name == $"c{probeCode}.lua")
+                {
+                    return Encoding.UTF8.GetBytes("""
+                        function c99120001.initial_effect(c)
+                            if load ~= nil then error("edo load not stripped") end
+                            if string.dump ~= nil then error("edo string.dump not stripped") end
+                            if Group.__gc ~= nil then error("edo Group.__gc not stripped") end
+                            if Card.FromLuaRef ~= nil then error("edo Card.FromLuaRef not stripped") end
+                            if Effect.FromLuaRef ~= nil then error("edo Effect.FromLuaRef not stripped") end
+                            if Group.FromLuaRef ~= nil then error("edo Group.FromLuaRef not stripped") end
+                            if Duel.GetCardFromCardID ~= nil then error("edo GetCardFromCardID not stripped") end
+                            if Debug.ReloadFieldBegin ~= nil then error("edo Debug.ReloadFieldBegin not stripped") end
+                            if Debug.AddCard ~= nil then error("edo Debug.AddCard not stripped") end
+                            if Debug.SetPlayerInfo ~= nil then error("edo Debug.SetPlayerInfo not stripped") end
+
+                            local ok1 = pcall(function() _G.Effect = Group end)
+                            if ok1 then error("edo _G.Effect overwrite succeeded") end
+
+                            local ok2 = pcall(function() setmetatable(Group, Card) end)
+                            if ok2 then error("edo setmetatable(Group, Card) succeeded") end
+
+                            local ok3 = pcall(function() return string.rep("A", 200000) end)
+                            if ok3 then error("edo string.rep bomb not blocked") end
+
+                            local e = Effect.CreateEffect(c)
+                            local ok4 = pcall(function() e:UseCountLimit(0, 999999) end)
+                            if ok4 then error("edo UseCountLimit huge count not blocked") end
+
+                            -- 确认 Group 正常使用与 tostring(c)（依赖 Debug.CardToStringWrapper）仍然完好
+                            local g = Group.CreateGroup()
+                            g:AddCard(c)
+                            if #g ~= 1 then error("edo Group ops broken") end
+                            local _ = tostring(c)
+                            Debug.Message("EDO_HARDENING_OK")
+                        end
+                        """);
+                }
+                if (name == "evil_bytecode.lua")
+                    return rawBytecode;
+                return null;
+            },
+            LogHandler = (msg, _) => logs.Add(msg)
+        });
+
+        // 直接通过 LoadScript 注入二进制字节码与非法路径必须被托管层拒绝
+        AssertFalse(session.LoadScript("evil.lua", rawBytecode));
+        AssertFalse(session.LoadScript("../escape.lua", "local x = 1\n"u8));
+
+        session.AddCard(probeCode, 0, 0, EdoLocation.Deck);
+        AssertTrue(logs.Contains("EDO_HARDENING_OK"));
+        AssertFalse(logs.Any(static l => l.Contains("not stripped", StringComparison.Ordinal) ||
+                                         l.Contains("succeeded", StringComparison.Ordinal) ||
+                                         l.Contains("not blocked", StringComparison.Ordinal) ||
+                                         l.Contains("broken", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void EgoOcgHardeningBlocksForgedHandlesDebugMutationsBytecodeAndInfiniteLoops()
+    {
+        List<string> logs = [];
+        using IEgoLuaRuntime? runtime = EraScriptEgoRuntimeFactory.TryCreate();
+        using EgoDuelSession session = new(new EgoDuelOptions
+        {
+            LuaRuntime = runtime,
+            AllowDebugApi = false,
+            ScriptExecutionTimeout = TimeSpan.FromMilliseconds(150),
+            LogHandler = (msg, _) => logs.Add(msg)
+        });
+
+        // 1. 拒绝二进制字节码与非 .lua 路径
+        AssertFalse(session.Duel.LoadLegacyLuaSource("evil.lua", [0x1B, (byte)'L', (byte)'u', (byte)'a']));
+        AssertFalse(session.Duel.LoadLegacyLuaSource("not_lua.txt", "local x = 1\n"u8));
+
+        if (!EraScriptEgoRuntimeFactory.IsAvailable)
+            return;
+
+        // 2. 验证 Debug 写接口在默认模式被拦截（AllowDebugApi = false）
+        EgoCard realCard = session.Duel.AddCard(99130001U, 0, 0, CardLocation.Hand, 0, CardPosition.FaceUpAttack);
+        AssertTrue(realCard is not null);
+
+        AssertFalse(session.Duel.LoadLegacyLuaSource("try_debug_add.lua",
+            "Debug.AddCard(100, 0, 0, LOCATION_HAND, 0, POS_FACEUP_ATTACK)\n"u8));
+        AssertFalse(session.Duel.LoadLegacyLuaSource("try_debug_lp.lua",
+            "Debug.SetPlayerInfo(1, 0, 0, 0)\n"u8));
+        AssertEqual(8000, session.Duel.Players[1].LifePoints);
+
+        // 3. 验证伪造 __ego_handle 表无法反解为真实卡牌对象（抛出类型转换拒绝而非窃取句柄），同时 Debug.Message 仍正常输出
+        AssertFalse(session.Duel.LoadLegacyLuaSource("try_forged_handle.lua", Encoding.UTF8.GetBytes("""
+            local forged = { __ego_handle = 1 }
+            local g = Group.CreateGroup()
+            g:AddCard(forged)
+            """)));
+
+        AssertTrue(session.Duel.LoadLegacyLuaSource("probe_security.lua", "Debug.Message(\"EGO_HARDENING_OK\")\n"u8));
+
+        if (!logs.Contains("EGO_HARDENING_OK"))
+            throw new InvalidOperationException($"Missing EGO_HARDENING_OK. Logs: [{string.Join(" | ", logs)}]");
+
+        // 4. 验证死循环脚本在 ScriptExecutionTimeout 内被干净中止而不卡死线程
+        bool loopResult = session.Duel.LoadLegacyLuaSource("infinite_loop.lua", "while true do end\n"u8);
+        AssertFalse(loopResult);
+        AssertTrue(logs.Any(static l => l.Contains("timed out", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private sealed class SimpleSecurityCardProvider(params uint[] codes) : ICardDataProvider
+    {
+        private readonly HashSet<uint> _codes = [.. codes];
+
+        public bool TryGetCardData(uint code, out OcgCardData data)
+        {
+            if (_codes.Contains(code))
+            {
+                data = new OcgCardData
+                {
+                    Code = code,
+                    Type = (uint)(CardType.Monster | CardType.Effect),
+                    Level = 4,
+                    Attribute = (uint)CardAttribute.Light,
+                    Race = (uint)CardRace.Warrior,
+                    Attack = 1800,
+                    Defense = 1200
+                };
+                return true;
+            }
+            data = default;
+            return false;
+        }
+    }
+
+    private static bool HasLocalEdoBinary()
+    {
+        string fileName = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+            ? "ocgcore_edo.dll"
+            : RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
+                ? "libocgcore_edo.dylib"
+                : "libocgcore_edo.so";
+        if (File.Exists(Path.Combine(AppContext.BaseDirectory, fileName)))
+            return true;
+
+        string rid = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+            ? (RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "win-arm64" : "win-x64")
+            : RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
+                ? (RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "osx-arm64" : "osx-x64")
+                : (RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "linux-arm64" : "linux-x64");
+        return File.Exists(Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native", fileName));
     }
 }

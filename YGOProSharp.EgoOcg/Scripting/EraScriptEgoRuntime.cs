@@ -288,7 +288,14 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
         if (_disposed)
             return;
         _disposed = true;
-        _engine.Dispose();
+        try
+        {
+            _engine.Dispose();
+        }
+        catch (InvalidOperationException)
+        {
+            // 若 LuaCSharp VM 在取消/超时竞态下仍处于退栈尾声，容错跳过避免析构二次抛异常
+        }
     }
 
     // ==================== 内部执行与 EgoScript v2 双风格绑定 ====================
