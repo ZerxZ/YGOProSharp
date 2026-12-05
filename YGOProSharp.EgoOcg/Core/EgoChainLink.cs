@@ -36,4 +36,5 @@ public sealed class EgoChainLink
     public int DisablePlayer { get; set; }
 
     public List<EgoOperationInfo> OperationInfos { get; } = [];
+    public List<EgoOperationInfo> PossibleOperationInfos { get; } = [];
 }

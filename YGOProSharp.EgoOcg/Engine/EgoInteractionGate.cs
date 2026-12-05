@@ -21,6 +21,7 @@ public sealed record EgoPositionSelectedAnswer(CardPosition Position) : EgoInter
 internal sealed class EgoInteractionGate
 {
     private readonly object _sync = new();
+    private bool _inCoroutine;
     private Task? _activeTask;
     private Action? _onCompleted;
     private TaskCompletionSource<EgoInteractionAnswer>? _pendingResume;
@@ -29,7 +30,7 @@ internal sealed class EgoInteractionGate
 
     public bool HasActiveCoroutine
     {
-        get { lock (_sync) return _activeTask is not null; }
+        get { lock (_sync) return _inCoroutine || _activeTask is not null; }
     }
 
     public EgoPendingPrompt? PendingPrompt
@@ -44,12 +45,27 @@ internal sealed class EgoInteractionGate
     {
         lock (_sync)
         {
-            if (_activeTask is not null)
+            if (_inCoroutine || _activeTask is not null)
                 throw new InvalidOperationException("Cannot start a new EgoOcg interaction coroutine while another is active.");
+            _inCoroutine = true;
             _onCompleted = onCompleted;
         }
 
-        Task task = coroutineFactory(CancellationToken.None);
+        Task task;
+        try
+        {
+            task = coroutineFactory(CancellationToken.None);
+        }
+        catch
+        {
+            lock (_sync)
+            {
+                _inCoroutine = false;
+                _onCompleted = null;
+            }
+            throw;
+        }
+
         lock (_sync)
             _activeTask = task;
 
@@ -78,18 +94,23 @@ internal sealed class EgoInteractionGate
 
     /// <summary>
     /// 由脚本侧交互原语（<c>ctx.select_card</c> / <c>ctx.ask_yes_no</c> 等）在协程内调用以挂起执行。
+    /// 若在非可挂起协程上下文（如顶层同步脚本检查）中调用，则立即返回确定性默认响应以杜绝线程死锁。
     /// </summary>
     public ValueTask<EgoInteractionAnswer> SuspendAsync(EgoPendingPrompt prompt, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(prompt);
-        TaskCompletionSource<EgoInteractionAnswer> resumeTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<EgoPendingPrompt>? waiter;
+        TaskCompletionSource<EgoInteractionAnswer>? resumeTcs = null;
+        TaskCompletionSource<EgoPendingPrompt>? waiter = null;
 
         lock (_sync)
         {
+            if (!_inCoroutine)
+                return ValueTask.FromResult(CreateImmediateFallbackAnswer(prompt));
+
             if (_pendingResume is not null)
                 throw new InvalidOperationException("EgoInteractionGate is already suspended awaiting a response.");
 
+            resumeTcs = new TaskCompletionSource<EgoInteractionAnswer>(TaskCreationOptions.RunContinuationsAsynchronously);
             _pendingResume = resumeTcs;
             _pendingPrompt = prompt;
             waiter = _pendingSuspendWaiter;
@@ -99,6 +120,20 @@ internal sealed class EgoInteractionGate
         waiter?.TrySetResult(prompt);
         return new ValueTask<EgoInteractionAnswer>(resumeTcs.Task);
     }
+
+    private static EgoInteractionAnswer CreateImmediateFallbackAnswer(EgoPendingPrompt prompt) => prompt switch
+    {
+        EgoCardSelectPrompt cs => new EgoCardsSelectedAnswer(
+            cs.Candidates.Take(Math.Clamp(cs.MinCount > 0 ? cs.MinCount : 1, 0, Math.Min(cs.MaxCount, cs.Candidates.Count))).ToArray()),
+        EgoYesNoPrompt => new EgoYesNoAnswer(true),
+        EgoOptionPrompt => new EgoOptionSelectedAnswer(0),
+        EgoPositionPrompt pp => new EgoPositionSelectedAnswer(
+            (pp.AllowedPositions & CardPosition.FaceUpAttack) != 0 ? CardPosition.FaceUpAttack :
+            (pp.AllowedPositions & CardPosition.FaceUpDefence) != 0 ? CardPosition.FaceUpDefence :
+            (pp.AllowedPositions & CardPosition.FaceDownDefence) != 0 ? CardPosition.FaceDownDefence :
+            CardPosition.FaceUpAttack),
+        _ => new EgoYesNoAnswer(true)
+    };
 
     public void CancelAll()
     {
@@ -110,6 +145,7 @@ internal sealed class EgoInteractionGate
             active = _activeTask;
             tcs = _pendingResume;
             waiter = _pendingSuspendWaiter;
+            _inCoroutine = false;
             _pendingResume = null;
             _pendingSuspendWaiter = null;
             _pendingPrompt = null;
@@ -162,6 +198,7 @@ internal sealed class EgoInteractionGate
                 Action? done;
                 lock (_sync)
                 {
+                    _inCoroutine = false;
                     _activeTask = null;
                     _pendingSuspendWaiter = null;
                     done = _onCompleted;

@@ -155,6 +155,8 @@ internal sealed class EgoZoneManager(EgoDuel duel)
         if (wasOnField)
         {
             card.PreviousCodeOnField = card.GetCode();
+            card.PreviousCode2OnField = card.GetAnotherCode();
+            card.PreviousSetCodesOnField = card.GetEffectiveSetCodes();
             card.PreviousTypeOnField = card.GetTypeFlags();
             card.PreviousCardTypeOnField = card.GetCardType();
             card.PreviousLevelOnField = card.GetLevel();
@@ -724,6 +726,19 @@ internal sealed class EgoZoneManager(EgoDuel duel)
         uint mask = 0;
         foreach ((int p, int seq) in EnumerateLinkedMonsterSlots(card))
         {
+            int shift = p == relativeToPlayer ? seq : (16 + seq);
+            mask |= 1U << shift;
+        }
+        return mask;
+    }
+
+    public uint GetFreeLinkedZoneMask(EgoCard card, int relativeToPlayer)
+    {
+        uint mask = 0;
+        foreach ((int p, int seq) in EnumerateLinkedMonsterSlots(card))
+        {
+            if (!duel.CheckLocation(p, CardLocation.MonsterZone, seq))
+                continue;
             int shift = p == relativeToPlayer ? seq : (16 + seq);
             mask |= 1U << shift;
         }

@@ -29,6 +29,18 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
     public bool IsChainAttackPending => _chainAttack;
     public EgoCard? ChainAttacker => _chainAttacker;
     public EgoCard? ChainAttackTarget => _chainAttackTarget;
+    public int AttackCostPaid { get; set; }
+
+    public void ForceAttack(EgoCard attacker, EgoCard? target)
+    {
+        if (attacker is null || attacker.Location != CardLocation.MonsterZone)
+            return;
+        _pendingAttacker = attacker;
+        _pendingAttackTarget = target;
+        _attackNegated = false;
+        _oppMonsterCountAtDeclare = duel.Players[1 - attacker.Controller].GetMainMonsterCount();
+        AnnounceAttackAndOpenChain();
+    }
 
     public int GetBattleDamage(int player) => (uint)player <= 1U ? _battleDamage[player] : 0;
 
@@ -339,6 +351,11 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
             return;
 
         _pendingAttacker.AnnouncedAttackThisTurn = true;
+        if ((uint)duel.TurnPlayer <= 1U)
+        {
+            duel.Players[duel.TurnPlayer].AttacksDeclaredThisTurn++;
+            duel.RecordCardActivity(duel.TurnPlayer, (int)EgoActivityType.Attack, _pendingAttacker);
+        }
         duel.EmitEvent(new EgoAttackAnnouncedEvent(_pendingAttacker, _pendingAttackTarget));
         duel.EventBus.Raise(EgoEffectCode.EventAttackAnnounce, duel.TurnPlayer, _pendingAttacker);
         if (_pendingAttackTarget is not null)

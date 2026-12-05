@@ -527,6 +527,11 @@ internal sealed class EgoChainResolver(EgoDuel duel)
     private void CommitChainLinkAndOfferResponse(EgoChainLink link, EgoChainContinuation continuation)
     {
         RecordEffectUsage(link.TriggerPlayer, link.Effect);
+        if ((uint)link.TriggerPlayer <= 1U)
+        {
+            duel.Players[link.TriggerPlayer].ChainsActivatedThisTurn++;
+            duel.RecordCardActivity(link.TriggerPlayer, (int)EgoActivityType.Chain, link.Handler);
+        }
         link.Handler.Status |= EgoCardStatus.Chaining;
         _currentChain.Add(link);
         duel.EmitEvent(new EgoChainLinkAddedEvent(link));
@@ -807,6 +812,18 @@ internal sealed class EgoChainResolver(EgoDuel duel)
         Dictionary<ulong, int> usageMap = ResolveCountUsageMap(player, effect);
         usageMap.TryGetValue(key, out int used);
         return used < effect.CountLimit;
+    }
+
+    public int GetRemainingCountLimit(int player, EgoEffect effect)
+    {
+        if (effect.CountLimit <= 0)
+            return 0;
+        if ((uint)player > 1U)
+            return effect.CountLimit;
+        ulong key = effect.GenerateCountMapKey();
+        Dictionary<ulong, int> usageMap = ResolveCountUsageMap(player, effect);
+        usageMap.TryGetValue(key, out int used);
+        return Math.Max(0, effect.CountLimit - used);
     }
 
     public void RecordEffectUsage(int player, EgoEffect effect)

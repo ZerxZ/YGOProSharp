@@ -969,24 +969,6 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
                 opts.Add(args[i]?.ToString() ?? $"opt{i}");
             return (double)await _duel.SelectOptionAsync(player, opts, null, ct);
         }));
-
-        _backend.SetTableField(duelObj, "SelectMatchingCard", (Func<object?[], CancellationToken, ValueTask<object?>>)(async (args, ct) =>
-        {
-            // Duel.SelectMatchingCard(sel_player, f, player, s, o, min, max, ex)
-            int selPlayer = args.Length > 0 && IsNumeric(args[0]) ? Convert.ToInt32(args[0], CultureInfo.InvariantCulture) : 0;
-            int player = args.Length > 2 && IsNumeric(args[2]) ? Convert.ToInt32(args[2], CultureInfo.InvariantCulture) : selPlayer;
-            CardLocation selfLoc = args.Length > 3 && IsNumeric(args[3]) ? (CardLocation)Convert.ToInt32(args[3], CultureInfo.InvariantCulture) : 0;
-            CardLocation oppLoc = args.Length > 4 && IsNumeric(args[4]) ? (CardLocation)Convert.ToInt32(args[4], CultureInfo.InvariantCulture) : 0;
-            int min = args.Length > 5 && IsNumeric(args[5]) ? Convert.ToInt32(args[5], CultureInfo.InvariantCulture) : 1;
-            int max = args.Length > 6 && IsNumeric(args[6]) ? Convert.ToInt32(args[6], CultureInfo.InvariantCulture) : min;
-
-            EgoGroup group = _duel.GetMatchingGroup(player, selfLoc, oppLoc);
-            IReadOnlyList<EgoCard> chosen = await _duel.SelectCardsAsync(selPlayer, group.ToList(), min, max, cancelable: false, null, ct);
-            EgoGroup result = new();
-            foreach (EgoCard c in chosen)
-                result.AddCard(c);
-            return WrapValue(result);
-        }));
     }
 
     private void EnsureEraIntrinsicsBootstrapped()

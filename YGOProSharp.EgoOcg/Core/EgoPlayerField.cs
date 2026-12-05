@@ -54,6 +54,11 @@ public sealed class EgoPlayerField(int teamId)
         (ReserveTeammates.Count > 0 ? ReserveTeammates.Count : (TagMainDeck.Count > 0 || TagExtraDeck.Count > 0 || TagHand.Count > 0 ? 1 : 0));
 
     public int NormalSummonsUsedThisTurn { get; set; }
+    public int SpecialSummonsUsedThisTurn { get; set; }
+    public int FlipSummonsUsedThisTurn { get; set; }
+    public int AttacksDeclaredThisTurn { get; set; }
+    public int BattlePhasesEnteredThisTurn { get; set; }
+    public int ChainsActivatedThisTurn { get; set; }
     public int BattledCountThisTurn { get; set; }
     public Dictionary<ulong, int> EffectUsageThisTurn { get; } = [];
     public Dictionary<ulong, int> EffectUsageThisDuel { get; } = [];
@@ -194,6 +199,11 @@ public sealed class EgoPlayerField(int teamId)
     public void ResetTurnCounters(int previousTurnPlayer)
     {
         NormalSummonsUsedThisTurn = 0;
+        SpecialSummonsUsedThisTurn = 0;
+        FlipSummonsUsedThisTurn = 0;
+        AttacksDeclaredThisTurn = 0;
+        BattlePhasesEnteredThisTurn = 0;
+        ChainsActivatedThisTurn = 0;
         BattledCountThisTurn = 0;
         EffectUsageThisTurn.Clear();
 
@@ -224,7 +234,10 @@ public sealed class EgoPlayerField(int teamId)
                 continue;
             flag.ResetCount--;
             if (flag.ResetCount <= 0)
+            {
+                flag.Effect.IsActive = false;
                 PlayerFlagEffects.RemoveAt(i);
+            }
         }
     }
 }

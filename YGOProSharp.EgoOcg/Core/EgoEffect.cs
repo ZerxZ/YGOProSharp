@@ -137,13 +137,89 @@ public sealed class EgoEffect
     /// </summary>
     public void SetCountLimit(int count, uint code = 0, uint rawFlag = 0, byte hoptIndex = 0)
     {
-        CountLimit = count;
+        CountLimit = count <= 0 ? 1 : count;
         EgoEffectCountFlag normalizedFlag = NormalizeCountFlag(rawFlag) | ExtractClassicHighFlags(code);
-        CountLimitCode = code & 0x0FFFFFFFU;
+        uint baseCode = code & 0x0FFFFFFFU;
+        if ((normalizedFlag & EgoEffectCountFlag.Chain) != 0 && baseCode == 0)
+            normalizedFlag |= EgoEffectCountFlag.Single;
+        CountLimitCode = baseCode;
         CountLimitFlag = normalizedFlag;
         CountLimitHoptIndex = hoptIndex;
         Property |= EgoEffectFlag.CountLimit;
     }
+
+    /// <summary>
+    /// 对齐 YGOPro / EDOPro <c>libeffect.cpp:effect_set_type</c> 的官方隐式标志推导规则：
+    /// - <c>EFFECT_TYPE_ACTIVATE</c> 自动补齐 <c>EFFECT_TYPE_FIELD</c> 并默认赋予 <c>SZONE + FZONE + HAND</c> 区域；
+    /// - <c>EFFECT_TYPE_FLIP</c> 自动绑定 <c>EVENT_FLIP</c> 与 <c>SINGLE + TRIGGER_F/O</c>；
+    /// - <c>IGNITION / QUICK_O / QUICK_F</c> 自动补齐 <c>EFFECT_TYPE_FIELD</c>；
+    /// - 连锁与永续动作类（<c>0x0FF0</c>）自动同步维护 <c>EFFECT_TYPE_ACTIONS</c> 位。
+    /// </summary>
+    public void SetOfficialType(EgoEffectType rawType)
+    {
+        EgoEffectType v = rawType;
+        if ((v & EgoEffectType.Activate) != 0)
+        {
+            v = EgoEffectType.Field | EgoEffectType.Activate;
+            Range = CardLocation.SpellZone | CardLocation.FieldZone | CardLocation.Hand;
+        }
+        else if ((v & EgoEffectType.Flip) != 0)
+        {
+            Code = EgoEffectCode.EventFlip;
+            if ((v & EgoEffectType.TriggerOptional) != 0)
+            {
+                v = EgoEffectType.Single | EgoEffectType.Flip | EgoEffectType.TriggerOptional;
+                Property |= EgoEffectFlag.Delay;
+            }
+            else
+            {
+                v = EgoEffectType.Single | EgoEffectType.Flip | EgoEffectType.TriggerForced;
+            }
+        }
+        else if ((v & (EgoEffectType.Ignition | EgoEffectType.QuickOptional | EgoEffectType.QuickForced)) != 0)
+        {
+            v |= EgoEffectType.Field;
+        }
+
+        if (((uint)v & 0x0FF0U) != 0)
+            v |= EgoEffectType.Actions;
+        else
+            v &= ~EgoEffectType.Actions;
+
+        Type = v;
+    }
+
+    /// <summary>
+    /// 对齐 YGOPro / EDOPro <c>libeffect.cpp:effect_set_reset</c>：
+    /// <c>count == 0</c> 归一化为 <c>1</c>；含 <c>RESET_PHASE</c> 且未指定单侧回合时自动补齐 <c>SELF_TURN | OPPO_TURN</c>。
+    /// </summary>
+    public void SetOfficialReset(EgoResetFlags reset, int resetCount = 1)
+    {
+        if ((reset & EgoResetFlags.Phase) != 0 && (reset & (EgoResetFlags.SelfTurn | EgoResetFlags.OppoTurn)) == 0)
+            reset |= EgoResetFlags.SelfTurn | EgoResetFlags.OppoTurn;
+        Reset = reset;
+        ResetCount = resetCount <= 0 ? 1 : resetCount;
+    }
+
+    /// <summary>
+    /// 对齐官方 <c>effect::get_active_type()</c>：灵摆发动返回 <c>TYPE_PENDULUM | TYPE_SPELL</c>，
+    /// 魔陷卡发动返回其魔陷子类型，陷阱怪兽视同怪兽/陷阱规则处理。
+    /// </summary>
+    public uint GetActiveType()
+    {
+        if ((Type & EgoEffectType.Activate) != 0)
+        {
+            if ((Range & CardLocation.PendulumZone) != 0 || Handler.IsInPendulumZone || (Handler.Data.Type & (uint)CardType.Pendulum) != 0 && Handler.IsMonster)
+                return (uint)(CardType.Pendulum | CardType.Spell);
+            if ((Handler.Data.Type & (uint)CardType.Trap) != 0)
+                return Handler.GetTypeFlags() & ~(uint)CardType.Monster;
+            return (Handler.GetTypeFlags() & ~(uint)CardType.Monster) | (uint)CardType.Spell;
+        }
+        return Handler.GetTypeFlags();
+    }
+
+    /// <summary>返回 EDOPro <c>Effect.GetCountLimit</c> 第 4 返回值所需的低 4 位移位标志表示（1=OATH, 2=DUEL, 4=SINGLE, 8=CHAIN）。</summary>
+    public uint ShiftedCountFlag => ((uint)EffectiveCountFlag >> 28) & 0xFU;
 
     public static EgoEffectCountFlag NormalizeCountFlag(uint rawFlag)
     {
@@ -269,7 +345,9 @@ public sealed class EgoEffect
         if (IsHasProperty(EgoEffectFlag.IgnoreRange))
             return true;
 
-        uint locMask = candidate.Controller == effectController ? TargetRangeSelf : TargetRangeOpp;
+        uint locMask = IsHasProperty(EgoEffectFlag.AbsoluteTarget)
+            ? (candidate.Controller == 0 ? TargetRangeSelf : TargetRangeOpp)
+            : (candidate.Controller == effectController ? TargetRangeSelf : TargetRangeOpp);
         if (locMask == 0)
             return false;
 

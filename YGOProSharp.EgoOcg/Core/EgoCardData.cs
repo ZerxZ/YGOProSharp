@@ -8,29 +8,52 @@ namespace YGOProSharp.EgoOcg.Core;
 /// </summary>
 public sealed class EgoCardData
 {
-    public uint Code { get; init; }
-    public uint Alias { get; init; }
-    public ushort[] SetCodes { get; init; } = [];
-    public uint Type { get; init; }
-    public uint Level { get; init; }
-    public uint Attribute { get; init; }
-    public EgoRace Race { get; init; }
-    public int Attack { get; init; }
-    public int Defense { get; init; }
-    public uint LScale { get; init; }
-    public uint RScale { get; init; }
-    public uint LinkMarker { get; init; }
-    public uint RuleCode { get; init; }
+    public uint Code { get; set; }
+    public uint Alias { get; set; }
+    public ushort[] SetCodes { get; set; } = [];
+    public uint Type { get; set; }
+    public uint Level { get; set; }
+    public uint Attribute { get; set; }
+    public EgoRace Race { get; set; }
+    public int Attack { get; set; }
+    public int Defense { get; set; }
+    public uint LScale { get; set; }
+    public uint RScale { get; set; }
+    public uint LinkMarker { get; set; }
+    public uint RuleCode { get; set; }
 
     /// <summary>
-    /// 原始卡密（异画卡返回 Alias）。
+    /// 判断卡密与别名是否属于异画关系（规则同名卡差值 &gt;= 20 或特例 5405695 不属于异画，对齐 YGOPro / EDOPro）。
     /// </summary>
-    public uint OriginalCode => Alias != 0 ? Alias : Code;
+    public static bool IsAltArtAlias(uint code, uint alias) =>
+        code != 5405695U && code != 0U && alias != 0U && Math.Abs((long)code - (long)alias) < 20L;
 
     /// <summary>
-    /// 规则卡密（优先 RuleCode）。
+    /// 卡面印刷原始卡密（仅异画卡返回 <see cref="Alias"/>；类似《传说之都 亚特兰蒂斯》的规则同名卡仍返回自身 <see cref="Code"/>）。
     /// </summary>
-    public uint DuelCode => RuleCode != 0 ? RuleCode : OriginalCode;
+    public uint OriginalCode => IsAltArtAlias(Code, Alias) ? Alias : Code;
+
+    /// <summary>
+    /// 对局规则卡密（优先 <see cref="RuleCode"/>，其次 <see cref="Alias"/>，最后 <see cref="Code"/>）。
+    /// </summary>
+    public uint DuelCode => RuleCode != 0 ? RuleCode : (Alias != 0 ? Alias : Code);
+
+    public EgoCardData Clone() => new()
+    {
+        Code = Code,
+        Alias = Alias,
+        SetCodes = SetCodes.Length == 0 ? [] : [.. SetCodes],
+        Type = Type,
+        Level = Level,
+        Attribute = Attribute,
+        Race = Race,
+        Attack = Attack,
+        Defense = Defense,
+        LScale = LScale,
+        RScale = RScale,
+        LinkMarker = LinkMarker,
+        RuleCode = RuleCode
+    };
 
     public bool IsSetCode(uint targetSetCode)
     {

@@ -440,13 +440,16 @@ public enum EgoEffectCode : uint
     [EgoLuaConstant("EFFECT_MUST_BE_LMATERIAL")] MustBeLMaterial = 318,
     [EgoLuaConstant("EFFECT_SPSUMMON_PROC_G")] SpSummonProcG = 320,
     AddSetcode = 334,
+    UnsummonableCard = 336,
     HandSynchro = 339,
+    AddFusionCode = 340,
     ExtraAttackMonster = 346,
     UnionStatus = 347,
     [EgoLuaConstant("EFFECT_OLDUNION_STATUS")] OldUnionStatus = 348,
     RemoveSetcode = 349,
     ChangeSetcode = 350,
     TunerMaterialLimit = 353,
+    AddLinkCode = 354,
     QpActInSetTurn = 359,
     [EgoLuaConstant("EFFECT_CANNOT_LOSE_DECK", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)] CannotLoseDeck = 400,
     [EgoLuaConstant("EFFECT_CANNOT_LOSE_LP", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)] CannotLoseLp = 401,
@@ -654,32 +657,68 @@ public enum EgoSummonType : uint
 
 [Flags]
 [EgoLuaConstantGroup("ChainInfo", "CHAININFO_")]
-public enum EgoChainInfo : uint
+public enum EgoChainInfo : ulong
 {
     [EgoLuaIgnore] None = 0,
-    ChainCount = 0x01,
-    TriggeringEffect = 0x02,
-    TriggeringPlayer = 0x04,
-    [EgoLuaConstant("CHAININFO_TRIGGERING_CONTROLER")] TriggeringController = 0x08,
-    TriggeringLocation = 0x10,
-    TriggeringSequence = 0x20,
-    TargetCards = 0x40,
-    TargetPlayer = 0x80,
-    TargetParam = 0x100,
-    DisableReason = 0x200,
-    DisablePlayer = 0x400,
-    ChainId = 0x800,
-    Type = 0x1000,
-    [EgoLuaConstant("CHAININFO_EXTTYPE")] ExtType = 0x2000,
-    TriggeringPosition = 0x4000,
-    TriggeringCode = 0x8000,
-    TriggeringCode2 = 0x10000,
-    TriggeringLevel = 0x40000,
-    TriggeringRank = 0x80000,
-    TriggeringAttribute = 0x100000,
-    TriggeringRace = 0x200000,
-    TriggeringAttack = 0x400000,
-    TriggeringDefense = 0x800000
+    ChainCount = 0x01UL,
+    TriggeringEffect = 0x02UL,
+    TriggeringPlayer = 0x04UL,
+    [EgoLuaConstant("CHAININFO_TRIGGERING_CONTROLER")] TriggeringController = 0x08UL,
+    TriggeringLocation = 0x10UL,
+    TriggeringSequence = 0x20UL,
+    TargetCards = 0x40UL,
+    TargetPlayer = 0x80UL,
+    TargetParam = 0x100UL,
+    DisableReason = 0x200UL,
+    DisablePlayer = 0x400UL,
+    ChainId = 0x800UL,
+    Type = 0x1000UL,
+    [EgoLuaConstant("CHAININFO_EXTTYPE")] ExtType = 0x2000UL,
+    TriggeringPosition = 0x4000UL,
+    TriggeringCode = 0x8000UL,
+    TriggeringCode2 = 0x10000UL,
+    [EgoLuaConstant("CHAININFO_TRIGGERING_TYPE", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)] TriggeringType = 0x20000UL,
+    TriggeringLevel = 0x40000UL,
+    TriggeringRank = 0x80000UL,
+    TriggeringAttribute = 0x100000UL,
+    TriggeringRace = 0x200000UL,
+    TriggeringAttack = 0x400000UL,
+    TriggeringDefense = 0x800000UL,
+    [EgoLuaConstant("CHAININFO_TRIGGERING_LOCATION_SYMBOLIC", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)] TriggeringLocationSymbolic = 0x1000000UL,
+    [EgoLuaConstant("CHAININFO_TRIGGERING_SEQUENCE_SYMBOLIC", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)] TriggeringSequenceSymbolic = 0x2000000UL,
+    [EgoLuaConstant("CHAININFO_TRIGGERING_STATUS", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)] TriggeringStatus = 0x4000000UL,
+    [EgoLuaConstant("CHAININFO_TRIGGERING_SUMMON_LOCATION", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)] TriggeringSummonLocation = 0x8000000UL,
+    [EgoLuaConstant("CHAININFO_TRIGGERING_SUMMON_TYPE", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)] TriggeringSummonType = 0x10000000UL,
+    [EgoLuaConstant("CHAININFO_TRIGGERING_SUMMON_PROC_COMPLETE", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)] TriggeringSummonProcComplete = 0x20000000UL,
+    [EgoLuaConstant("CHAININFO_TRIGGERING_SETCODES", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)] TriggeringSetcodes = 0x40000000UL,
+    [EgoLuaConstant("CHAININFO_TRIGGERING_LINK", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)] TriggeringLink = 0x80000000UL,
+    [EgoLuaConstant("CHAININFO_TRIGGERING_LSCALE", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)] TriggeringLScale = 0x100000000UL,
+    [EgoLuaConstant("CHAININFO_TRIGGERING_RSCALE", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)] TriggeringRScale = 0x200000000UL
+}
+
+[EgoLuaConstantGroup("Activity", "ACTIVITY_", Compat = EgoLuaApiCompat.All)]
+public enum EgoActivityType : uint
+{
+    [EgoLuaIgnore] None = 0,
+    Summon = 1,
+    [EgoLuaConstant("ACTIVITY_NORMALSUMMON")] NormalSummon = 2,
+    [EgoLuaConstant("ACTIVITY_SPSUMMON")] SpSummon = 3,
+    [EgoLuaConstant("ACTIVITY_FLIPSUMMON")] FlipSummon = 4,
+    Attack = 5,
+    BattlePhase = 6,
+    Chain = 7
+}
+
+[Flags]
+[EgoLuaConstantGroup("SymbolicLocation", "LOCATION_", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)]
+public enum EgoSymbolicLocation : uint
+{
+    [EgoLuaIgnore] None = 0,
+    [EgoLuaConstant("LOCATION_STZONE")] STZone = 0x400U,
+    [EgoLuaConstant("LOCATION_MMZONE")] MMZone = 0x800U,
+    [EgoLuaConstant("LOCATION_EMZONE")] EMZone = 0x1000U,
+    [EgoLuaConstant("LOCATION_DECKBOT")] DeckBot = 0x10001U,
+    [EgoLuaConstant("LOCATION_DECKSHF")] DeckShf = 0x20001U
 }
 
 /// <summary>

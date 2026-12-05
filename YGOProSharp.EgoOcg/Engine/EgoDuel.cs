@@ -40,6 +40,9 @@ public sealed class EgoDuel : IDisposable
     private readonly HashSet<string> _loadedEraScripts = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _loadedLegacyScripts = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<EgoCard> _allCards = [];
+    private readonly Dictionary<uint, EgoEffect> _effectsById = [];
+    private readonly Dictionary<int, EgoGroup> _groupsByRef = [];
+    private int _nextGroupRef = 1;
     private readonly List<EgoEffect> _fieldEffects = [];
     private readonly List<EgoCard> _assumedCards = [];
     private readonly List<EgoDuelEvent> _eventLog = [];
@@ -297,8 +300,37 @@ public sealed class EgoDuel : IDisposable
     public EgoEffect CreateEffect(EgoCard owner)
     {
         ArgumentNullException.ThrowIfNull(owner);
-        return new EgoEffect(_nextEffectId++, owner);
+        EgoEffect eff = new(_nextEffectId++, owner);
+        _effectsById[eff.EffectId] = eff;
+        return eff;
     }
+
+    public EgoEffect CloneEffect(EgoEffect source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        EgoEffect cloned = source.Clone(_nextEffectId++);
+        _effectsById[cloned.EffectId] = cloned;
+        return cloned;
+    }
+
+    public EgoEffect? GetEffectById(uint effectId) =>
+        _effectsById.TryGetValue(effectId, out EgoEffect? eff) && eff.IsActive ? eff : null;
+
+    public int RegisterGroupRef(EgoGroup group)
+    {
+        ArgumentNullException.ThrowIfNull(group);
+        foreach (KeyValuePair<int, EgoGroup> kv in _groupsByRef)
+        {
+            if (ReferenceEquals(kv.Value, group))
+                return kv.Key;
+        }
+        int id = _nextGroupRef++;
+        _groupsByRef[id] = group;
+        return id;
+    }
+
+    public EgoGroup? GetGroupByRef(int refId) =>
+        _groupsByRef.TryGetValue(refId, out EgoGroup? grp) ? grp : null;
 
     public EgoEffect CreateGlobalEffect()
     {
@@ -310,6 +342,7 @@ public sealed class EgoDuel : IDisposable
             IsFieldGlobal = true,
             Property = EgoEffectFlag.FieldOnly
         };
+        _effectsById[eff.EffectId] = eff;
         return eff;
     }
 
@@ -430,17 +463,24 @@ public sealed class EgoDuel : IDisposable
         }
     }
 
-    public void RegisterPlayerFlagEffect(int player, uint code, EgoResetFlags reset, EgoEffectFlag property, int resetCount, long label = 0)
+    public EgoCardData? TryReadCardData(uint code) => _cardReader(code)?.Clone();
+
+    public EgoEffect RegisterPlayerFlagEffect(int player, uint code, EgoResetFlags reset, EgoEffectFlag property, int resetCount, long label = 0)
     {
         EgoPlayerField field = GetPlayerField(player);
+        EgoEffect eff = CreateGlobalEffect();
+        eff.FieldPlayer = player;
+        eff.Type = EgoEffectType.Field;
+        eff.Code = (EgoEffectCode)(0x10000000U | (code & 0x0FFFFFFFU));
+        eff.Property = property | EgoEffectFlag.PlayerTarget | EgoEffectFlag.CannotDisable;
+        eff.SetOfficialReset(reset, resetCount);
+        eff.SetLabels([label]);
         field.PlayerFlagEffects.Add(new EgoFlagEffect
         {
             Code = code,
-            Reset = reset,
-            Property = property,
-            ResetCount = Math.Max(1, resetCount),
-            Label = label
+            Effect = eff
         });
+        return eff;
     }
 
     public int GetPlayerFlagEffect(int player, uint code)
@@ -461,7 +501,10 @@ public sealed class EgoDuel : IDisposable
         for (int i = field.PlayerFlagEffects.Count - 1; i >= 0; i--)
         {
             if (field.PlayerFlagEffects[i].Code == code)
+            {
+                field.PlayerFlagEffects[i].Effect.IsActive = false;
                 field.PlayerFlagEffects.RemoveAt(i);
+            }
         }
     }
 
@@ -474,6 +517,18 @@ public sealed class EgoDuel : IDisposable
                 return field.PlayerFlagEffects[i].Label;
         }
         return null;
+    }
+
+    public List<long> GetPlayerFlagEffectLabels(int player, uint code)
+    {
+        EgoPlayerField field = GetPlayerField(player);
+        List<long> labels = [];
+        for (int i = 0; i < field.PlayerFlagEffects.Count; i++)
+        {
+            if (field.PlayerFlagEffects[i].Code == code)
+                labels.Add(field.PlayerFlagEffects[i].Label);
+        }
+        return labels;
     }
 
     public bool SetPlayerFlagEffectLabel(int player, uint code, long label)
@@ -499,6 +554,24 @@ public sealed class EgoDuel : IDisposable
 
     public int GetCustomActivityCount(uint counterId, int player, int activityType) =>
         _customActivityCounts.TryGetValue((player, counterId, activityType), out int cnt) ? cnt : 0;
+
+    public int GetActivityCount(int player, int activityType)
+    {
+        if ((uint)player > 1U)
+            return 0;
+        EgoPlayerField pf = Players[player];
+        return (EgoActivityType)activityType switch
+        {
+            EgoActivityType.Summon => pf.NormalSummonsUsedThisTurn + pf.SpecialSummonsUsedThisTurn + pf.FlipSummonsUsedThisTurn,
+            EgoActivityType.NormalSummon => pf.NormalSummonsUsedThisTurn,
+            EgoActivityType.SpSummon => pf.SpecialSummonsUsedThisTurn,
+            EgoActivityType.FlipSummon => pf.FlipSummonsUsedThisTurn,
+            EgoActivityType.Attack => pf.AttacksDeclaredThisTurn,
+            EgoActivityType.BattlePhase => pf.BattlePhasesEnteredThisTurn,
+            EgoActivityType.Chain => pf.ChainsActivatedThisTurn,
+            _ => 0
+        };
+    }
 
     internal void RecordCardActivity(int player, int activityType, EgoCard? card)
     {
@@ -878,6 +951,22 @@ public sealed class EgoDuel : IDisposable
         };
         _allCards.Add(token);
         return token;
+    }
+
+    /// <summary>创建已初始化脚本但尚未放入场地槽位的卡片实例（供 <c>Debug.AddCard</c> 叠放超量素材等场景使用）。</summary>
+    public EgoCard CreateDetachedCard(uint code, int owner)
+    {
+        ThrowIfDisposed();
+        EgoCardData data = _cardReader(code) ?? EgoCardData.CreateFallback(code);
+        EgoCard card = new(_nextCardId++, data, owner, EgoCardKey.FromLegacyCode(code), duel: this)
+        {
+            Controller = owner,
+            Location = 0,
+            Position = CardPosition.FaceUpAttack
+        };
+        _allCards.Add(card);
+        InitializeCardScript(card);
+        return card;
     }
 
     /// <summary>直接将新一代 <see cref="EgoDeckManifest"/> 装填进指定玩家的主/额外卡组。</summary>
@@ -1483,9 +1572,12 @@ public sealed class EgoDuel : IDisposable
         card.SummonLocation = srcLoc;
         card.SummonPlayer = actualSummonPlayer;
         card.Status |= EgoCardStatus.SpSummonTurn | EgoCardStatus.ProcComplete | EgoCardStatus.EffectEnabled;
+        if ((uint)actualSummonPlayer <= 1U)
+            Players[actualSummonPlayer].SpecialSummonsUsedThisTurn++;
         MarkPhaseActivity();
         MarkSpSummonOnceUsed(actualSummonPlayer, card.SpSummonOnceCode);
-        RecordCardActivity(actualSummonPlayer, 3 /* ACTIVITY_SPSUMMON */, card);
+        RecordCardActivity(actualSummonPlayer, (int)EgoActivityType.Summon, card);
+        RecordCardActivity(actualSummonPlayer, (int)EgoActivityType.SpSummon, card);
         LastOperatedGroup = new EgoGroup([card]);
         EmitEvent(new EgoCardSummonedEvent(card, GameMessage.SpSummoning));
         EventBus.Raise(EgoEffectCode.EventSpSummonSuccess, targetPlayer, card, EgoReason.SpSummon);
@@ -1764,6 +1856,59 @@ public sealed class EgoDuel : IDisposable
             ConfirmCards(player, [.. top]);
     }
 
+    public (uint Code, int Player) GetEnvironment()
+    {
+        for (int p = 0; p < 2; p++)
+        {
+            EgoCard? fz = Players[p].SpellZones[Ruleset.FieldSpellSlot];
+            if (fz is { IsFaceUp: true } && (fz.Status & EgoCardStatus.Disabled) == 0)
+                return (fz.GetCode(), fz.Controller);
+        }
+        for (int p = 0; p < 2; p++)
+        {
+            foreach (EgoCard c in Players[p].EnumerateMonsters().Concat(Players[p].EnumerateSpells()))
+            {
+                if (!c.IsFaceUp || (c.Status & EgoCardStatus.Disabled) != 0)
+                    continue;
+                for (int i = 0; i < c.Effects.Count; i++)
+                {
+                    EgoEffect eff = c.Effects[i];
+                    if (eff.IsActive && eff.Code == EgoEffectCode.ChangeEnvironment && eff.IsInRange(c))
+                        return (unchecked((uint)eff.EvaluateIntValue(c)), c.Controller);
+                }
+            }
+        }
+        for (int i = _fieldEffects.Count - 1; i >= 0; i--)
+        {
+            EgoEffect eff = _fieldEffects[i];
+            if (eff.IsActive && eff.Code == EgoEffectCode.ChangeEnvironment)
+                return (unchecked((uint)eff.EvaluateIntValue(eff.Handler)), eff.FieldPlayer);
+        }
+        return (0U, 2);
+    }
+
+    public EgoGroup GetDeckbottomGroup(int player, int count)
+    {
+        EgoGroup res = new();
+        if ((uint)player > 1U || count <= 0)
+            return res;
+        List<EgoCard> main = Players[player].MainDeck;
+        int n = Math.Min(count, main.Count);
+        for (int i = 0; i < n; i++)
+            res.AddCard(main[i]);
+        return res;
+    }
+
+    public void RemoveCardsFromDuel(IEnumerable<EgoCard> cards)
+    {
+        foreach (EgoCard c in cards.ToList())
+        {
+            Zones.RemoveCardFromCurrentLocation(c);
+            c.Location = 0;
+            c.Sequence = 0;
+        }
+    }
+
     public bool IsEnvironment(uint code, int player = 2, CardLocation loc = CardLocation.Onfield)
     {
         for (int p = 0; p < 2; p++)
@@ -1866,29 +2011,175 @@ public sealed class EgoDuel : IDisposable
         return Players[p].NormalSummonsUsedThisTurn < limit;
     }
 
-    public (int Count, uint FreeZoneMask) GetSZoneCount(int player, object? ignored = null)
+    private uint GetDisabledPlayerZoneMask(int player)
     {
-        if ((uint)player > 1U)
-            return (0, 0U);
-        HashSet<EgoCard>? skip = ignored switch
+        uint disabled = 0U;
+        for (int i = 0; i < _fieldEffects.Count; i++)
         {
-            EgoCard c => new HashSet<EgoCard>(ReferenceEqualityComparer.Instance) { c },
-            EgoGroup g => new HashSet<EgoCard>(g, ReferenceEqualityComparer.Instance),
-            _ => null
-        };
-        EgoPlayerField pf = Players[player];
-        int count = 0;
-        uint freeMask = 0U;
-        foreach (int slot in Ruleset.MainSpellSlots)
+            EgoEffect eff = _fieldEffects[i];
+            if (!eff.IsActive || eff.Code != EgoEffectCode.DisableField)
+                continue;
+            uint raw = unchecked((uint)eff.EvaluateIntValue(eff.Handler));
+            disabled |= eff.FieldPlayer == player ? (raw & 0xFFFFU) : (raw >> 16);
+        }
+        for (int p = 0; p < 2; p++)
         {
-            EgoCard? occ = pf.SpellZones[slot];
-            if (occ is null || (skip is not null && skip.Contains(occ)))
+            foreach (EgoCard src in Players[p].EnumerateMonsters().Concat(Players[p].EnumerateSpells()))
             {
-                count++;
-                freeMask |= 1U << (8 + slot);
+                if (!src.IsFaceUp || (src.Status & EgoCardStatus.Disabled) != 0)
+                    continue;
+                for (int j = 0; j < src.Effects.Count; j++)
+                {
+                    EgoEffect eff = src.Effects[j];
+                    if (!eff.IsActive || eff.Code != EgoEffectCode.DisableField || !eff.IsInRange(src))
+                        continue;
+                    uint raw = unchecked((uint)eff.EvaluateIntValue(src));
+                    disabled |= src.Controller == player ? (raw & 0xFFFFU) : (raw >> 16);
+                }
             }
         }
-        return (count, freeMask);
+        return disabled;
+    }
+
+    private static HashSet<EgoCard>? BuildIgnoredSet(object? ignored) => ignored switch
+    {
+        EgoCard c => new HashSet<EgoCard>(ReferenceEqualityComparer.Instance) { c },
+        EgoGroup g => new HashSet<EgoCard>(g, ReferenceEqualityComparer.Instance),
+        _ => null
+    };
+
+    /// <summary>
+    /// 严格对齐 C++ <c>field::get_useable_count(..., LOCATION_SZONE, ..., &amp;list)</c>：
+    /// 第 2 返回值为不可用/已占用/被封锁的魔陷区位掩码（低 5 位 0..4，全空时为 0）。
+    /// </summary>
+    public (int Count, uint UnusableZoneMask) GetSZoneCount(int player, object? ignored = null, int usePlayer = -1, uint reason = 1U, uint zone = 0xFFU)
+    {
+        _ = (usePlayer, reason);
+        if ((uint)player > 1U)
+            return (0, 0x1FU);
+        HashSet<EgoCard>? skip = BuildIgnoredSet(ignored);
+        EgoPlayerField pf = Players[player];
+        uint disabled = (GetDisabledPlayerZoneMask(player) >> 8) & 0x1FU;
+        uint unusable = disabled | (~zone & 0x1FU);
+        ReadOnlySpan<int> mainSlots = Ruleset.MainSpellSlots.AsSpan();
+        for (int i = 0; i < 5; i++)
+        {
+            if (mainSlots.IndexOf(i) < 0)
+            {
+                unusable |= 1U << i;
+                continue;
+            }
+            EgoCard? occ = pf.SpellZones[i];
+            if (occ is not null && (skip is null || !skip.Contains(occ)))
+                unusable |= 1U << i;
+        }
+        unusable &= 0x1FU;
+        int count = 5 - System.Numerics.BitOperations.PopCount(unusable);
+        return (count, unusable);
+    }
+
+    /// <summary>
+    /// 严格对齐 C++ <c>field::get_useable_count(..., LOCATION_MZONE, ..., &amp;list)</c>：
+    /// 第 2 返回值为不可用主怪兽区位掩码，且恒置位 5 与 6（<c>| 0x60</c>）。
+    /// </summary>
+    public (int Count, uint UnusableZoneMask) GetMZoneCountWithMask(int player, object? ignored = null, int usePlayer = -1, uint reason = 1U, uint zone = 0xFFU)
+    {
+        _ = (usePlayer, reason);
+        if ((uint)player > 1U)
+            return (0, 0x7FU);
+        HashSet<EgoCard>? skip = BuildIgnoredSet(ignored);
+        EgoPlayerField pf = Players[player];
+        uint disabled = GetDisabledPlayerZoneMask(player) & 0x1FU;
+        uint unusable = disabled | (~zone & 0x1FU);
+        ReadOnlySpan<int> mainSlots = Ruleset.MainMonsterSlots.AsSpan();
+        for (int i = 0; i < 5; i++)
+        {
+            if (mainSlots.IndexOf(i) < 0)
+            {
+                unusable |= 1U << i;
+                continue;
+            }
+            EgoCard? occ = pf.MonsterZones[i];
+            if (occ is not null && (skip is null || !skip.Contains(occ)))
+                unusable |= 1U << i;
+        }
+        unusable &= 0x1FU;
+        int count = 5 - System.Numerics.BitOperations.PopCount(unusable);
+        return (count, unusable | 0x60U);
+    }
+
+    public (int Count, uint UnusableZoneMask) GetLocationCountWithMask(int player, CardLocation location, int usePlayer = -1, uint reason = 1U, uint zone = 0xFFU)
+    {
+        if ((uint)player > 1U)
+            return (0, 0x7FU);
+        return location switch
+        {
+            CardLocation.MonsterZone => GetMZoneCountWithMask(player, null, usePlayer, reason, zone),
+            CardLocation.SpellZone => GetSZoneCount(player, null, usePlayer, reason, zone),
+            CardLocation.FieldZone => Players[player].SpellZones[Ruleset.FieldSpellSlot] is null ? (1, 0U) : (0, 1U),
+            _ => (0, 0U)
+        };
+    }
+
+    /// <summary>
+    /// 严格对齐 C++ <c>field::get_useable_count_fromex</c>（同时支持第 4 参传 <see cref="EgoCard"/> 或怪兽类型位掩码 <see cref="uint"/>）。
+    /// </summary>
+    public (int Count, uint UnusableZoneMask) GetLocationCountFromExWithMask(
+        int player,
+        int sumPlayer = -1,
+        object? ignored = null,
+        object? summonerCardOrType = null,
+        uint zone = 0xFFU)
+    {
+        if ((uint)player > 1U)
+            return (0, 0x7FU);
+        if ((Flags & EgoDuelFlags.EmZone) == 0)
+            return GetMZoneCountWithMask(player, ignored, sumPlayer, 1U, zone);
+
+        HashSet<EgoCard>? skip = BuildIgnoredSet(ignored);
+        EgoPlayerField self = Players[player];
+        EgoPlayerField opp = Players[1 - player];
+        bool fsxToMmz = (Flags & EgoDuelFlags.FsxMmZone) != 0;
+
+        bool IsFree(EgoPlayerField f, int slot) =>
+            f.MonsterZones[slot] is null || (skip is not null && skip.Contains(f.MonsterZones[slot]!));
+
+        bool requiresEmzOrLink = summonerCardOrType switch
+        {
+            EgoCard sc => !fsxToMmz || sc.IsType(CardType.Link) || (sc.IsType(CardType.Pendulum) && sc.IsFaceUp),
+            uint typeFlags => !fsxToMmz || (typeFlags & (uint)CardType.Link) != 0 || (typeFlags & (uint)CardType.Pendulum) != 0,
+            _ => !fsxToMmz
+        };
+
+        uint disabled = GetDisabledPlayerZoneMask(player) & 0x7FU;
+        uint flag = disabled | (~zone & 0x7FU);
+        uint linkedMask = requiresEmzOrLink ? Zones.GetAllLinkedMainMonsterZoneMask(player) : 0x1FU;
+        ReadOnlySpan<int> mainSlots = Ruleset.MainMonsterSlots.AsSpan();
+        for (int i = 0; i < 5; i++)
+        {
+            if (mainSlots.IndexOf(i) < 0 || !IsFree(self, i) || (linkedMask & (1U << i)) == 0)
+                flag |= 1U << i;
+        }
+
+        bool selfOwns5 = !IsFree(self, 5);
+        bool selfOwns6 = !IsFree(self, 6);
+        if (selfOwns5 || selfOwns6)
+        {
+            flag |= (1U << 5) | (1U << 6);
+        }
+        else
+        {
+            if (!(IsFree(self, 5) && IsFree(opp, 6)))
+                flag |= 1U << 5;
+            if (!(IsFree(self, 6) && IsFree(opp, 5)))
+                flag |= 1U << 6;
+        }
+
+        flag &= 0x7FU;
+        int count = 5 - System.Numerics.BitOperations.PopCount(flag & 0x1FU);
+        if ((~flag & 0x60U) != 0)
+            count++;
+        return (count, flag);
     }
 
     public uint CopyCardEffects(EgoCard dst, uint sourceCode, EgoResetFlags reset, int resetCount = 1, bool replaceExisting = false)
@@ -1963,14 +2254,41 @@ public sealed class EgoDuel : IDisposable
         }
     }
 
-    public void ReloadFieldBegin(uint classicFlags, int rule = 0)
+    public void ReloadFieldBegin(ulong rawFlags, int rule = 0, bool build = false)
     {
         if (!Options.AllowDebugApi)
             throw new InvalidOperationException("Debug.ReloadFieldBegin is disabled unless EgoDuelOptions.AllowDebugApi is enabled.");
 
-        (EgoDuelFlags converted, int parsedRule) = EgoDuelOptions.ConvertClassicOptions(classicFlags);
-        int finalRule = rule > 0 ? rule : parsedRule;
-        Ruleset = EgoDuelRuleset.From(Ruleset.Flags | converted, finalRule);
+        EgoDuelFlags finalFlags;
+        int finalRule;
+        if (rawFlags > uint.MaxValue || (rawFlags & (ulong)(EgoDuelFlags.PZone | EgoDuelFlags.EmZone | EgoDuelFlags.ThreeColumnsField)) != 0)
+        {
+            // EDOPro 64 位 DUEL_* 标志路径
+            finalFlags = (EgoDuelFlags)rawFlags;
+            int effectiveRule = rule > 0 ? rule : 3;
+            if (!build)
+            {
+                finalFlags |= effectiveRule switch
+                {
+                    1 => EgoDuelFlags.ModeMr1,
+                    2 => EgoDuelFlags.ModeMr2,
+                    3 => EgoDuelFlags.ModeMr3,
+                    4 => EgoDuelFlags.ModeMr4,
+                    5 => EgoDuelFlags.ModeMr5,
+                    _ => EgoDuelFlags.None
+                };
+            }
+            finalRule = rule > 0 ? rule : ((finalFlags & EgoDuelFlags.FsxMmZone) != 0 ? 5 : ((finalFlags & EgoDuelFlags.EmZone) != 0 ? 4 : 3));
+        }
+        else
+        {
+            // YGOPro 经典 32 位 options 路径
+            (EgoDuelFlags converted, int parsedRule) = EgoDuelOptions.ConvertClassicOptions(unchecked((uint)rawFlags));
+            finalRule = rule > 0 ? rule : parsedRule;
+            finalFlags = Ruleset.Flags | converted;
+        }
+
+        Ruleset = EgoDuelRuleset.From(finalFlags, finalRule);
         _allCards.Clear();
         _fieldEffects.Clear();
         _assumedCards.Clear();
@@ -1991,6 +2309,11 @@ public sealed class EgoDuel : IDisposable
             pf.EffectUsageThisChain.Clear();
             pf.PlayerFlagEffects.Clear();
             pf.NormalSummonsUsedThisTurn = 0;
+            pf.SpecialSummonsUsedThisTurn = 0;
+            pf.FlipSummonsUsedThisTurn = 0;
+            pf.AttacksDeclaredThisTurn = 0;
+            pf.BattlePhasesEnteredThisTurn = 0;
+            pf.ChainsActivatedThisTurn = 0;
             pf.BattledCountThisTurn = 0;
         }
     }
@@ -2154,6 +2477,8 @@ public sealed class EgoDuel : IDisposable
         if (CurrentPhase != phase)
             ResetPhaseEffects(CurrentPhase, TurnPlayer);
         CurrentPhase = phase;
+        if (phase == DuelPhase.BattleStart && (uint)TurnPlayer <= 1U)
+            Players[TurnPlayer].BattlePhasesEnteredThisTurn++;
         HasPhaseActivity = false;
         EmitEvent(new EgoPhaseChangedEvent(phase));
     }
@@ -2681,6 +3006,8 @@ public sealed class EgoDuel : IDisposable
         {
             card.SummonType = isAdvance ? (EgoSummonType.Normal | EgoSummonType.Advance) : EgoSummonType.Normal;
             card.Status |= EgoCardStatus.SummonTurn | EgoCardStatus.CannotChangeForm | EgoCardStatus.EffectEnabled;
+            RecordCardActivity(TurnPlayer, (int)EgoActivityType.Summon, card);
+            RecordCardActivity(TurnPlayer, (int)EgoActivityType.NormalSummon, card);
             EmitEvent(new EgoCardSummonedEvent(card, GameMessage.Summoning));
             EventBus.Raise(EgoEffectCode.EventSummonSuccess, TurnPlayer, card, EgoReason.Summon);
             EventBus.TryProcessPendingTriggers(EgoChainContinuation.IdleMainPhase);
@@ -2699,6 +3026,10 @@ public sealed class EgoDuel : IDisposable
             card.SummonType = EgoSummonType.Flip;
             card.SummonPlayer = TurnPlayer;
             card.Status |= EgoCardStatus.FlipSummonTurn | EgoCardStatus.EffectEnabled;
+            if ((uint)TurnPlayer <= 1U)
+                Players[TurnPlayer].FlipSummonsUsedThisTurn++;
+            RecordCardActivity(TurnPlayer, (int)EgoActivityType.Summon, card);
+            RecordCardActivity(TurnPlayer, (int)EgoActivityType.FlipSummon, card);
             EmitEvent(new EgoCardSummonedEvent(card, GameMessage.FlipSummoning));
             EventBus.Raise(EgoEffectCode.EventFlip, TurnPlayer, card, EgoReason.Flip);
             EventBus.Raise(EgoEffectCode.EventFlipSummonSuccess, TurnPlayer, card, EgoReason.Flip);

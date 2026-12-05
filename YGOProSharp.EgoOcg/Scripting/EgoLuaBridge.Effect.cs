@@ -14,25 +14,22 @@ public sealed partial class EgoLuaBridge
     public EgoEffect EffectGlobalEffect() => _duel.CreateGlobalEffect();
 
     [EgoLuaMethod("Effect", "Clone", Summary = "深拷贝当前效果对象（生成新 EffectId）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public EgoEffect EffectClone(EgoEffect e)
-    {
-        EgoEffect fresh = _duel.CreateEffect(e.Owner);
-        return e.Clone(fresh.EffectId);
-    }
+    public EgoEffect EffectClone(EgoEffect e) => _duel.CloneEffect(e);
 
     [EgoLuaMethod("Effect", "Reset", Summary = "立即停用并卸载该效果对象", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public void EffectReset(EgoEffect e) => e.ResetEffect();
 
-    [EgoLuaMethod("Effect", "SetType", Summary = "设置效果类型（EFFECT_TYPE_*）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public void EffectSetType(EgoEffect e, EgoEffectType type) => e.Type = type;
+    [EgoLuaMethod("Effect", "SetType", Summary = "设置效果类型（严格对齐 C++ effect_set_type 自动补齐区域与触发标志）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    public void EffectSetType(EgoEffect e, EgoEffectType type) => e.SetOfficialType(type);
 
     [EgoLuaMethod("Effect", "SetCode", Summary = "设置效果代码/触发事件（EFFECT_* / EVENT_*）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public void EffectSetCode(EgoEffect e, EgoEffectCode code) => e.Code = code;
 
-    [EgoLuaMethod("Effect", "SetProperty", Summary = "设置效果特殊标志位（支持 EFFECT_FLAG_* 与 EDOPro EFFECT_FLAG2_* 双槽）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    [EgoLuaMethod("Effect", "SetProperty", Summary = "设置效果特殊标志位（保留内部标志位 0x4F，支持 EFFECT_FLAG_* 与 EDOPro EFFECT_FLAG2_* 双槽）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public void EffectSetProperty(EgoEffect e, ulong flag1, ulong flag2 = 0)
     {
-        e.Property = (EgoEffectFlag)flag1;
+        const EgoEffectFlag internalMask = EgoEffectFlag.Initial | EgoEffectFlag.FuncValue | EgoEffectFlag.CountLimit | EgoEffectFlag.FieldOnly | EgoEffectFlag.AbsoluteTarget;
+        e.Property = (e.Property & internalMask) | ((EgoEffectFlag)flag1 & ~internalMask);
         e.Property2 = (EgoEffectFlag2)flag2;
     }
 
@@ -47,15 +44,24 @@ public sealed partial class EgoLuaBridge
     {
         e.TargetRangeSelf = selfRange;
         e.TargetRangeOpp = oppRange;
+        e.Property &= ~EgoEffectFlag.AbsoluteTarget;
     }
 
-    [EgoLuaMethod("Effect", "SetAbsoluteRange", Summary = "以绝对玩家视角设置场地持续效果的影响范围", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    [EgoLuaMethod("Effect", "SetAbsoluteRange", Summary = "以绝对玩家视角设置场地持续效果的影响范围（playerid=1 时自动翻转 s/o 槽位）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public void EffectSetAbsoluteRange(EgoEffect e, int player, uint selfRange, uint oppRange = 0)
     {
         e.Property |= EgoEffectFlag.AbsoluteTarget;
         e.FieldPlayer = (uint)player <= 1U ? player : 0;
-        e.TargetRangeSelf = selfRange;
-        e.TargetRangeOpp = oppRange;
+        if (player == 0)
+        {
+            e.TargetRangeSelf = selfRange;
+            e.TargetRangeOpp = oppRange;
+        }
+        else
+        {
+            e.TargetRangeSelf = oppRange;
+            e.TargetRangeOpp = selfRange;
+        }
     }
 
     [EgoLuaMethod("Effect", "SetCountLimit", Summary = "设置发动次数上限及共享卡名/作用域标志（同时支持经典高位码与 EDOPro 分离式标志）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
@@ -64,11 +70,16 @@ public sealed partial class EgoLuaBridge
         e.SetCountLimit(count, code, flag, unchecked((byte)hoptIndex));
     }
 
-    [EgoLuaMethod("Effect", "CheckCountLimit", Summary = "检查指定玩家当前是否仍保有该效果的剩余可用次数", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego, IsInstanceMethod = true)]
+    [EgoLuaMethod("Effect", "CheckCountLimit", Summary = "检查指定玩家当前是否仍保有该效果的剩余可用次数", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool EffectCheckCountLimit(EgoEffect e, int player) => _duel.Chains.CanUseEffectCountLimit(player, e);
 
     [EgoLuaMethod("Effect", "RestoreCountLimit", Summary = "返还指定玩家该效果的可用次数", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego, IsInstanceMethod = true)]
-    public void EffectRestoreCountLimit(EgoEffect e, int player, int count = 1) => _duel.Chains.RestoreEffectCountLimit(player, e, count);
+    public void EffectRestoreCountLimit(EgoEffect e, int player, int count = 1, bool oathOnly = false)
+    {
+        if (oathOnly && (e.EffectiveCountFlag & EgoEffectCountFlag.Oath) == 0)
+            return;
+        _duel.Chains.RestoreEffectCountLimit(player, e, count);
+    }
 
     [EgoLuaMethod("Effect", "SetDescription", Summary = "设置效果提示文本编号（支持 64 位 EDOPro 描述码）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public void EffectSetDescription(EgoEffect e, ulong desc)
@@ -77,11 +88,11 @@ public sealed partial class EgoLuaBridge
         e.Description = unchecked((uint)desc);
     }
 
-    [EgoLuaMethod("Effect", "SetHintTiming", Summary = "设置自动提示时点（TIMING_*）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public void EffectSetHintTiming(EgoEffect e, uint selfTiming, uint oppTiming = 0)
+    [EgoLuaMethod("Effect", "SetHintTiming", Summary = "设置自动提示时点（单参调用时双方提示时点均设为 selfTiming，对齐 C++ effect_set_hint_timing）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    public void EffectSetHintTiming(EgoEffect e, uint selfTiming, long oppTiming = -1)
     {
         e.HintTimingSelf = selfTiming;
-        e.HintTimingOpp = oppTiming;
+        e.HintTimingOpp = oppTiming < 0 ? selfTiming : unchecked((uint)oppTiming);
     }
 
     [EgoLuaMethod("Effect", "SetValue", Summary = "设置持续效果的数值修正量、免疫过滤器或动态求值回调", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
@@ -130,12 +141,9 @@ public sealed partial class EgoLuaBridge
         }
     }
 
-    [EgoLuaMethod("Effect", "SetReset", Summary = "设置效果重置时机标志（RESET_*）及重置计数", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public void EffectSetReset(EgoEffect e, EgoResetFlags reset, int resetCount = 1)
-    {
-        e.Reset = reset;
-        e.ResetCount = Math.Max(1, resetCount);
-    }
+    [EgoLuaMethod("Effect", "SetReset", Summary = "设置效果重置时机标志（RESET_*）及重置计数（含 RESET_PHASE 自动补齐双侧回合位）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    public void EffectSetReset(EgoEffect e, EgoResetFlags reset, int resetCount = 1) =>
+        e.SetOfficialReset(reset, resetCount);
 
     [EgoLuaMethod("Effect", "SetLabel", Summary = "设置效果整数标签", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public void EffectSetLabel(EgoEffect e, long label) => e.Label = label;
@@ -292,8 +300,8 @@ public sealed partial class EgoLuaBridge
     [EgoLuaMethod("Effect", "GetCategory", Summary = "获取效果分类掩码", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public ulong EffectGetCategory(EgoEffect e) => e.Category;
 
-    [EgoLuaMethod("Effect", "GetDescription", Summary = "获取效果描述文本编号", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public uint EffectGetDescription(EgoEffect e) => e.Description;
+    [EgoLuaMethod("Effect", "GetDescription", Summary = "获取效果描述文本编号（支持 64 位扩展描述码）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    public ulong EffectGetDescription(EgoEffect e) => e.ExtendedDescription != 0 ? e.ExtendedDescription : e.Description;
 
     [EgoLuaMethod("Effect", "GetValue", Summary = "获取效果静态数值或原始值", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public object? EffectGetValue(EgoEffect e) => e.RawValue ?? e.IntValue;
@@ -332,8 +340,8 @@ public sealed partial class EgoLuaBridge
     [EgoLuaMethod("Effect", "IsHasCategory", Summary = "判断效果是否包含指定分类位", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool EffectIsHasCategory(EgoEffect e, ulong category) => e.IsHasCategory(category);
 
-    [EgoLuaMethod("Effect", "IsActiveType", Summary = "判断发动效果所属卡片是否包含指定卡片类型", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public bool EffectIsActiveType(EgoEffect e, CardType cardType) => e.Handler.IsType(cardType);
+    [EgoLuaMethod("Effect", "IsActiveType", Summary = "判断效果发动时生效类型是否包含指定卡片类型（灵摆发动按灵摆+魔法判定）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    public bool EffectIsActiveType(EgoEffect e, CardType cardType) => (e.GetActiveType() & (uint)cardType) != 0;
 
     [EgoLuaMethod("Effect", "IsActivated", Summary = "判断该效果是否为入连锁发动型效果", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool EffectIsActivated(EgoEffect e) => e.IsActivatableType;
@@ -359,22 +367,38 @@ public sealed partial class EgoLuaBridge
     [EgoLuaMethod("Effect", "SetCostCheck", Summary = "设置当前效果是否执行代价检查", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public void EffectSetCostCheck(EgoEffect e, bool check) => e.IsCostChecked = check;
 
-    [EgoLuaMethod("Effect", "UseCountLimit", Summary = "手动消耗指定玩家对该效果的一次发动次数", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    [EgoLuaMethod("Effect", "UseCountLimit", Summary = "手动消耗指定玩家对该效果的发动次数（支持 oathOnly 过滤）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public void EffectUseCountLimit(EgoEffect e, int player, int count = 1, bool oathOnly = false)
     {
-        _ = oathOnly;
+        if (oathOnly && (e.EffectiveCountFlag & EgoEffectCountFlag.Oath) == 0)
+            return;
         for (int i = 0; i < Math.Max(1, count); i++)
             _duel.Chains.RecordEffectUsage(player, e);
     }
 
-    [EgoLuaMethod("Effect", "GetActiveType", Summary = "获取效果发动时所属卡片的类型位掩码", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public uint EffectGetActiveType(EgoEffect e) => e.Handler.GetTypeFlags();
+    [EgoLuaMethod("Effect", "GetActiveType", Summary = "获取效果发动时的生效类型位掩码（对齐 C++ effect::get_active_type）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    public uint EffectGetActiveType(EgoEffect e) => e.GetActiveType();
 
     [EgoLuaMethod("Effect", "GetFieldID", Summary = "获取效果在当前对局中的唯一场上编号", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public uint EffectGetFieldID(EgoEffect e) => e.FieldId;
 
     [EgoLuaMethod("Effect", "GetRange", Summary = "获取效果生效的区域位掩码（LOCATION_*）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public uint EffectGetRange(EgoEffect e) => (uint)e.Range;
+
+    [EgoLuaMethod("Effect", "GetTargetRange", Summary = "获取场地持续效果影响双方区域的范围（Lua 多返回 s_range, o_range）", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego, IsInstanceMethod = true)]
+    public uint EffectGetTargetRange(EgoEffect e) => e.TargetRangeSelf;
+
+    [EgoLuaMethod("Effect", "GetHintTiming", Summary = "获取效果双方自动提示时点（Lua 多返回 selfTiming, oppTiming）", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego, IsInstanceMethod = true)]
+    public uint EffectGetHintTiming(EgoEffect e) => e.HintTimingSelf;
+
+    [EgoLuaMethod("Effect", "GetCountLimit", Summary = "获取效果次数限制五元组（Lua 多返回 remaining, max, code, flag, hoptIndex）", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego, IsInstanceMethod = true)]
+    public int EffectGetCountLimit(EgoEffect e) => _duel.Chains.GetRemainingCountLimit(EffectGetHandlerPlayer(e), e);
+
+    [EgoLuaMethod("Effect", "GetLuaRef", Summary = "获取效果对象在当前会话中的唯一整数引用编号（EDOPro 扩展）", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego, IsInstanceMethod = true)]
+    public int EffectGetLuaRef(EgoEffect e) => (int)e.EffectId;
+
+    [EgoLuaMethod("Effect", "FromLuaRef", Summary = "按会话整数引用编号还原效果对象（EDOPro 扩展）", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego, IsInstanceMethod = false)]
+    public EgoEffect? EffectFromLuaRef(int refId) => _duel.GetEffectById(unchecked((uint)refId));
 
     [EgoLuaMethod("Effect", "IsHasRange", Summary = "判断效果生效区域是否包含指定区域位", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool EffectIsHasRange(EgoEffect e, CardLocation range) => (e.Range & range) != 0;

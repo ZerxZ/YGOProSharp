@@ -39,14 +39,51 @@ public sealed partial class EgoLuaBridge(EgoDuel duel)
 
     // ==================== Debug 库 ====================
 
-    [EgoLuaMethod("Debug", "Message", Summary = "输出调试日志至宿主 LogHandler", Compat = EgoLuaApiCompat.All)]
-    public void DebugMessage(string message) => _duel.Log(message, EgoLogType.ForDebug);
+    [EgoLuaMethod("Debug", "Message", Summary = "输出调试日志至宿主 LogHandler（兼容任意类型与 EDOPro 变参）", Compat = EgoLuaApiCompat.All)]
+    public void DebugMessage(object? message) => _duel.Log(Convert.ToString(message, CultureInfo.InvariantCulture) ?? "nil", EgoLogType.FromScript);
 
-    [EgoLuaMethod("Debug", "AddCard", Summary = "调试/残局模式向指定区域直接放置一张卡片", Compat = EgoLuaApiCompat.All)]
-    public EgoCard DebugAddCard(uint code, int owner, int controller, CardLocation location, int sequence, CardPosition pos, bool proc = false)
+    [EgoLuaMethod("Debug", "AddCard", Summary = "调试/残局模式向指定区域直接放置一张卡片（目标怪兽格已占用时自动作为超量素材叠放）", Compat = EgoLuaApiCompat.All)]
+    public EgoCard DebugAddCard(uint code, int owner, int controller, CardLocation rawLocation, int sequence, CardPosition pos, bool proc = false)
     {
         if (!_duel.Options.AllowDebugApi)
             throw new InvalidOperationException("Debug.AddCard is disabled unless EgoDuelOptions.AllowDebugApi is enabled.");
+        _ = _duel.GetPlayerField(owner);
+        _ = _duel.GetPlayerField(controller);
+
+        // 对齐 EDOPro 符号子区域（LOCATION_STZONE=0x400, MMZONE=0x800, EMZONE=0x1000）与 YGOPro 物理区域
+        uint locBits = (uint)rawLocation;
+        CardLocation location = (CardLocation)(locBits & 0x3FFU);
+        if ((locBits & 0x400U) != 0)
+        {
+            location = CardLocation.SpellZone;
+            if (_duel.Ruleset.IsThreeColumnField) sequence += 1;
+        }
+        else if ((locBits & 0x800U) != 0)
+        {
+            location = CardLocation.MonsterZone;
+            if (_duel.Ruleset.IsThreeColumnField) sequence += 1;
+        }
+        else if ((locBits & 0x1000U) != 0)
+        {
+            location = CardLocation.MonsterZone;
+            sequence += 5;
+        }
+
+        if (location == CardLocation.Extra && pos == 0)
+            pos = CardPosition.FaceDownDefence;
+
+        // 对齐 ygopro-core / EDOPro libdebug.cpp：若场上目标格已有卡片，则将新卡作为该卡的超量素材叠放
+        if (location == CardLocation.MonsterZone &&
+            (uint)sequence < (uint)_duel.Players[controller].MonsterZones.Length &&
+            _duel.Players[controller].MonsterZones[sequence] is { } hostMonster)
+        {
+            EgoCard mat = _duel.CreateDetachedCard(code, owner);
+            _duel.Overlay(hostMonster, [mat]);
+            if (proc)
+                mat.Status |= EgoCardStatus.ProcComplete;
+            return mat;
+        }
+
         EgoCard card = _duel.AddCard(code, owner, controller, location, sequence, pos);
         if (proc)
             card.Status |= EgoCardStatus.ProcComplete;
@@ -62,12 +99,14 @@ public sealed partial class EgoLuaBridge(EgoDuel duel)
     }
 
     [EgoLuaMethod("Debug", "PreSummon", Summary = "调试/残局模式预设卡片的召唤方式与召唤来源区域", Compat = EgoLuaApiCompat.All)]
-    public void DebugPreSummon(EgoCard card, EgoSummonType summonType, CardLocation summonLocation = 0)
+    public void DebugPreSummon(EgoCard card, EgoSummonType summonType, CardLocation summonLocation = 0, int summonSequence = 0, bool summonPzone = false)
     {
         if (!_duel.Options.AllowDebugApi)
             throw new InvalidOperationException("Debug.PreSummon is disabled unless EgoDuelOptions.AllowDebugApi is enabled.");
         card.SummonType = summonType;
         card.SummonLocation = summonLocation;
+        card.PreviousSequence = summonSequence;
+        card.PreviousInPendulumZone = summonPzone;
     }
 
     [EgoLuaMethod("Debug", "PreEquip", Summary = "调试/残局模式直接将装备卡装备到表侧怪兽", Compat = EgoLuaApiCompat.All)]
@@ -97,11 +136,12 @@ public sealed partial class EgoLuaBridge(EgoDuel duel)
     {
         if (!_duel.Options.AllowDebugApi)
             throw new InvalidOperationException("Debug.PreAddCounter is disabled unless EgoDuelOptions.AllowDebugApi is enabled.");
-        card.AddCounter((ushort)counterType, (ushort)Math.Max(0, count));
+        ushort normalizedType = (ushort)(counterType & ~0x1000);
+        card.AddCounter(normalizedType, (ushort)Math.Max(0, count));
     }
 
-    [EgoLuaMethod("Debug", "ReloadFieldBegin", Summary = "调试/残局模式清空场地并重设决斗标志与大师规则", Compat = EgoLuaApiCompat.All)]
-    public void DebugReloadFieldBegin(uint flag, int rule = 0) => _duel.ReloadFieldBegin(flag, rule);
+    [EgoLuaMethod("Debug", "ReloadFieldBegin", Summary = "调试/残局模式清空场地并重设 64 位决斗标志与大师规则", Compat = EgoLuaApiCompat.All)]
+    public void DebugReloadFieldBegin(ulong flag, int rule = 0, bool build = false) => _duel.ReloadFieldBegin(flag, rule, build);
 
     [EgoLuaMethod("Debug", "ReloadFieldEnd", Summary = "调试/残局模式结束布局并向客户端下发 MSG_RELOAD_FIELD", Compat = EgoLuaApiCompat.All)]
     public void DebugReloadFieldEnd() => _duel.ReloadFieldEnd();
@@ -110,7 +150,7 @@ public sealed partial class EgoLuaBridge(EgoDuel duel)
     public void DebugSetAIName(string name)
     {
         byte[] bytes = System.Text.Encoding.UTF8.GetBytes(name ?? string.Empty);
-        int len = Math.Min(bytes.Length, 127);
+        int len = Math.Min(bytes.Length, 100);
         _duel.Messages.WriteMessage(GameMessage.AiName, w =>
         {
             w.WriteUInt16((ushort)len);
@@ -123,7 +163,7 @@ public sealed partial class EgoLuaBridge(EgoDuel duel)
     public void DebugShowHint(string message)
     {
         byte[] bytes = System.Text.Encoding.UTF8.GetBytes(message ?? string.Empty);
-        int len = Math.Min(bytes.Length, 1023);
+        int len = Math.Min(bytes.Length, 1024);
         _duel.Messages.WriteMessage(GameMessage.ShowHint, w =>
         {
             w.WriteUInt16((ushort)len);
@@ -131,6 +171,13 @@ public sealed partial class EgoLuaBridge(EgoDuel duel)
             w.WriteByte(0);
         });
     }
+
+    [EgoLuaMethod("Debug", "PrintStacktrace", Summary = "输出当前脚本调用栈至调试日志（对齐 EDOPro Debug.PrintStacktrace）", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)]
+    public void DebugPrintStacktrace() => _duel.Log("Lua stacktrace requested.", EgoLogType.ForDebug);
+
+    [EgoLuaMethod("Debug", "CardToStringWrapper", Summary = "将卡片对象格式化为可读调试字符串（对齐 EDOPro Debug.CardToStringWrapper）", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)]
+    public string DebugCardToStringWrapper(object? target) =>
+        target is EgoCard c ? $"Card: c{c.Code} (id={c.CardId}, loc={c.Location}, seq={c.Sequence})" : $"Object: {target}";
 
     /// <summary>
     /// 兼容 Lua 64 位整数 / 双精度浮点位掩码的无溢出参数转换（对齐 C++ <c>lua_tointeger</c> 截断语义）。

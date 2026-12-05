@@ -181,12 +181,51 @@ public sealed partial class EraScriptEgoRuntime
                         return new(ctx.Return(ToLuaProxy(res)));
                     });
 
+                    LuaFunction metaEq = new((ctx, _) =>
+                    {
+                        if (ctx.ArgumentCount >= 2 &&
+                            UnwrapLuaValue(ctx.GetArgument(0)) is EgoGroup g0 &&
+                            UnwrapLuaValue(ctx.GetArgument(1)) is EgoGroup g1)
+                        {
+                            return new(ctx.Return(g0.Count == g1.Count));
+                        }
+                        return new(ctx.Return(false));
+                    });
+
+                    LuaFunction metaLt = new((ctx, _) =>
+                    {
+                        if (ctx.ArgumentCount >= 2 &&
+                            UnwrapLuaValue(ctx.GetArgument(0)) is EgoGroup g0 &&
+                            UnwrapLuaValue(ctx.GetArgument(1)) is EgoGroup g1)
+                        {
+                            return new(ctx.Return(g0.Count < g1.Count));
+                        }
+                        return new(ctx.Return(false));
+                    });
+
+                    LuaFunction metaLe = new((ctx, _) =>
+                    {
+                        if (ctx.ArgumentCount >= 2 &&
+                            UnwrapLuaValue(ctx.GetArgument(0)) is EgoGroup g0 &&
+                            UnwrapLuaValue(ctx.GetArgument(1)) is EgoGroup g1)
+                        {
+                            return new(ctx.Return(g0.Count <= g1.Count));
+                        }
+                        return new(ctx.Return(false));
+                    });
+
+                    LuaFunction metaGc = new((ctx, _) => new(ctx.Return()));
+
                     mt["__len"] = metaLen;
                     mt["__add"] = metaAdd;
                     mt["__bor"] = metaAdd;
                     mt["__sub"] = metaSub;
                     mt["__band"] = metaBand;
                     mt["__bxor"] = metaBxor;
+                    mt["__eq"] = metaEq;
+                    mt["__lt"] = metaLt;
+                    mt["__le"] = metaLe;
+                    mt["__gc"] = metaGc;
 
                     if (libTable is not null)
                     {
@@ -196,6 +235,10 @@ public sealed partial class EraScriptEgoRuntime
                         libTable["__sub"] = metaSub;
                         libTable["__band"] = metaBand;
                         libTable["__bxor"] = metaBxor;
+                        libTable["__eq"] = metaEq;
+                        libTable["__lt"] = metaLt;
+                        libTable["__le"] = metaLe;
+                        libTable["__gc"] = metaGc;
                     }
                 }
 
@@ -309,56 +352,580 @@ public sealed partial class EraScriptEgoRuntime
             return matched;
         }
 
+        static bool MatchAnyNumberInArgsOrTable(LuaFunctionExecutionContext ctx, int startIdx, int endIdxInclusive, Func<long, bool> predicate)
+        {
+            if (ctx.ArgumentCount <= startIdx)
+                return false;
+            if ((startIdx == endIdxInclusive || ctx.ArgumentCount == startIdx + 1) &&
+                ctx.GetArgument(startIdx).Type == LuaValueType.Table &&
+                ctx.GetArgument(startIdx).TryRead<LuaTable>(out LuaTable tbl))
+            {
+                for (int k = 1; ; k++)
+                {
+                    LuaValue elem = tbl[k];
+                    if (elem.Type == LuaValueType.Nil) break;
+                    if (elem.TryRead<double>(out double td) && double.IsFinite(td) && predicate(unchecked((long)td)))
+                        return true;
+                }
+                return false;
+            }
+
+            int maxIdx = Math.Min(endIdxInclusive, ctx.ArgumentCount - 1);
+            for (int i = startIdx; i <= maxIdx; i++)
+            {
+                LuaValue arg = ctx.GetArgument(i);
+                if (arg.Type == LuaValueType.Number && arg.TryRead<double>(out double d) && double.IsFinite(d) && predicate(unchecked((long)d)))
+                    return true;
+            }
+            return false;
+        }
+
+        static void ForEachNumberInArgsOrTable(LuaFunctionExecutionContext ctx, int startIdx, int endIdxInclusive, Action<long> action)
+        {
+            if (ctx.ArgumentCount <= startIdx)
+                return;
+            if ((startIdx == endIdxInclusive || ctx.ArgumentCount == startIdx + 1) &&
+                ctx.GetArgument(startIdx).Type == LuaValueType.Table &&
+                ctx.GetArgument(startIdx).TryRead<LuaTable>(out LuaTable tbl))
+            {
+                for (int k = 1; ; k++)
+                {
+                    LuaValue elem = tbl[k];
+                    if (elem.Type == LuaValueType.Nil) break;
+                    if (elem.TryRead<double>(out double td) && double.IsFinite(td))
+                        action(unchecked((long)td));
+                }
+                return;
+            }
+            int maxIdx = Math.Min(endIdxInclusive, ctx.ArgumentCount - 1);
+            for (int i = startIdx; i <= maxIdx; i++)
+            {
+                LuaValue arg = ctx.GetArgument(i);
+                if (arg.Type == LuaValueType.Number && arg.TryRead<double>(out double d) && double.IsFinite(d))
+                    action(unchecked((long)d));
+            }
+        }
+
         // ===== Card 变参重载、融合材质校验与官方多返回值 =====
 
         if (cardTbl is not null)
         {
-            LuaFunction MakeVariadicCodeCheck() => new((ctx, _) =>
+
+            cardTbl["GetCode"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return());
+                if (ctx.ArgumentCount > 1)
+                {
+                    ulong sumType = ctx.ArgumentCount > 2 && ctx.GetArgument(2).TryRead<double>(out double sd) ? unchecked((ulong)(long)sd) : 0UL;
+                    SortedSet<uint> codes = [card.GetCode()];
+                    uint ot = card.GetAnotherCode();
+                    if (ot != 0) codes.Add(ot);
+                    if ((sumType & (ulong)EgoSummonType.Fusion) == (ulong)EgoSummonType.Fusion)
+                    {
+                        foreach (EgoEffect eff in card.GetActiveEffects(EgoEffectCode.AddFusionCode))
+                            codes.Add(unchecked((uint)eff.EvaluateIntValue(card)));
+                    }
+                    if ((sumType & (ulong)EgoSummonType.Link) == (ulong)EgoSummonType.Link)
+                    {
+                        foreach (EgoEffect eff in card.GetActiveEffects(EgoEffectCode.AddLinkCode))
+                            codes.Add(unchecked((uint)eff.EvaluateIntValue(card)));
+                    }
+                    if (codes.Count == 0)
+                        return new(ctx.Return(LuaValue.Nil));
+                    LuaValue[] vals = [.. codes.Select(static c => (LuaValue)(double)c)];
+                    return new(ReturnMultiple(ctx, vals));
+                }
+                uint c1 = card.GetCode();
+                uint c2 = card.GetAnotherCode();
+                return c2 != 0
+                    ? new(ctx.Return((double)c1, (double)c2))
+                    : new(ctx.Return((double)c1));
+            });
+
+            cardTbl["GetOriginalCodeRule"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return());
+                (uint c1, uint c2) = card.GetOriginalCodeRule();
+                return c2 != 0
+                    ? new(ctx.Return((double)c1, (double)c2))
+                    : new(ctx.Return((double)c1));
+            });
+
+            cardTbl["GetFusionCode"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return());
+                List<LuaValue> vals = [(double)card.GetCode()];
+                uint c2 = card.GetAnotherCode();
+                if (c2 != 0) vals.Add((double)c2);
+                foreach (EgoEffect eff in card.GetActiveEffects(EgoEffectCode.AddFusionCode))
+                    vals.Add((double)unchecked((uint)eff.EvaluateIntValue(card)));
+                return new(ReturnMultiple(ctx, [.. vals]));
+            });
+
+            cardTbl["GetLinkCode"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return());
+                List<LuaValue> vals = [(double)card.GetCode()];
+                uint c2 = card.GetAnotherCode();
+                if (c2 != 0) vals.Add((double)c2);
+                foreach (EgoEffect eff in card.GetActiveEffects(EgoEffectCode.AddLinkCode))
+                    vals.Add((double)unchecked((uint)eff.EvaluateIntValue(card)));
+                return new(ReturnMultiple(ctx, [.. vals]));
+            });
+
+            cardTbl["GetSetCard"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return(LuaValue.Nil));
+                ushort[] setCodes = card.GetEffectiveSetCodes();
+                if (setCodes.Length == 0)
+                    return new(ctx.Return(LuaValue.Nil));
+                LuaValue[] vals = new LuaValue[setCodes.Length];
+                for (int i = 0; i < setCodes.Length; i++)
+                    vals[i] = (double)setCodes[i];
+                return new(ReturnMultiple(ctx, vals));
+            });
+
+            cardTbl["GetOriginalSetCard"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return());
+                ushort[] setCodes = card.GetOriginalSetCodes();
+                if (setCodes.Length == 0)
+                    return new(ctx.Return());
+                LuaValue[] vals = new LuaValue[setCodes.Length];
+                for (int i = 0; i < setCodes.Length; i++)
+                    vals[i] = (double)setCodes[i];
+                return new(ReturnMultiple(ctx, vals));
+            });
+
+            cardTbl["GetPreviousSetCard"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return(LuaValue.Nil));
+                ushort[] setCodes = card.GetPreviousSetCodes();
+                if (setCodes.Length == 0)
+                    return new(ctx.Return(LuaValue.Nil));
+                LuaValue[] vals = new LuaValue[setCodes.Length];
+                for (int i = 0; i < setCodes.Length; i++)
+                    vals[i] = (double)setCodes[i];
+                return new(ReturnMultiple(ctx, vals));
+            });
+
+            cardTbl["IsCode"] = new LuaFunction((ctx, _) =>
             {
                 if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
                     return new(ctx.Return(false));
-                for (int i = 1; i < ctx.ArgumentCount; i++)
-                {
-                    uint code = ReadUInt32Arg(ctx, i);
-                    if (card.IsCode(code))
-                        return new(ctx.Return(true));
-                }
-                return new(ctx.Return(false));
+                bool ok = MatchAnyNumberInArgsOrTable(ctx, 1, ctx.ArgumentCount - 1, v => card.IsCode(unchecked((uint)v)));
+                return new(ctx.Return(ok));
             });
 
-            LuaFunction MakeVariadicSetCardCheck() => new((ctx, _) =>
+            cardTbl["IsOriginalCode"] = new LuaFunction((ctx, _) =>
             {
                 if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
                     return new(ctx.Return(false));
-                for (int i = 1; i < ctx.ArgumentCount; i++)
-                {
-                    uint setCode = ReadUInt32Arg(ctx, i);
-                    if (card.IsSetCard(setCode))
-                        return new(ctx.Return(true));
-                }
-                return new(ctx.Return(false));
+                uint orig = card.OriginalCode;
+                bool ok = MatchAnyNumberInArgsOrTable(ctx, 1, ctx.ArgumentCount - 1, v => orig == unchecked((uint)v));
+                return new(ctx.Return(ok));
             });
 
-            cardTbl["IsCode"] = MakeVariadicCodeCheck();
-            cardTbl["IsFusionCode"] = MakeVariadicCodeCheck();
-            cardTbl["IsLinkCode"] = MakeVariadicCodeCheck();
-            cardTbl["IsSetCard"] = MakeVariadicSetCardCheck();
-            cardTbl["IsFusionSetCard"] = MakeVariadicSetCardCheck();
-            cardTbl["IsLinkSetCard"] = MakeVariadicSetCardCheck();
+            cardTbl["IsOriginalCodeRule"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return(false));
+                (uint c1, uint c2) = card.GetOriginalCodeRule();
+                bool ok = MatchAnyNumberInArgsOrTable(ctx, 1, ctx.ArgumentCount - 1, v =>
+                {
+                    uint t = unchecked((uint)v);
+                    return c1 == t || (c2 != 0 && c2 == t);
+                });
+                return new(ctx.Return(ok));
+            });
 
-            // 官方语义：Card.IsHasEffect(c, code) 返回所有命中的 Effect（多返回值），未命中返回 nil
+            cardTbl["IsSummonCode"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 5 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return(false));
+                EgoCard? scard = UnwrapLuaValue(ctx.GetArgument(1)) as EgoCard;
+                ulong sumType = ctx.GetArgument(2).TryRead<double>(out double sd) ? unchecked((ulong)(long)sd) : 0UL;
+                int player = ReadInt32Arg(ctx, 3, -1);
+                bool ok = MatchAnyNumberInArgsOrTable(ctx, 4, ctx.ArgumentCount - 1, v =>
+                    _bridge?.CardIsSummonCode(card, scard, sumType, player, unchecked((uint)v)) ?? card.IsCode(unchecked((uint)v)));
+                return new(ctx.Return(ok));
+            });
+
+            cardTbl["IsFusionCode"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return(false));
+                List<EgoEffect> extra = card.GetActiveEffects(EgoEffectCode.AddFusionCode);
+                bool ok = MatchAnyNumberInArgsOrTable(ctx, 1, ctx.ArgumentCount - 1, v =>
+                {
+                    uint t = unchecked((uint)v);
+                    return card.IsCode(t) || extra.Any(e => unchecked((uint)e.EvaluateIntValue(card)) == t);
+                });
+                return new(ctx.Return(ok));
+            });
+
+            cardTbl["IsLinkCode"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return(false));
+                List<EgoEffect> extra = card.GetActiveEffects(EgoEffectCode.AddLinkCode);
+                bool ok = MatchAnyNumberInArgsOrTable(ctx, 1, ctx.ArgumentCount - 1, v =>
+                {
+                    uint t = unchecked((uint)v);
+                    return card.IsCode(t) || extra.Any(e => unchecked((uint)e.EvaluateIntValue(card)) == t);
+                });
+                return new(ctx.Return(ok));
+            });
+
+            cardTbl["IsSetCard"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return(false));
+                // 兼容 YGOPro 变参 Card.IsSetCard(c, s1, s2, ...) 与 EDOPro 表/召唤上下文 Card.IsSetCard(c, {s1,s2}[, scard, sumtype, player])
+                bool hasSummonCtx = ctx.ArgumentCount > 2 &&
+                    (ctx.GetArgument(2).Type is LuaValueType.Nil || UnwrapLuaValue(ctx.GetArgument(2)) is EgoCard);
+                int endIdx = hasSummonCtx ? 1 : ctx.ArgumentCount - 1;
+                bool ok = MatchAnyNumberInArgsOrTable(ctx, 1, endIdx, v => card.IsSetCard(unchecked((uint)v)));
+                return new(ctx.Return(ok));
+            });
+
+            cardTbl["IsOriginalSetCard"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return(false));
+                bool ok = MatchAnyNumberInArgsOrTable(ctx, 1, ctx.ArgumentCount - 1, v => card.IsOriginalSetCard(unchecked((uint)v)));
+                return new(ctx.Return(ok));
+            });
+
+            cardTbl["IsPreviousSetCard"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return(false));
+                bool ok = MatchAnyNumberInArgsOrTable(ctx, 1, ctx.ArgumentCount - 1, v => card.IsPreviousSetCard(unchecked((uint)v)));
+                return new(ctx.Return(ok));
+            });
+
+            cardTbl["IsFusionSetCard"] = cardTbl["IsSetCard"];
+            cardTbl["IsLinkSetCard"] = cardTbl["IsSetCard"];
+
+            cardTbl["IsLevel"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return(false));
+                uint lv = card.GetLevel();
+                return new(ctx.Return(MatchAnyNumberInArgsOrTable(ctx, 1, ctx.ArgumentCount - 1, v => lv == unchecked((uint)v))));
+            });
+
+            cardTbl["IsRank"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return(false));
+                uint rk = card.GetRank();
+                return new(ctx.Return(MatchAnyNumberInArgsOrTable(ctx, 1, ctx.ArgumentCount - 1, v => rk == unchecked((uint)v))));
+            });
+
+            cardTbl["IsLink"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return(false));
+                uint lk = card.GetLink();
+                return new(ctx.Return(MatchAnyNumberInArgsOrTable(ctx, 1, ctx.ArgumentCount - 1, v => lk == unchecked((uint)v))));
+            });
+
+            cardTbl["IsAttack"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return(false));
+                if (!card.IsMonster && !card.HasActiveEffect(EgoEffectCode.PreMonster))
+                    return new(ctx.Return(false));
+                int atk = card.GetAttack();
+                return new(ctx.Return(MatchAnyNumberInArgsOrTable(ctx, 1, ctx.ArgumentCount - 1, v => atk == unchecked((int)v))));
+            });
+
+            cardTbl["IsDefense"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return(false));
+                if (card.IsType(CardType.Link) || (!card.IsMonster && !card.HasActiveEffect(EgoEffectCode.PreMonster)))
+                    return new(ctx.Return(false));
+                int def = card.GetDefense();
+                return new(ctx.Return(MatchAnyNumberInArgsOrTable(ctx, 1, ctx.ArgumentCount - 1, v => def == unchecked((int)v))));
+            });
+
+            cardTbl["IsSummonType"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return(false));
+                uint info = (uint)card.SummonType & 0xFF00FFFFU;
+                bool ok = MatchAnyNumberInArgsOrTable(ctx, 1, ctx.ArgumentCount - 1, v =>
+                {
+                    uint t = unchecked((uint)v);
+                    return (info & t) == t;
+                });
+                return new(ctx.Return(ok));
+            });
+
+            // 官方语义：Card.IsHasEffect(c, code[, check_player]) 返回所有命中的 Effect（多返回值），未命中返回 nil
             cardTbl["IsHasEffect"] = new LuaFunction((ctx, _) =>
             {
                 if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
                     return new(ctx.Return(LuaValue.Nil));
                 EgoEffectCode code = (EgoEffectCode)ReadUInt32Arg(ctx, 1);
+                int checkPlayer = ReadInt32Arg(ctx, 2, -1);
                 List<EgoEffect> hits = card.GetActiveEffects(code);
+                List<LuaValue> results = new(hits.Count);
+                for (int i = 0; i < hits.Count; i++)
+                {
+                    if ((uint)checkPlayer > 1U || _duel.Chains.CanUseEffectCountLimit(checkPlayer, hits[i]))
+                        results.Add(ToLuaProxy(hits[i]));
+                }
+                if (results.Count == 0)
+                    return new(ctx.Return(LuaValue.Nil));
+                return new(ReturnMultiple(ctx, [.. results]));
+            });
+
+            // EDOPro Card.GetCardEffect(c[, code]) -> 所有命中 Effect 或 nil
+            cardTbl["GetCardEffect"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return(LuaValue.Nil));
+                EgoEffectCode code = (EgoEffectCode)ReadUInt32Arg(ctx, 1);
+                List<EgoEffect> hits = code == EgoEffectCode.None
+                    ? [.. card.EnumerateAppliedEffects()]
+                    : card.GetActiveEffects(code);
                 if (hits.Count == 0)
                     return new(ctx.Return(LuaValue.Nil));
-                LuaValue[] results = new LuaValue[hits.Count];
+                LuaValue[] vals = new LuaValue[hits.Count];
                 for (int i = 0; i < hits.Count; i++)
-                    results[i] = ToLuaProxy(hits[i]);
-                return new(ReturnMultiple(ctx, results));
+                    vals[i] = ToLuaProxy(hits[i]);
+                return new(ReturnMultiple(ctx, vals));
+            });
+
+            // EDOPro Card.GetOwnEffects(c) -> 所有注册在自身上的 Effect（无则返回 0 个值）
+            cardTbl["GetOwnEffects"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return());
+                List<LuaValue> vals = [];
+                for (int i = 0; i < card.Effects.Count; i++)
+                {
+                    if (card.Effects[i].IsActive)
+                        vals.Add(ToLuaProxy(card.Effects[i]));
+                }
+                return vals.Count == 0 ? new(ctx.Return()) : new(ReturnMultiple(ctx, [.. vals]));
+            });
+
+            // 官方语义：Card.GetActivateEffect(c) -> 返回全部 EFFECT_TYPE_ACTIVATE 效果（无则返回 0 个值）
+            cardTbl["GetActivateEffect"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return());
+                List<LuaValue> vals = [];
+                for (int i = 0; i < card.Effects.Count; i++)
+                {
+                    if (card.Effects[i].IsActive && (card.Effects[i].Type & EgoEffectType.Activate) != 0)
+                        vals.Add(ToLuaProxy(card.Effects[i]));
+                }
+                return vals.Count == 0 ? new(ctx.Return()) : new(ReturnMultiple(ctx, [.. vals]));
+            });
+
+            // 官方语义：Card.CheckActivateEffect(c, neglect_con, neglect_cost, copy_info) -> 0 / 1 (te) / 7 (te, eg, ep, ev, re, r, rp)
+            cardTbl["CheckActivateEffect"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return());
+                bool neglectCon = ctx.ArgumentCount > 1 && ctx.GetArgument(1).ToBoolean();
+                bool neglectCost = ctx.ArgumentCount > 2 && ctx.GetArgument(2).ToBoolean();
+                bool copyInfo = ctx.ArgumentCount > 3 && ctx.GetArgument(3).ToBoolean();
+
+                for (int i = 0; i < card.Effects.Count; i++)
+                {
+                    EgoEffect eff = card.Effects[i];
+                    if (!eff.IsActive || (eff.Type & EgoEffectType.Activate) == 0)
+                        continue;
+
+                    EgoChainLink? active = _duel.Chains.ActiveContextLink;
+                    EgoEffectContext evalCtx = new()
+                    {
+                        Duel = _duel,
+                        Effect = eff,
+                        Handler = card,
+                        TriggerPlayer = card.Controller,
+                        EventGroup = active?.Context.EventGroup,
+                        EventPlayer = active?.Context.EventPlayer ?? card.Controller,
+                        EventValue = active?.Context.EventValue ?? 0,
+                        ReasonEffect = active?.Context.ReasonEffect,
+                        Reason = active?.Context.Reason ?? EgoReason.Effect,
+                        ReasonPlayer = active?.Context.ReasonPlayer ?? card.Controller
+                    };
+
+                    if (!neglectCon && eff.Condition is not null && !eff.Condition(evalCtx))
+                        continue;
+                    if (!neglectCost && eff.CostCheck is not null && !eff.CostCheck(evalCtx))
+                        continue;
+
+                    if (!copyInfo || eff.Code == EgoEffectCode.FreeChain)
+                        return new(ctx.Return(ToLuaProxy(eff)));
+
+                    return new(ReturnMultiple(ctx, [
+                        ToLuaProxy(eff),
+                        evalCtx.EventGroup is not null ? ToLuaProxy(evalCtx.EventGroup) : LuaValue.Nil,
+                        (double)evalCtx.EventPlayer,
+                        (double)evalCtx.EventValue,
+                        evalCtx.ReasonEffect is not null ? ToLuaProxy(evalCtx.ReasonEffect) : LuaValue.Nil,
+                        (double)(uint)evalCtx.Reason,
+                        (double)evalCtx.ReasonPlayer
+                    ]));
+                }
+                return new(ctx.Return());
+            });
+
+            // 官方语义：Card.GetHandSynchro(c) -> (eff, targetFn, min, max) 或 0 个值（nil）
+            cardTbl["GetHandSynchro"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return());
+                EgoEffect? eff = _bridge?.CardGetHandSynchro(card);
+                if (eff is null)
+                    return new(ctx.Return());
+                LuaValue targetVal = eff.RawTarget is LuaFunction tf ? tf : LuaValue.Nil;
+                int min = 0;
+                int max = 99;
+                if (eff.IsHasProperty(EgoEffectFlag.SpSumParam))
+                {
+                    if (eff.TargetRangeSelf > min) min = (int)eff.TargetRangeSelf;
+                    if (eff.TargetRangeOpp > 0 && eff.TargetRangeOpp < max) max = (int)eff.TargetRangeOpp;
+                }
+                return new(ReturnMultiple(ctx, [ToLuaProxy(eff), targetVal, (double)min, (double)max]));
+            });
+
+            // 官方语义：Card.GetFlagEffectLabel(c, code) -> 无匹配返回 nil；多个同 code 标记时多返回全部 label
+            cardTbl["GetFlagEffectLabel"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return(LuaValue.Nil));
+                uint code = ReadUInt32Arg(ctx, 1);
+                List<long> labels = card.GetFlagEffectLabels(code);
+                if (labels.Count == 0)
+                    return new(ctx.Return(LuaValue.Nil));
+                LuaValue[] vals = new LuaValue[labels.Count];
+                for (int i = 0; i < labels.Count; i++)
+                    vals[i] = (double)labels[i];
+                return new(ReturnMultiple(ctx, vals));
+            });
+
+            // EDOPro Card.GetAllCounters(c) -> {[counterType] = count}
+            cardTbl["GetAllCounters"] = new LuaFunction((ctx, _) =>
+            {
+                LuaTable tbl = new();
+                if (ctx.ArgumentCount >= 1 && UnwrapLuaValue(ctx.GetArgument(0)) is EgoCard card)
+                {
+                    foreach (KeyValuePair<ushort, ushort> kv in card.Counters)
+                        tbl[(double)kv.Key] = (double)kv.Value;
+                }
+                return new(ctx.Return(tbl));
+            });
+
+            // EDOPro CARD_INFO_FUNC & Cover & Setcode（1 参返回属性，2 参覆写并返回 0 个值）
+            void BindCardDataProperty(string luaName, Func<EgoCard, double> getter, Action<EgoCard, long> setter)
+            {
+                cardTbl[luaName] = new LuaFunction((ctx, _) =>
+                {
+                    if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                        return new(ctx.Return());
+                    if (ctx.ArgumentCount > 1)
+                    {
+                        long val = ctx.GetArgument(1).TryRead<double>(out double d) && double.IsFinite(d) ? unchecked((long)d) : 0L;
+                        setter(card, val);
+                        return new(ctx.Return());
+                    }
+                    return new(ctx.Return(getter(card)));
+                });
+            }
+
+            BindCardDataProperty("Code", static c => c.Data.Code, static (c, v) => c.Data.Code = unchecked((uint)v));
+            BindCardDataProperty("Alias", static c => c.Data.Alias, static (c, v) => c.Data.Alias = unchecked((uint)v));
+            BindCardDataProperty("Type", static c => c.Data.Type, static (c, v) => c.Data.Type = unchecked((uint)v));
+            BindCardDataProperty("Level", static c => c.Data.Level, static (c, v) => c.Data.Level = unchecked((uint)v));
+            BindCardDataProperty("Attribute", static c => c.Data.Attribute, static (c, v) => c.Data.Attribute = unchecked((uint)v));
+            BindCardDataProperty("Race", static c => (ulong)c.Data.Race, static (c, v) => c.Data.Race = (EgoRace)unchecked((ulong)v));
+            BindCardDataProperty("Attack", static c => c.Data.Attack, static (c, v) => c.Data.Attack = unchecked((int)v));
+            BindCardDataProperty("Defense", static c => c.Data.Defense, static (c, v) => c.Data.Defense = unchecked((int)v));
+            BindCardDataProperty("Rscale", static c => c.Data.RScale, static (c, v) => c.Data.RScale = unchecked((uint)v));
+            BindCardDataProperty("Lscale", static c => c.Data.LScale, static (c, v) => c.Data.LScale = unchecked((uint)v));
+            BindCardDataProperty("LinkMarker", static c => c.Data.LinkMarker, static (c, v) => c.Data.LinkMarker = unchecked((uint)v));
+            BindCardDataProperty("Cover", static c => c.Cover, static (c, v) => c.Cover = unchecked((uint)v));
+
+            cardTbl["Setcode"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return());
+                if (ctx.ArgumentCount > 1)
+                {
+                    SortedSet<ushort> setCodes = [];
+                    ForEachNumberInArgsOrTable(ctx, 1, ctx.ArgumentCount - 1, v =>
+                    {
+                        ushort sc = unchecked((ushort)v);
+                        if (sc != 0) setCodes.Add(sc);
+                    });
+                    card.Data.SetCodes = [.. setCodes];
+                    return new(ctx.Return());
+                }
+                if (card.Data.SetCodes.Length == 0)
+                    return new(ctx.Return());
+                LuaValue[] vals = new LuaValue[card.Data.SetCodes.Length];
+                for (int i = 0; i < card.Data.SetCodes.Length; i++)
+                    vals[i] = (double)card.Data.SetCodes[i];
+                return new(ReturnMultiple(ctx, vals));
+            });
+
+            cardTbl["Recreate"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return new(ctx.Return());
+                uint code = ReadUInt32Arg(ctx, 1);
+                if (!card.Recreate(code))
+                    return new(ctx.Return());
+                if (ctx.ArgumentCount > 2 && ctx.GetArgument(2).Type != LuaValueType.Nil)
+                    card.Data.Alias = ReadUInt32Arg(ctx, 2, card.Data.Alias);
+                if (ctx.ArgumentCount > 3 && ctx.GetArgument(3).Type != LuaValueType.Nil)
+                {
+                    SortedSet<ushort> setCodes = [.. card.Data.SetCodes];
+                    ForEachNumberInArgsOrTable(ctx, 3, 3, v =>
+                    {
+                        ushort sc = unchecked((ushort)v);
+                        if (sc != 0) setCodes.Add(sc);
+                    });
+                    card.Data.SetCodes = [.. setCodes];
+                }
+                if (ctx.ArgumentCount > 4 && ctx.GetArgument(4).Type != LuaValueType.Nil)
+                    card.Data.Type = ReadUInt32Arg(ctx, 4, card.Data.Type);
+                if (ctx.ArgumentCount > 5 && ctx.GetArgument(5).Type != LuaValueType.Nil)
+                    card.Data.Level = ReadUInt32Arg(ctx, 5, card.Data.Level);
+                if (ctx.ArgumentCount > 6 && ctx.GetArgument(6).Type != LuaValueType.Nil)
+                    card.Data.Attribute = ReadUInt32Arg(ctx, 6, card.Data.Attribute);
+                if (ctx.ArgumentCount > 7 && ctx.GetArgument(7).Type != LuaValueType.Nil && ctx.GetArgument(7).TryRead<double>(out double rd))
+                    card.Data.Race = (EgoRace)unchecked((ulong)(long)rd);
+                if (ctx.ArgumentCount > 8 && ctx.GetArgument(8).Type != LuaValueType.Nil)
+                    card.Data.Attack = ReadInt32Arg(ctx, 8, card.Data.Attack);
+                if (ctx.ArgumentCount > 9 && ctx.GetArgument(9).Type != LuaValueType.Nil)
+                    card.Data.Defense = ReadInt32Arg(ctx, 9, card.Data.Defense);
+                if (ctx.ArgumentCount > 10 && ctx.GetArgument(10).Type != LuaValueType.Nil)
+                    card.Data.LScale = ReadUInt32Arg(ctx, 10, card.Data.LScale);
+                if (ctx.ArgumentCount > 11 && ctx.GetArgument(11).Type != LuaValueType.Nil)
+                    card.Data.RScale = ReadUInt32Arg(ctx, 11, card.Data.RScale);
+                if (ctx.ArgumentCount > 12 && ctx.GetArgument(12).Type != LuaValueType.Nil)
+                    card.Data.LinkMarker = ReadUInt32Arg(ctx, 12, card.Data.LinkMarker);
+                if (ctx.ArgumentCount > 13 && ctx.GetArgument(13).ToBoolean())
+                    _duel.CopyCardEffects(card, code, EgoResetFlags.None, 1, replaceExisting: true);
+                return new(ctx.Return());
             });
 
             // 官方语义：Card.CheckFusionMaterial(fc, mg, gc, chkf) 调用 fc 的 EFFECT_FUSION_MATERIAL.Condition(e, g, gc, chkf)
@@ -444,15 +1011,16 @@ public sealed partial class EraScriptEgoRuntime
                 return new(ctx.Return((double)total, (double)oldUnion));
             });
 
-            // Card.GetPreviousCodeOnField(c) -> (code[, alias])
+            // Card.GetPreviousCodeOnField(c) -> (code1[, code2])（严格对齐 C++ previous.code / previous.code2）
             cardTbl["GetPreviousCodeOnField"] = new LuaFunction((ctx, _) =>
             {
                 if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
                     return new(ctx.Return(0.0));
-                uint code = card.PreviousCodeOnField != 0 ? card.PreviousCodeOnField : card.Data.Code;
-                if (card.Data.Alias != 0 && card.Data.Alias != code)
-                    return new(ctx.Return((double)code, (double)card.Data.Alias));
-                return new(ctx.Return((double)code));
+                uint code1 = card.PreviousCodeOnField != 0 ? card.PreviousCodeOnField : card.GetCode();
+                uint code2 = card.PreviousCode2OnField;
+                if (code2 != 0 && code2 != code1)
+                    return new(ctx.Return((double)code1, (double)code2));
+                return new(ctx.Return((double)code1));
             });
 
             // Card.GetTributeRequirement(c) -> (minTributes, maxTributes)
@@ -512,13 +1080,13 @@ public sealed partial class EraScriptEgoRuntime
             cardTbl["IsEffectProperty"] = MakeEffectPropertyCheck(initialOnly: false);
             cardTbl["IsOriginalEffectProperty"] = MakeEffectPropertyCheck(initialOnly: true);
 
-            // Card.ResetNegateEffect(c, code1, code2, ...)
+            // Card.ResetNegateEffect(c, code1, code2, ...)（兼容表或变参）
             cardTbl["ResetNegateEffect"] = new LuaFunction((ctx, _) =>
             {
                 if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
                     return new(ctx.Return());
-                for (int i = 1; i < ctx.ArgumentCount; i++)
-                    card.ResetEffects(ReadUInt32Arg(ctx, i), (uint)EgoResetFlags.Card);
+                ForEachNumberInArgsOrTable(ctx, 1, ctx.ArgumentCount - 1, v =>
+                    card.ResetEffects(unchecked((uint)v), (uint)EgoResetFlags.Card));
                 return new(ctx.Return());
             });
         }
@@ -677,22 +1245,26 @@ public sealed partial class EraScriptEgoRuntime
                 return ctx.Return((double)sent);
             });
 
-            // Duel.GetChainInfo(chainc, ...) -> 多返回值
+            // Duel.GetChainInfo(chainc, ...) -> 多返回值（无效 chainc 返回 0 个值；兼容变参、表参数以及 EDOPro 顺序枚举值）
             duelTbl["GetChainInfo"] = new LuaFunction((ctx, _) =>
             {
                 int chainc = ReadInt32Arg(ctx, 0);
                 EgoChainLink? link = _duel.Chains.GetChainLink(chainc);
-                int queryCount = Math.Max(0, ctx.ArgumentCount - 1);
-                if (queryCount == 0)
+                if (link is null || ctx.ArgumentCount < 2)
                     return new(ctx.Return());
 
-                LuaValue[] results = new LuaValue[queryCount];
-                for (int i = 0; i < queryCount; i++)
+                bool edoSequentialMode = state.Environment["CHAININFO_TRIGGERING_CONTROLER"].TryRead<double>(out double ctrlConst) &&
+                                         Math.Abs(ctrlConst - 3.0) < 0.001;
+
+                List<LuaValue> results = [];
+                ForEachNumberInArgsOrTable(ctx, 1, ctx.ArgumentCount - 1, rawVal =>
                 {
-                    EgoChainInfo info = (EgoChainInfo)ReadUInt32Arg(ctx, 1 + i);
-                    results[i] = ResolveChainInfoValue(link, info);
-                }
-                return new(ReturnMultiple(ctx, results));
+                    EgoChainInfo info = edoSequentialMode
+                        ? MapEdoSequentialChainInfo((int)rawVal)
+                        : (EgoChainInfo)unchecked((ulong)rawVal);
+                    results.Add(ResolveChainInfoValue(link, info));
+                });
+                return results.Count == 0 ? new(ctx.Return()) : new(ReturnMultiple(ctx, [.. results]));
             });
 
             // Duel.TossCoin / Duel.TossDice -> 多返回值
@@ -911,13 +1483,64 @@ public sealed partial class EraScriptEgoRuntime
                 return ctx.Return(ToLuaProxy(new EgoGroup(chosen)));
             });
 
-            // 官方语义：Duel.IsPlayerAffectedByEffect(player, code) 返回命中的 Effect 对象（非 bool）或 nil
+            // 官方语义：Duel.IsPlayerAffectedByEffect(player, code) 返回全部满足次数限制的 Effect（多返回值），未命中返回 nil
             duelTbl["IsPlayerAffectedByEffect"] = new LuaFunction((ctx, _) =>
             {
-                int player = ReadInt32Arg(ctx, 0);
+                int player = ReadInt32Arg(ctx, 0, -1);
+                if ((uint)player > 1U)
+                    return new(ctx.Return(LuaValue.Nil));
                 EgoEffectCode code = (EgoEffectCode)ReadUInt32Arg(ctx, 1);
-                EgoEffect? eff = _duel.GetPlayerEffect(player, code);
-                return new(eff is not null ? ctx.Return(ToLuaProxy(eff)) : ctx.Return(LuaValue.Nil));
+                List<LuaValue> hits = [];
+                foreach (EgoEffect eff in _duel.EnumeratePlayerEffects(player, code))
+                {
+                    if (_duel.Chains.CanUseEffectCountLimit(player, eff))
+                        hits.Add(ToLuaProxy(eff));
+                }
+                if (hits.Count == 0)
+                    return new(ctx.Return(LuaValue.Nil));
+                return new(ReturnMultiple(ctx, [.. hits]));
+            });
+
+            // EDOPro Duel.GetPlayerEffect(player[, code]) -> 返回全部命中 Effect 或 nil
+            duelTbl["GetPlayerEffect"] = new LuaFunction((ctx, _) =>
+            {
+                int player = ReadInt32Arg(ctx, 0, -1);
+                if ((uint)player > 1U)
+                    return new(ctx.Return(LuaValue.Nil));
+                uint rawCode = ReadUInt32Arg(ctx, 1);
+                EgoEffectCode? code = rawCode == 0U ? null : (EgoEffectCode)rawCode;
+                List<LuaValue> hits = [.. _duel.EnumeratePlayerEffects(player, code).Select(ToLuaProxy)];
+                if (hits.Count == 0)
+                    return new(ctx.Return(LuaValue.Nil));
+                return new(ReturnMultiple(ctx, [.. hits]));
+            });
+
+            // 官方语义：Duel.GetFlagEffectLabel(player, code) -> 无匹配返回 nil；多个标记时多返回全部 label
+            duelTbl["GetFlagEffectLabel"] = new LuaFunction((ctx, _) =>
+            {
+                int player = ReadInt32Arg(ctx, 0, -1);
+                if ((uint)player > 1U)
+                    return new(ctx.Return());
+                uint code = ReadUInt32Arg(ctx, 1);
+                List<long> labels = _duel.GetPlayerFlagEffectLabels(code: code, player: player);
+                if (labels.Count == 0)
+                    return new(ctx.Return(LuaValue.Nil));
+                LuaValue[] vals = new LuaValue[labels.Count];
+                for (int i = 0; i < labels.Count; i++)
+                    vals[i] = (double)labels[i];
+                return new(ReturnMultiple(ctx, vals));
+            });
+
+            // 官方语义：Duel.GetActivityCount(player, act1, act2, ...)（兼容变参或表参数多返回）
+            duelTbl["GetActivityCount"] = new LuaFunction((ctx, _) =>
+            {
+                int player = ReadInt32Arg(ctx, 0, -1);
+                if ((uint)player > 1U || ctx.ArgumentCount < 2)
+                    return new(ctx.Return());
+                List<LuaValue> counts = [];
+                ForEachNumberInArgsOrTable(ctx, 1, ctx.ArgumentCount - 1, v =>
+                    counts.Add((double)_duel.GetActivityCount(player, unchecked((int)v))));
+                return counts.Count == 0 ? new(ctx.Return()) : new(ReturnMultiple(ctx, [.. counts]));
             });
 
             // 官方语义：Duel.GetFirstTarget() 将当前连锁项全部已取对象以多返回值形式返回（支持 local tc1, tc2 = Duel.GetFirstTarget()）
@@ -933,26 +1556,30 @@ public sealed partial class EraScriptEgoRuntime
                 return new(ReturnMultiple(ctx, results));
             });
 
-            // 官方语义：Duel.GetOperationInfo(chainc, category) -> (exists, targets, count, targetPlayer, targetParam)
-            duelTbl["GetOperationInfo"] = new LuaFunction((ctx, _) =>
+            // 官方语义：Duel.GetOperationInfo / GetPossibleOperationInfo -> 无效 chainc 返回 0 值，未命中返回单值 false，命中返回 5 值
+            LuaFunction MakeOperationInfoQuery(bool possible) => new((ctx, _) =>
             {
                 int chainc = ReadInt32Arg(ctx, 0);
-                ulong category = (ulong)ReadUInt32Arg(ctx, 1);
+                ulong category = ctx.ArgumentCount > 1 && ctx.GetArgument(1).TryRead<double>(out double cd) && double.IsFinite(cd)
+                    ? unchecked((ulong)(long)cd)
+                    : 0UL;
                 EgoChainLink? link = _duel.Chains.GetChainLink(chainc);
-                if (link is not null)
+                if (link is null)
+                    return new(ctx.Return());
+                List<EgoOperationInfo> list = possible ? link.PossibleOperationInfos : link.OperationInfos;
+                for (int i = 0; i < list.Count; i++)
                 {
-                    for (int i = 0; i < link.OperationInfos.Count; i++)
+                    EgoOperationInfo op = list[i];
+                    if (op.Category == category || (op.Category & category) != 0)
                     {
-                        EgoOperationInfo op = link.OperationInfos[i];
-                        if ((op.Category & category) != 0)
-                        {
-                            LuaValue tgVal = op.Targets is not null ? ToLuaProxy(op.Targets.Clone()) : LuaValue.Nil;
-                            return new(ReturnMultiple(ctx, [true, tgVal, (double)op.TargetCount, (double)op.TargetPlayer, (double)op.TargetParam]));
-                        }
+                        LuaValue tgVal = op.Targets is not null ? ToLuaProxy(op.Targets.Clone()) : LuaValue.Nil;
+                        return new(ReturnMultiple(ctx, [true, tgVal, (double)op.TargetCount, (double)op.TargetPlayer, (double)op.TargetParam]));
                     }
                 }
-                return new(ReturnMultiple(ctx, [false, LuaValue.Nil, 0.0, 0.0, 0.0]));
+                return new(ctx.Return(false));
             });
+            duelTbl["GetOperationInfo"] = MakeOperationInfoQuery(possible: false);
+            duelTbl["GetPossibleOperationInfo"] = MakeOperationInfoQuery(possible: true);
 
             // 官方语义：Duel.AddCustomActivityCounter(counter_id, activity_type, filter) / Duel.GetCustomActivityCount
             duelTbl["AddCustomActivityCounter"] = new LuaFunction((ctx, _) =>
@@ -1058,7 +1685,7 @@ public sealed partial class EraScriptEgoRuntime
                 return ctx.Return(ToLuaProxy(res));
             });
 
-            // 官方语义：Duel.CheckEvent(ev, get_info)
+            // 官方语义：Duel.CheckEvent(ev, get_info) -> get_info 未命中时返回单值 false，命中返回 7 值
             duelTbl["CheckEvent"] = new LuaFunction((ctx, _) =>
             {
                 EgoEffectCode ev = (EgoEffectCode)ReadUInt32Arg(ctx, 0);
@@ -1068,7 +1695,7 @@ public sealed partial class EraScriptEgoRuntime
                 if (!getInfo)
                     return new(ctx.Return(matched));
                 if (!matched || active is null)
-                    return new(ReturnMultiple(ctx, [false, LuaValue.Nil, 0.0, 0.0, LuaValue.Nil, 0.0, 0.0]));
+                    return new(ctx.Return(false));
                 LuaValue egVal = active.Context.EventGroup is not null ? ToLuaProxy(active.Context.EventGroup) : LuaValue.Nil;
                 LuaValue reVal = active.Context.ReasonEffect is not null ? ToLuaProxy(active.Context.ReasonEffect) : LuaValue.Nil;
                 return new(ReturnMultiple(ctx, [true, egVal, (double)active.Context.EventPlayer, (double)active.Context.EventValue, reVal, (double)(uint)active.Context.Reason, (double)active.Context.ReasonPlayer]));
@@ -1096,13 +1723,74 @@ public sealed partial class EraScriptEgoRuntime
                 return ctx.Return((double)res.Count);
             });
 
-            // 官方语义：Duel.GetSZoneCount(player, ignored) -> (count, freeZoneMask)
+            // 官方语义：Duel.GetLocationCount / GetMZoneCount / GetLocationCountFromEx / GetSZoneCount -> (count, unusableZoneMask)
+            duelTbl["GetLocationCount"] = new LuaFunction((ctx, _) =>
+            {
+                int player = ReadInt32Arg(ctx, 0, -1);
+                if ((uint)player > 1U)
+                    return new(ctx.Return());
+                CardLocation loc = (CardLocation)ReadInt32Arg(ctx, 1);
+                int uplayer = ctx.ArgumentCount > 2 && ctx.GetArgument(2).Type != LuaValueType.Nil ? ReadInt32Arg(ctx, 2, -1) : -1;
+                uint reason = ReadUInt32Arg(ctx, 3, 1U);
+                uint zone = ReadUInt32Arg(ctx, 4, 0xFFU);
+                (int cnt, uint unusableMask) = _duel.GetLocationCountWithMask(player, loc, uplayer, reason, zone);
+                return new(ctx.Return((double)cnt, (double)unusableMask));
+            });
+
+            duelTbl["GetMZoneCount"] = new LuaFunction((ctx, _) =>
+            {
+                int player = ReadInt32Arg(ctx, 0, -1);
+                if ((uint)player > 1U)
+                    return new(ctx.Return());
+                object? ignored = ctx.ArgumentCount > 1 ? UnwrapLuaValue(ctx.GetArgument(1)) : null;
+                int uplayer = ctx.ArgumentCount > 2 && ctx.GetArgument(2).Type != LuaValueType.Nil ? ReadInt32Arg(ctx, 2, -1) : -1;
+                uint reason = ReadUInt32Arg(ctx, 3, 1U);
+                uint zone = ReadUInt32Arg(ctx, 4, 0xFFU);
+                (int cnt, uint unusableMask) = _duel.GetMZoneCountWithMask(player, ignored, uplayer, reason, zone);
+                return new(ctx.Return((double)cnt, (double)unusableMask));
+            });
+
+            duelTbl["GetLocationCountFromEx"] = new LuaFunction((ctx, _) =>
+            {
+                int player = ReadInt32Arg(ctx, 0, -1);
+                if ((uint)player > 1U)
+                    return new(ctx.Return());
+                int uplayer = ctx.ArgumentCount > 1 && ctx.GetArgument(1).Type != LuaValueType.Nil ? ReadInt32Arg(ctx, 1, -1) : -1;
+                object? ignored = ctx.ArgumentCount > 2 ? UnwrapLuaValue(ctx.GetArgument(2)) : null;
+                object? scOrType = null;
+                if (ctx.ArgumentCount > 3 && ctx.GetArgument(3).Type != LuaValueType.Nil)
+                {
+                    object? raw4 = UnwrapLuaValue(ctx.GetArgument(3));
+                    scOrType = raw4 is EgoCard sc ? sc : ReadUInt32Arg(ctx, 3);
+                }
+                uint zone = ReadUInt32Arg(ctx, 4, 0xFFU);
+                (int cnt, uint unusableMask) = _duel.GetLocationCountFromExWithMask(player, uplayer, ignored, scOrType, zone);
+                return new(ctx.Return((double)cnt, (double)unusableMask));
+            });
+
             duelTbl["GetSZoneCount"] = new LuaFunction((ctx, _) =>
             {
-                int player = ReadInt32Arg(ctx, 0);
+                int player = ReadInt32Arg(ctx, 0, -1);
+                if ((uint)player > 1U)
+                    return new(ctx.Return());
                 object? ignored = ctx.ArgumentCount > 1 ? UnwrapLuaValue(ctx.GetArgument(1)) : null;
-                (int cnt, uint freeMask) = _duel.GetSZoneCount(player, ignored);
-                return new(ctx.Return((double)cnt, (double)freeMask));
+                int uplayer = ctx.ArgumentCount > 2 && ctx.GetArgument(2).Type != LuaValueType.Nil ? ReadInt32Arg(ctx, 2, -1) : -1;
+                uint reason = ReadUInt32Arg(ctx, 3, 1U);
+                uint zone = ReadUInt32Arg(ctx, 4, 0xFFU);
+                (int cnt, uint unusableMask) = _duel.GetSZoneCount(player, ignored, uplayer, reason, zone);
+                return new(ctx.Return((double)cnt, (double)unusableMask));
+            });
+
+            // 官方语义：Duel.GetFusionMaterial(player[, location]) -> (allGroup, baseGroup)（兼容 YGO 双返回与 EDO 单返回接收）
+            duelTbl["GetFusionMaterial"] = new LuaFunction((ctx, _) =>
+            {
+                int player = ReadInt32Arg(ctx, 0, -1);
+                if ((uint)player > 1U)
+                    return new(ctx.Return());
+                CardLocation loc = (CardLocation)ReadUInt32Arg(ctx, 1, (uint)(CardLocation.Hand | CardLocation.MonsterZone));
+                EgoGroup baseGroup = _duel.GetMatchingGroup(player, loc, 0,
+                    static c => c.IsMonster && !c.HasActiveEffect(EgoEffectCode.CannotBeMaterial));
+                return new(ctx.Return(ToLuaProxy(baseGroup.Clone()), ToLuaProxy(baseGroup)));
             });
 
             // 官方语义：Duel.GetChainEvent(chainc) -> (eg, ep, ev, re, r, rp)
@@ -1186,41 +1874,148 @@ public sealed partial class EraScriptEgoRuntime
                 return ctx.Return((double)(int)chosen);
             });
 
-            // 官方语义：Duel.AnnounceLevel(player, min, max, ex1, ex2, ...) -> (level, index)
-            duelTbl["AnnounceLevel"] = new LuaFunction(async (ctx, ct) =>
+            // 官方语义：Duel.AnnounceLevel / Duel.AnnounceNumberRange(player, min, max, ex...) -> (number, index)
+            LuaFunction fnAnnounceRange = new(async (ctx, ct) =>
             {
                 int player = ReadInt32Arg(ctx, 0);
                 int min = ReadInt32Arg(ctx, 1, 1);
                 int max = ReadInt32Arg(ctx, 2, 12);
                 if (min > max) (min, max) = (max, min);
                 HashSet<int> excluded = [];
-                for (int i = 3; i < ctx.ArgumentCount; i++)
+                if (ctx.ArgumentCount > 3)
+                    ForEachNumberInArgsOrTable(ctx, 3, ctx.ArgumentCount - 1, v => excluded.Add(unchecked((int)v)));
+                List<int> options = [];
+                for (int val = min; val <= max; val++)
                 {
-                    if (ctx.GetArgument(i).Type == LuaValueType.Number)
-                        excluded.Add(ReadInt32Arg(ctx, i));
+                    if (!excluded.Contains(val))
+                        options.Add(val);
                 }
-                List<int> levels = [];
-                for (int lv = min; lv <= max; lv++)
-                    if (!excluded.Contains(lv)) levels.Add(lv);
-                if (levels.Count == 0)
-                    return ctx.Return((double)min, 0.0);
-                int idx = await _duel.SelectOptionAsync(player, [.. levels.Select(static l => l.ToString(CultureInfo.InvariantCulture))], null, ct);
-                idx = Math.Clamp(idx, 0, levels.Count - 1);
-                return ctx.Return((double)levels[idx], (double)idx);
+                if (options.Count == 0)
+                    return ctx.Return();
+                int idx = await _duel.SelectOptionAsync(player, [.. options.Select(static l => l.ToString(CultureInfo.InvariantCulture))], null, ct);
+                idx = Math.Clamp(idx, 0, options.Count - 1);
+                return ctx.Return((double)options[idx], (double)idx);
             });
+            duelTbl["AnnounceLevel"] = fnAnnounceRange;
+            duelTbl["AnnounceNumberRange"] = fnAnnounceRange;
 
-            // 官方语义：Duel.AnnounceNumber(player, n1, n2, ...) -> (number, index)
+            // 官方语义：Duel.AnnounceNumber(player, n1, n2, ... 或 table) -> (number, index)
             duelTbl["AnnounceNumber"] = new LuaFunction(async (ctx, ct) =>
             {
                 int player = ReadInt32Arg(ctx, 0);
                 List<int> nums = [];
-                for (int i = 1; i < ctx.ArgumentCount; i++)
-                    nums.Add(ReadInt32Arg(ctx, i));
+                if (ctx.ArgumentCount > 1)
+                    ForEachNumberInArgsOrTable(ctx, 1, ctx.ArgumentCount - 1, v => nums.Add(unchecked((int)v)));
                 if (nums.Count == 0)
                     return ctx.Return(0.0, 0.0);
                 int idx = await _duel.SelectOptionAsync(player, [.. nums.Select(static n => n.ToString(CultureInfo.InvariantCulture))], null, ct);
                 idx = Math.Clamp(idx, 0, nums.Count - 1);
                 return ctx.Return((double)nums[idx], (double)idx);
+            });
+
+            // EDOPro Duel.GetEnvironment() -> (code, player)
+            duelTbl["GetEnvironment"] = new LuaFunction((ctx, _) =>
+            {
+                (uint code, int p) = _duel.GetEnvironment();
+                return new(ctx.Return((double)code, (double)p));
+            });
+
+            // EDOPro Duel.GetCardSetcodeFromCode(code) -> 多返回全部字段号（无则返回 0 个值）
+            duelTbl["GetCardSetcodeFromCode"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 1)
+                    return new(ctx.Return());
+                uint code = ReadUInt32Arg(ctx, 0);
+                EgoCardData? data = _duel.TryReadCardData(code);
+                if (data is null || data.Code == 0 || data.SetCodes.Length == 0)
+                    return new(ctx.Return());
+                LuaValue[] vals = new LuaValue[data.SetCodes.Length];
+                for (int i = 0; i < data.SetCodes.Length; i++)
+                    vals[i] = (double)data.SetCodes[i];
+                return new(ReturnMultiple(ctx, vals));
+            });
+
+            // EDOPro Duel.GetRandomNumber(max) 或 Duel.GetRandomNumber(min, max)
+            duelTbl["GetRandomNumber"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 1)
+                    return new(ctx.Return(0.0));
+                int min = 0;
+                int max = 1;
+                if (ctx.ArgumentCount > 1)
+                {
+                    min = ReadInt32Arg(ctx, 0);
+                    max = ReadInt32Arg(ctx, 1);
+                }
+                else
+                {
+                    max = ReadInt32Arg(ctx, 0);
+                }
+                if (min > max) (min, max) = (max, min);
+                return new(ctx.Return((double)_duel.Rng.NextRange(min, max)));
+            });
+
+            // EDOPro Duel.SelectCardsFromCodes(player, min, max, cancelable, retIndex, ...codesOrTable)
+            duelTbl["SelectCardsFromCodes"] = new LuaFunction(async (ctx, ct) =>
+            {
+                int player = ReadInt32Arg(ctx, 0, -1);
+                if ((uint)player > 1U || ctx.ArgumentCount < 6)
+                    return ctx.Return();
+                int min = Math.Max(0, ReadInt32Arg(ctx, 1, 1));
+                int max = Math.Max(min, ReadInt32Arg(ctx, 2, min));
+                bool cancelable = ctx.GetArgument(3).ToBoolean();
+                bool retIndex = ctx.GetArgument(4).ToBoolean();
+                List<(uint Code, int OneBasedIndex)> candidates = [];
+                ForEachNumberInArgsOrTable(ctx, 5, ctx.ArgumentCount - 1, v =>
+                    candidates.Add((unchecked((uint)v), candidates.Count + 1)));
+                if (candidates.Count == 0 || max == 0)
+                    return cancelable ? ctx.Return(LuaValue.Nil) : ctx.Return();
+
+                int takeCount = Math.Clamp(min > 0 ? min : 1, 1, Math.Min(max, candidates.Count));
+                List<(uint Code, int OneBasedIndex)> picked = new(takeCount);
+                if (takeCount == 1 && candidates.Count > 1)
+                {
+                    int optIdx = await _duel.SelectOptionAsync(player, [.. candidates.Select(static c => c.Code.ToString(CultureInfo.InvariantCulture))], null, ct);
+                    if (cancelable && optIdx < 0)
+                        return ctx.Return(LuaValue.Nil);
+                    picked.Add(candidates[Math.Clamp(optIdx, 0, candidates.Count - 1)]);
+                }
+                else
+                {
+                    for (int i = 0; i < takeCount; i++)
+                        picked.Add(candidates[i]);
+                }
+
+                LuaValue[] rets = new LuaValue[picked.Count];
+                for (int i = 0; i < picked.Count; i++)
+                {
+                    if (retIndex)
+                    {
+                        LuaTable pair = new();
+                        pair[1] = (double)picked[i].Code;
+                        pair[2] = (double)picked[i].OneBasedIndex;
+                        rets[i] = pair;
+                    }
+                    else
+                    {
+                        rets[i] = (double)picked[i].Code;
+                    }
+                }
+                return ReturnMultiple(ctx, rets);
+            });
+
+            // EDOPro Duel.LoadScript(name[, checkCache])（当 checkCache == false 时返回 ok, edopro_exports 双值）
+            duelTbl["LoadScript"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 1 || !ctx.GetArgument(0).TryRead<string>(out string scriptName) || string.IsNullOrEmpty(scriptName))
+                    return new(ctx.Return(false));
+                bool checkCache = ctx.ArgumentCount < 2 || ctx.GetArgument(1).Type == LuaValueType.Nil || ctx.GetArgument(1).ToBoolean();
+                bool ok = _duel.LoadScript(scriptName);
+                if (checkCache)
+                    return new(ctx.Return(ok));
+                LuaValue exports = state.Environment["edopro_exports"];
+                state.Environment["edopro_exports"] = LuaValue.Nil;
+                return new(ctx.Return(ok, exports));
             });
 
             // 官方语义：Duel.AnnounceType(player) -> 0/1/2 (Monster/Spell/Trap)
@@ -1293,10 +2088,40 @@ public sealed partial class EraScriptEgoRuntime
 
         if (groupTbl is not null)
         {
-            // Group.FromCards(c1, c2, ...)
-            groupTbl["FromCards"] = new LuaFunction((ctx, _) =>
+            async ValueTask<(int V1, int V2)> EvalSumPairAsync(LuaValue fVal, EgoCard candidate, LuaValue[] extraArgs, CancellationToken ct)
             {
-                EgoGroup g = new();
+                if (fVal.Type != LuaValueType.Function || !fVal.TryRead<LuaFunction>(out LuaFunction fn))
+                    return ((int)candidate.GetLevel(), 0);
+                LuaValue[] callArgs = new LuaValue[1 + extraArgs.Length];
+                callArgs[0] = ToLuaProxy(candidate);
+                for (int i = 0; i < extraArgs.Length; i++)
+                    callArgs[1 + i] = extraArgs[i];
+                LuaValue[] res = await state.CallAsync(fn, callArgs, ct);
+                if (res.Length >= 2 && res[0].TryRead<double>(out double d1) && res[1].TryRead<double>(out double d2))
+                    return ((int)d1, (int)d2);
+                int raw = res.Length >= 1 && res[0].TryRead<double>(out double d0) && double.IsFinite(d0) ? unchecked((int)(long)d0) : 0;
+                return (raw & 0xFFFF, (raw >> 16) & 0xFFFF);
+            }
+
+            void PopulateGroupFromArgs(EgoGroup g, LuaFunctionExecutionContext ctx)
+            {
+                if (ctx.ArgumentCount == 1 &&
+                    ctx.GetArgument(0).Type == LuaValueType.Table &&
+                    ctx.GetArgument(0).TryRead<LuaTable>(out LuaTable argTbl) &&
+                    !_proxyToObject.TryGetValue(argTbl, out _))
+                {
+                    for (int idx = 1; ; idx++)
+                    {
+                        LuaValue elem = argTbl[idx];
+                        if (elem.Type == LuaValueType.Nil)
+                            break;
+                        object? unwrapped = UnwrapLuaValue(elem);
+                        if (unwrapped is EgoCard tc) g.AddCard(tc);
+                        else if (unwrapped is EgoGroup tg) g.Merge(tg);
+                    }
+                    return;
+                }
+
                 for (int i = 0; i < ctx.ArgumentCount; i++)
                 {
                     object? item = UnwrapLuaValue(ctx.GetArgument(i));
@@ -1305,8 +2130,17 @@ public sealed partial class EraScriptEgoRuntime
                     else if (item is EgoGroup sub)
                         g.Merge(sub);
                 }
+            }
+
+            // Group.CreateGroup(...) / Group.FromCards(...) 支持空参、变参或表参数（对齐 EDOPro & YGOPro）
+            LuaFunction fnCreateOrFromCards = new((ctx, _) =>
+            {
+                EgoGroup g = new();
+                PopulateGroupFromArgs(g, ctx);
                 return new(ctx.Return(ToLuaProxy(g)));
             });
+            groupTbl["CreateGroup"] = fnCreateOrFromCards;
+            groupTbl["FromCards"] = fnCreateOrFromCards;
 
             // Group.Filter(g, f, ex, ...)
             groupTbl["Filter"] = new LuaFunction(async (ctx, ct) =>
@@ -1393,32 +2227,52 @@ public sealed partial class EraScriptEgoRuntime
                 return ctx.Return();
             });
 
-            // Group.Select(g, player, min, max, ex)
+            // Group.Select(g, player, min, max[, cancelable], ex)（兼容 EDOPro 可选布尔 cancelable）
             groupTbl["Select"] = new LuaFunction(async (ctx, ct) =>
             {
                 if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoGroup grp)
                     return ctx.Return(ToLuaProxy(new EgoGroup()));
                 int player = ReadInt32Arg(ctx, 1);
+                if ((uint)player > 1U)
+                    return ctx.Return();
                 int min = ReadInt32Arg(ctx, 2, 1);
                 int max = ReadInt32Arg(ctx, 3, min);
-                LuaValue ex = ctx.ArgumentCount > 4 ? ctx.GetArgument(4) : LuaValue.Nil;
+                bool cancelable = false;
+                int exIdx = 4;
+                if (ctx.ArgumentCount > 4 && ctx.GetArgument(4).Type == LuaValueType.Boolean)
+                {
+                    cancelable = ctx.GetArgument(4).Read<bool>();
+                    exIdx = 5;
+                }
+                LuaValue ex = ctx.ArgumentCount > exIdx ? ctx.GetArgument(exIdx) : LuaValue.Nil;
 
                 List<EgoCard> pool = [.. grp.Where(c => !IsExcluded(c, ex))];
-                IReadOnlyList<EgoCard> chosen = await _duel.SelectCardsAsync(player, pool, min, max, cancelable: false, null, ct);
+                IReadOnlyList<EgoCard> chosen = await _duel.SelectCardsAsync(player, pool, min, max, cancelable, null, ct);
+                if (cancelable && chosen.Count == 0)
+                    return ctx.Return(LuaValue.Nil);
                 return ctx.Return(ToLuaProxy(new EgoGroup(chosen)));
             });
 
-            // Group.FilterSelect(g, player, f, min, max, ex, ...)
+            // Group.FilterSelect(g, player, f, min, max[, cancelable], ex, ...)（兼容 EDOPro 可选布尔 cancelable）
             groupTbl["FilterSelect"] = new LuaFunction(async (ctx, ct) =>
             {
                 if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoGroup grp)
                     return ctx.Return(ToLuaProxy(new EgoGroup()));
                 int player = ReadInt32Arg(ctx, 1);
+                if ((uint)player > 1U)
+                    return ctx.Return();
                 LuaValue f = ctx.ArgumentCount > 2 ? ctx.GetArgument(2) : LuaValue.Nil;
                 int min = ReadInt32Arg(ctx, 3, 1);
                 int max = ReadInt32Arg(ctx, 4, min);
-                LuaValue ex = ctx.ArgumentCount > 5 ? ctx.GetArgument(5) : LuaValue.Nil;
-                LuaValue[] extra = SliceArgs(ctx, 6);
+                bool cancelable = false;
+                int exIdx = 5;
+                if (ctx.ArgumentCount > 5 && ctx.GetArgument(5).Type == LuaValueType.Boolean)
+                {
+                    cancelable = ctx.GetArgument(5).Read<bool>();
+                    exIdx = 6;
+                }
+                LuaValue ex = ctx.ArgumentCount > exIdx ? ctx.GetArgument(exIdx) : LuaValue.Nil;
+                LuaValue[] extra = SliceArgs(ctx, exIdx + 1);
 
                 List<EgoCard> pool = [];
                 foreach (EgoCard c in grp)
@@ -1427,7 +2281,9 @@ public sealed partial class EraScriptEgoRuntime
                         pool.Add(c);
                 }
 
-                IReadOnlyList<EgoCard> chosen = await _duel.SelectCardsAsync(player, pool, min, max, cancelable: false, null, ct);
+                IReadOnlyList<EgoCard> chosen = await _duel.SelectCardsAsync(player, pool, min, max, cancelable, null, ct);
+                if (cancelable && chosen.Count == 0)
+                    return ctx.Return(LuaValue.Nil);
                 return ctx.Return(ToLuaProxy(new EgoGroup(chosen)));
             });
 
@@ -1436,10 +2292,27 @@ public sealed partial class EraScriptEgoRuntime
             {
                 if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoGroup grp)
                     return ctx.Return(LuaValue.Nil);
+                EgoGroup? cg = ctx.ArgumentCount > 1 ? UnwrapLuaValue(ctx.GetArgument(1)) as EgoGroup : null;
                 int player = ReadInt32Arg(ctx, 2);
-                bool cancelable = ctx.ArgumentCount > 3 && ctx.GetArgument(3).ToBoolean() ||
+                if ((uint)player > 1U)
+                    return ctx.Return();
+                if (cg is not null)
+                {
+                    foreach (EgoCard c in grp)
+                    {
+                        if (cg.Contains(c))
+                            return ctx.Return();
+                    }
+                }
+                bool cancelable = (ctx.ArgumentCount > 3 && ctx.GetArgument(3).ToBoolean()) ||
                                   (ctx.ArgumentCount > 4 && ctx.GetArgument(4).ToBoolean());
-                IReadOnlyList<EgoCard> chosen = await _duel.SelectCardsAsync(player, [.. grp], 1, 1, cancelable, null, ct);
+                List<EgoCard> pool = [.. grp];
+                if (cg is not null)
+                {
+                    foreach (EgoCard c in cg)
+                        pool.Add(c);
+                }
+                IReadOnlyList<EgoCard> chosen = await _duel.SelectCardsAsync(player, pool, 1, 1, cancelable, null, ct);
                 return chosen.Count > 0 ? ctx.Return(ToLuaProxy(chosen[0])) : ctx.Return(LuaValue.Nil);
             });
 
@@ -1456,6 +2329,23 @@ public sealed partial class EraScriptEgoRuntime
                 return ctx.Return(sum);
             });
 
+            // EDOPro Group.GetClass(g, f, ...) -> 1 基升序去重 LuaTable
+            groupTbl["GetClass"] = new LuaFunction(async (ctx, ct) =>
+            {
+                LuaTable resTbl = new();
+                if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoGroup grp)
+                    return ctx.Return(resTbl);
+                LuaValue f = ctx.GetArgument(1);
+                LuaValue[] extra = SliceArgs(ctx, 2);
+                SortedSet<long> distinct = [];
+                foreach (EgoCard c in grp)
+                    distinct.Add((long)await EvalNumericSelectorAsync(f, c, extra, ct));
+                int idx = 1;
+                foreach (long val in distinct)
+                    resTbl[idx++] = (double)val;
+                return ctx.Return(resTbl);
+            });
+
             // Group.GetClassCount(g, f, ...)
             groupTbl["GetClassCount"] = new LuaFunction(async (ctx, ct) =>
             {
@@ -1469,11 +2359,11 @@ public sealed partial class EraScriptEgoRuntime
                 return ctx.Return((double)distinct.Count);
             });
 
-            // Group.GetMinGroup / Group.GetMaxGroup -> (subGroup, extremeVal)
+            // Group.GetMinGroup / Group.GetMaxGroup -> (subGroup, extremeVal)，空集合返回 0 个值（nil）严格对齐 C++
             groupTbl["GetMinGroup"] = new LuaFunction(async (ctx, ct) =>
             {
                 if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoGroup grp || grp.Count == 0)
-                    return ctx.Return(ToLuaProxy(new EgoGroup()), 0.0);
+                    return ctx.Return();
                 LuaValue f = ctx.GetArgument(1);
                 LuaValue[] extra = SliceArgs(ctx, 2);
                 double minVal = double.PositiveInfinity;
@@ -1498,7 +2388,7 @@ public sealed partial class EraScriptEgoRuntime
             groupTbl["GetMaxGroup"] = new LuaFunction(async (ctx, ct) =>
             {
                 if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoGroup grp || grp.Count == 0)
-                    return ctx.Return(ToLuaProxy(new EgoGroup()), 0.0);
+                    return ctx.Return();
                 LuaValue f = ctx.GetArgument(1);
                 LuaValue[] extra = SliceArgs(ctx, 2);
                 double maxVal = double.NegativeInfinity;
@@ -1549,7 +2439,7 @@ public sealed partial class EraScriptEgoRuntime
                 int min = Math.Max(1, ReadInt32Arg(ctx, 4, 1));
                 int max = Math.Max(min, ReadInt32Arg(ctx, 5, min));
                 IReadOnlyList<EgoCard> chosen = await _duel.SelectCardsAsync(player, [.. grp], min, max, cancelable, null, ct);
-                return ctx.Return(ToLuaProxy(new EgoGroup(chosen)));
+                return cancelable && chosen.Count == 0 ? ctx.Return(LuaValue.Nil) : ctx.Return(ToLuaProxy(new EgoGroup(chosen)));
             });
 
             // Group.Match(g, f, ex, ...) -> 原地过滤并返回 g（EDOPro 链式风格）
@@ -1614,22 +2504,22 @@ public sealed partial class EraScriptEgoRuntime
                 ulong mask = 0UL;
                 foreach (EgoCard c in grp)
                     mask |= unchecked((ulong)(long)await EvalNumericSelectorAsync(f, c, extra, ct));
-                return ctx.Return((double)mask);
+                return ctx.Return((double)unchecked((long)mask));
             });
 
             groupTbl["GetBitwiseAnd"] = new LuaFunction(async (ctx, ct) =>
             {
-                if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoGroup grp || grp.Count == 0)
-                    return ctx.Return(0.0);
+                if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoGroup grp)
+                    return ctx.Return(-1.0);
                 LuaValue f = ctx.GetArgument(1);
                 LuaValue[] extra = SliceArgs(ctx, 2);
-                ulong mask = unchecked((ulong)(long)await EvalNumericSelectorAsync(f, grp[0], extra, ct));
-                for (int i = 1; i < grp.Count; i++)
+                ulong mask = ulong.MaxValue;
+                for (int i = 0; i < grp.Count; i++)
                     mask &= unchecked((ulong)(long)await EvalNumericSelectorAsync(f, grp[i], extra, ct));
-                return ctx.Return((double)mask);
+                return ctx.Return((double)unchecked((long)mask));
             });
 
-            // Group.CheckWithSumEqual(g, f, acc, min, max, ...) -> (found, shouldContinue)（对齐 EDOPro 双返回值剪枝语义）
+            // Group.CheckWithSumEqual(g, f, acc, min, max, ...) -> (found, shouldContinue)（消费 Duel.SetSelectedCard，兼容双返回值与 16 位高低字）
             groupTbl["CheckWithSumEqual"] = new LuaFunction(async (ctx, ct) =>
             {
                 if (ctx.ArgumentCount < 3 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoGroup grp)
@@ -1639,17 +2529,20 @@ public sealed partial class EraScriptEgoRuntime
                 int min = ReadInt32Arg(ctx, 3, 1);
                 int max = ReadInt32Arg(ctx, 4, 99);
                 LuaValue[] extra = SliceArgs(ctx, 5);
+                EgoGroup must = _bridge?.DuelGrabSelectedCard() ?? new EgoGroup();
                 Dictionary<EgoCard, (int, int)> vals = new(ReferenceEqualityComparer.Instance);
+                foreach (EgoCard m in must)
+                    vals[m] = await EvalSumPairAsync(f, m, extra, ct);
                 foreach (EgoCard c in grp)
                 {
-                    int v1 = (int)await EvalNumericSelectorAsync(f, c, extra, ct);
-                    vals[c] = (v1 & 0xFFFF, (v1 >> 16) & 0xFFFF);
+                    if (!vals.ContainsKey(c))
+                        vals[c] = await EvalSumPairAsync(f, c, extra, ct);
                 }
-                (bool found, bool shouldContinue) = grp.CheckWithSumEqual(c => vals[c], targetSum, min, max);
+                (bool found, bool shouldContinue) = grp.CheckWithSumEqual(c => vals[c], targetSum, min, max, must.Count > 0 ? must : null);
                 return ctx.Return(found, shouldContinue);
             });
 
-            // Group.CheckWithSumGreater(g, f, acc, ...) -> (found, shouldContinue)
+            // Group.CheckWithSumGreater(g, f, acc, ...) -> (found, shouldContinue)（消费 Duel.SetSelectedCard）
             groupTbl["CheckWithSumGreater"] = new LuaFunction(async (ctx, ct) =>
             {
                 if (ctx.ArgumentCount < 3 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoGroup grp)
@@ -1657,13 +2550,16 @@ public sealed partial class EraScriptEgoRuntime
                 LuaValue f = ctx.GetArgument(1);
                 int targetSum = ReadInt32Arg(ctx, 2);
                 LuaValue[] extra = SliceArgs(ctx, 3);
+                EgoGroup must = _bridge?.DuelGrabSelectedCard() ?? new EgoGroup();
                 Dictionary<EgoCard, (int, int)> vals = new(ReferenceEqualityComparer.Instance);
+                foreach (EgoCard m in must)
+                    vals[m] = await EvalSumPairAsync(f, m, extra, ct);
                 foreach (EgoCard c in grp)
                 {
-                    int v1 = (int)await EvalNumericSelectorAsync(f, c, extra, ct);
-                    vals[c] = (v1 & 0xFFFF, (v1 >> 16) & 0xFFFF);
+                    if (!vals.ContainsKey(c))
+                        vals[c] = await EvalSumPairAsync(f, c, extra, ct);
                 }
-                (bool found, bool shouldContinue) = grp.CheckWithSumGreater(c => vals[c], targetSum);
+                (bool found, bool shouldContinue) = grp.CheckWithSumGreater(c => vals[c], targetSum, must.Count > 0 ? must : null);
                 return ctx.Return(found, shouldContinue);
             });
 
@@ -1743,7 +2639,7 @@ public sealed partial class EraScriptEgoRuntime
                 return chosen.Count == 0 ? ctx.Return(LuaValue.Nil) : ctx.Return(ToLuaProxy(new EgoGroup(chosen)));
             });
 
-            // Group.Remove(g, f, ex, ...) -> 原地剔除符合条件的卡片
+            // Group.Remove(g, f, ex, ...) -> 原地剔除符合条件的卡片并返回自身（EDOPro 链式风格）
             groupTbl["Remove"] = new LuaFunction(async (ctx, ct) =>
             {
                 if (ctx.ArgumentCount < 2 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoGroup grp)
@@ -1759,57 +2655,82 @@ public sealed partial class EraScriptEgoRuntime
                 }
                 for (int i = 0; i < toRemove.Count; i++)
                     grp.RemoveCard(toRemove[i]);
-                return ctx.Return();
+                return ctx.Return(ctx.GetArgument(0));
             });
 
-            // Group.SelectWithSumEqual(g, player, f, acc, min, max, ...)
+            // Group.SelectWithSumEqual(g, player, f, acc, min, max, ...)（消费 Duel.SetSelectedCard）
             groupTbl["SelectWithSumEqual"] = new LuaFunction(async (ctx, ct) =>
             {
                 if (ctx.ArgumentCount < 4 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoGroup grp)
                     return ctx.Return(ToLuaProxy(new EgoGroup()));
                 int player = ReadInt32Arg(ctx, 1);
+                if ((uint)player > 1U)
+                    return ctx.Return();
                 LuaValue f = ctx.GetArgument(2);
                 int targetSum = ReadInt32Arg(ctx, 3);
-                int min = Math.Max(1, ReadInt32Arg(ctx, 4, 1));
+                int min = Math.Max(0, ReadInt32Arg(ctx, 4, 1));
                 int max = Math.Max(min, ReadInt32Arg(ctx, 5, 99));
                 LuaValue[] extra = SliceArgs(ctx, 6);
 
-                EgoCard[] cards = [.. grp];
-                (int V1, int V2)[] vals = new (int, int)[cards.Length];
-                for (int i = 0; i < cards.Length; i++)
+                EgoGroup must = _bridge?.DuelGrabSelectedCard() ?? new EgoGroup();
+                List<EgoCard> forced = [.. must];
+                int forcedSum = 0;
+                foreach (EgoCard m in forced)
                 {
-                    int raw = (int)await EvalNumericSelectorAsync(f, cards[i], extra, ct);
-                    vals[i] = (raw & 0xFFFF, (raw >> 16) & 0xFFFF);
+                    (int mv1, int mv2) = await EvalSumPairAsync(f, m, extra, ct);
+                    forcedSum += mv1 > 0 ? mv1 : mv2;
                 }
 
-                List<EgoCard> solution = [];
-                if (TryFindSumEqualSubset(cards, vals, 0, targetSum, min, Math.Min(max, cards.Length), solution))
+                EgoCard[] optional = [.. grp.Where(c => !forced.Contains(c))];
+                (int V1, int V2)[] vals = new (int, int)[optional.Length];
+                for (int i = 0; i < optional.Length; i++)
+                    vals[i] = await EvalSumPairAsync(f, optional[i], extra, ct);
+
+                List<EgoCard> solution = [.. forced];
+                int remMin = Math.Max(0, min - forced.Count);
+                int remMax = Math.Max(0, max - forced.Count);
+                if (TryFindSumEqualSubset(optional, vals, 0, targetSum - forcedSum, Math.Min(min, solution.Count + remMin), Math.Min(max, forced.Count + optional.Length), solution))
                     return ctx.Return(ToLuaProxy(new EgoGroup(solution)));
 
-                IReadOnlyList<EgoCard> fallback = await _duel.SelectCardsAsync(player, cards, Math.Min(min, cards.Length), Math.Min(max, cards.Length), cancelable: false, null, ct);
-                return ctx.Return(ToLuaProxy(new EgoGroup(fallback)));
+                return ctx.Return(ToLuaProxy(new EgoGroup()));
             });
 
-            // Group.SelectWithSumGreater(g, player, f, acc, ...)
+            // Group.SelectWithSumGreater(g, player, f, acc, ...)（消费 Duel.SetSelectedCard）
             groupTbl["SelectWithSumGreater"] = new LuaFunction(async (ctx, ct) =>
             {
                 if (ctx.ArgumentCount < 4 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoGroup grp)
                     return ctx.Return(ToLuaProxy(new EgoGroup()));
                 int player = ReadInt32Arg(ctx, 1);
+                if ((uint)player > 1U)
+                    return ctx.Return();
                 LuaValue f = ctx.GetArgument(2);
                 int targetSum = ReadInt32Arg(ctx, 3);
                 LuaValue[] extra = SliceArgs(ctx, 4);
 
-                EgoCard[] cards = [.. grp];
+                EgoGroup must = _bridge?.DuelGrabSelectedCard() ?? new EgoGroup();
+                List<EgoCard> picked = [];
+                int acc = 0;
+                foreach (EgoCard m in must)
+                {
+                    (int mv1, int mv2) = await EvalSumPairAsync(f, m, extra, ct);
+                    int mv = Math.Max(mv1, mv2);
+                    if (mv > 0)
+                    {
+                        picked.Add(m);
+                        acc += mv;
+                    }
+                }
+                if (acc >= targetSum)
+                    return ctx.Return(ToLuaProxy(new EgoGroup(picked)));
+
+                EgoCard[] cards = [.. grp.Where(c => !picked.Contains(c))];
                 int[] vals = new int[cards.Length];
                 for (int i = 0; i < cards.Length; i++)
                 {
-                    int raw = (int)await EvalNumericSelectorAsync(f, cards[i], extra, ct);
-                    vals[i] = Math.Max(raw & 0xFFFF, (raw >> 16) & 0xFFFF);
+                    (int v1, int v2) = await EvalSumPairAsync(f, cards[i], extra, ct);
+                    vals[i] = Math.Max(v1, v2);
                 }
 
-                List<EgoCard> picked = [];
-                int acc = 0;
                 for (int i = 0; i < cards.Length; i++)
                 {
                     if (vals[i] <= 0) continue;
@@ -1818,28 +2739,38 @@ public sealed partial class EraScriptEgoRuntime
                     if (acc >= targetSum)
                         return ctx.Return(ToLuaProxy(new EgoGroup(picked)));
                 }
-                IReadOnlyList<EgoCard> fallback = await _duel.SelectCardsAsync(player, cards, Math.Min(1, cards.Length), cards.Length, cancelable: false, null, ct);
-                return ctx.Return(ToLuaProxy(new EgoGroup(fallback)));
+                return ctx.Return(ToLuaProxy(new EgoGroup()));
             });
         }
 
-        // ===== Effect EDOPro 扩展表参数支持（SetCountLimit / 变参 SetLabel / 多返回 GetLabel）=====
+        // ===== Effect 官方多返回值与 EDOPro 扩展表参数支持 =====
         if (_effectLibTable is LuaTable effectTbl)
         {
             effectTbl["SetLabel"] = new LuaFunction((ctx, _) =>
             {
                 if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoEffect eff)
                     return new(ctx.Return());
-                int count = Math.Max(0, ctx.ArgumentCount - 1);
-                long[] labels = new long[count];
-                for (int i = 0; i < count; i++)
+
+                List<long> labels = [];
+                if (ctx.ArgumentCount == 2 && ctx.GetArgument(1).Type == LuaValueType.Table && ctx.GetArgument(1).TryRead<LuaTable>(out LuaTable lblTbl))
                 {
-                    LuaValue v = ctx.GetArgument(1 + i);
-                    labels[i] = v.Type == LuaValueType.Number && v.TryRead<double>(out double d) && double.IsFinite(d)
-                        ? (long)d
-                        : 0L;
+                    for (int idx = 1; ; idx++)
+                    {
+                        LuaValue item = lblTbl[idx];
+                        if (item.Type == LuaValueType.Nil)
+                            break;
+                        labels.Add(item.Type == LuaValueType.Number && item.TryRead<double>(out double td) && double.IsFinite(td) ? (long)td : 0L);
+                    }
                 }
-                eff.SetLabels(labels);
+                else
+                {
+                    for (int i = 1; i < ctx.ArgumentCount; i++)
+                    {
+                        LuaValue v = ctx.GetArgument(i);
+                        labels.Add(v.Type == LuaValueType.Number && v.TryRead<double>(out double d) && double.IsFinite(d) ? (long)d : 0L);
+                    }
+                }
+                eff.SetLabels(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(labels));
                 return new(ctx.Return());
             });
 
@@ -1853,6 +2784,54 @@ public sealed partial class EraScriptEgoRuntime
                 for (int i = 0; i < eff.Labels.Count; i++)
                     vals[i] = (double)eff.Labels[i];
                 return new(ReturnMultiple(ctx, vals));
+            });
+
+            // 官方语义：Effect.GetProperty(e) -> (flag1, flag2) 双整数返回
+            effectTbl["GetProperty"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoEffect eff)
+                    return new(ctx.Return());
+                return new(ctx.Return((double)(ulong)eff.Property, (double)(ulong)eff.Property2));
+            });
+
+            // EDOPro 语义：Effect.GetReset(e) -> (reset_flag, reset_count)
+            effectTbl["GetReset"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoEffect eff)
+                    return new(ctx.Return(0.0, 0.0));
+                return new(ctx.Return((double)(uint)eff.Reset, (double)eff.ResetCount));
+            });
+
+            // EDOPro 语义：Effect.GetTargetRange(e) -> (s_range, o_range)
+            effectTbl["GetTargetRange"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoEffect eff)
+                    return new(ctx.Return(0.0, 0.0));
+                return new(ctx.Return((double)eff.TargetRangeSelf, (double)eff.TargetRangeOpp));
+            });
+
+            // EDOPro 语义：Effect.GetHintTiming(e) -> (self_timing, opp_timing)
+            effectTbl["GetHintTiming"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoEffect eff)
+                    return new(ctx.Return(0.0, 0.0));
+                return new(ctx.Return((double)eff.HintTimingSelf, (double)eff.HintTimingOpp));
+            });
+
+            // EDOPro 语义：Effect.GetCountLimit(e) -> (remaining, max, count_code, count_flag, count_hopt_index)
+            effectTbl["GetCountLimit"] = new LuaFunction((ctx, _) =>
+            {
+                if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoEffect eff)
+                    return new(ReturnMultiple(ctx, [0.0, 0.0, 0.0, 0.0, 0.0]));
+                int handlerPlayer = eff.IsFieldGlobal ? eff.FieldPlayer : eff.Handler.Controller;
+                int remaining = _duel.Chains.GetRemainingCountLimit(handlerPlayer, eff);
+                return new(ReturnMultiple(ctx, [
+                    (double)remaining,
+                    (double)eff.CountLimit,
+                    (double)eff.CountLimitCode,
+                    (double)eff.ShiftedCountFlag,
+                    (double)eff.CountLimitHoptIndex
+                ]));
             });
 
             effectTbl["SetCountLimit"] = new LuaFunction((ctx, _) =>
@@ -1880,6 +2859,47 @@ public sealed partial class EraScriptEgoRuntime
                 uint flag = ReadUInt32Arg(ctx, 3);
                 eff.SetCountLimit(count, code, flag, hoptIndex);
                 return new(ctx.Return());
+            });
+        }
+
+        // ===== Debug 变参日志与 CardToStringWrapper 支持 =====
+        if (state.Environment["Debug"].TryRead<LuaTable>(out LuaTable debugTbl))
+        {
+            debugTbl["Message"] = new LuaFunction((ctx, _) =>
+            {
+                for (int i = 0; i < ctx.ArgumentCount; i++)
+                {
+                    LuaValue arg = ctx.GetArgument(i);
+                    object? host = UnwrapLuaValue(arg);
+                    string formatted = host switch
+                    {
+                        null => "nil",
+                        bool b => b ? "true" : "false",
+                        double d => d.ToString(CultureInfo.InvariantCulture),
+                        string s => s,
+                        EgoCard c => $"Card: c{c.Code}",
+                        EgoGroup g => $"Group({g.Count})",
+                        EgoEffect e => $"Effect({e.EffectId})",
+                        _ => arg.ToString() ?? "userdata"
+                    };
+                    _duel.Log(formatted, EgoLogType.FromScript);
+                }
+                return new(ctx.Return());
+            });
+
+            debugTbl["CardToStringWrapper"] = new LuaFunction(async (ctx, ct) =>
+            {
+                if (ctx.ArgumentCount > 0 && UnwrapLuaValue(ctx.GetArgument(0)) is EgoCard card)
+                {
+                    if (debugTbl["CardToString"].TryRead<LuaFunction>(out LuaFunction ctsFn))
+                    {
+                        LuaValue[] res = await state.CallAsync(ctsFn, [ctx.GetArgument(0)], ct);
+                        if (res.Length > 0)
+                            return ctx.Return(res[0]);
+                    }
+                    return ctx.Return($"Card: c{card.Code} (id={card.CardId})");
+                }
+                return ctx.Return("userdata");
             });
         }
     }
@@ -2041,37 +3061,117 @@ public sealed partial class EraScriptEgoRuntime
         return false;
     }
 
+    private static EgoChainInfo MapEdoSequentialChainInfo(int edoFlag) => edoFlag switch
+    {
+        1 => EgoChainInfo.TriggeringEffect,
+        2 => EgoChainInfo.TriggeringPlayer,
+        3 => EgoChainInfo.TriggeringController,
+        4 => EgoChainInfo.TriggeringLocation,
+        5 => EgoChainInfo.TriggeringLocationSymbolic,
+        6 => EgoChainInfo.TriggeringSequence,
+        7 => EgoChainInfo.TriggeringSequenceSymbolic,
+        8 => EgoChainInfo.TargetCards,
+        9 => EgoChainInfo.TargetPlayer,
+        10 => EgoChainInfo.TargetParam,
+        11 => EgoChainInfo.DisableReason,
+        12 => EgoChainInfo.DisablePlayer,
+        13 => EgoChainInfo.ChainId,
+        14 => EgoChainInfo.Type,
+        15 => EgoChainInfo.ExtType,
+        16 => EgoChainInfo.TriggeringPosition,
+        17 => EgoChainInfo.TriggeringCode,
+        18 => EgoChainInfo.TriggeringCode2,
+        19 => EgoChainInfo.TriggeringType,
+        20 => EgoChainInfo.TriggeringLevel,
+        21 => EgoChainInfo.TriggeringRank,
+        22 => EgoChainInfo.TriggeringAttribute,
+        23 => EgoChainInfo.TriggeringRace,
+        24 => EgoChainInfo.TriggeringAttack,
+        25 => EgoChainInfo.TriggeringDefense,
+        26 => EgoChainInfo.TriggeringStatus,
+        27 => EgoChainInfo.TriggeringSummonLocation,
+        28 => EgoChainInfo.TriggeringSummonType,
+        29 => EgoChainInfo.TriggeringSummonProcComplete,
+        30 => EgoChainInfo.TriggeringSetcodes,
+        31 => EgoChainInfo.TriggeringLink,
+        32 => EgoChainInfo.TriggeringLScale,
+        33 => EgoChainInfo.TriggeringRScale,
+        _ => EgoChainInfo.None
+    };
+
     private LuaValue ResolveChainInfoValue(EgoChainLink? link, EgoChainInfo info)
     {
         if (link is null)
             return LuaValue.Nil;
 
-        return info switch
+        switch (info)
         {
-            EgoChainInfo.ChainCount => (double)link.ChainNumber,
-            EgoChainInfo.ChainId => (double)link.ChainId,
-            EgoChainInfo.TriggeringEffect => ToLuaProxy(link.Effect),
-            EgoChainInfo.TriggeringPlayer => (double)link.TriggerPlayer,
-            EgoChainInfo.TriggeringController => (double)link.TriggerController,
-            EgoChainInfo.TriggeringLocation => (double)(int)link.TriggerLocation,
-            EgoChainInfo.TriggeringSequence => (double)link.TriggerSequence,
-            EgoChainInfo.TriggeringPosition => (double)(int)link.TriggerPosition,
-            EgoChainInfo.TriggeringCode => (double)link.TriggerCode,
-            EgoChainInfo.TriggeringLevel => (double)link.Handler.GetLevel(),
-            EgoChainInfo.TriggeringRank => (double)link.Handler.GetRank(),
-            EgoChainInfo.TriggeringAttribute => (double)link.Handler.GetAttribute(),
-            EgoChainInfo.TriggeringRace => (double)link.Handler.GetRace(),
-            EgoChainInfo.TriggeringAttack => (double)link.Handler.GetAttack(),
-            EgoChainInfo.TriggeringDefense => (double)link.Handler.GetDefense(),
-            EgoChainInfo.TargetCards => ToLuaProxy(link.Context.Targets.Clone()),
-            EgoChainInfo.TargetPlayer => (double)link.Context.TargetPlayer,
-            EgoChainInfo.TargetParam => (double)link.Context.TargetParam,
-            EgoChainInfo.DisableReason => link.DisableReason is not null ? ToLuaProxy(link.DisableReason) : LuaValue.Nil,
-            EgoChainInfo.DisablePlayer => (double)link.DisablePlayer,
-            EgoChainInfo.Type => (double)(link.Handler.GetTypeFlags() & 0x7U),
-            EgoChainInfo.ExtType => (double)link.Handler.GetTypeFlags(),
-            _ => LuaValue.Nil
-        };
+            case EgoChainInfo.ChainCount: return (double)link.ChainNumber;
+            case EgoChainInfo.ChainId: return (double)link.ChainId;
+            case EgoChainInfo.TriggeringEffect: return ToLuaProxy(link.Effect);
+            case EgoChainInfo.TriggeringPlayer: return (double)link.TriggerPlayer;
+            case EgoChainInfo.TriggeringController: return (double)link.TriggerController;
+            case EgoChainInfo.TriggeringLocation: return (double)((uint)link.TriggerLocation & ~0x1C00U);
+            case EgoChainInfo.TriggeringLocationSymbolic:
+            {
+                if (link.TriggerLocation == CardLocation.MonsterZone)
+                    return (double)(uint)(link.TriggerSequence >= 5 ? EgoSymbolicLocation.EMZone : EgoSymbolicLocation.MMZone);
+                if (link.TriggerLocation == CardLocation.SpellZone)
+                    return (double)(uint)(link.TriggerSequence == 5 ? (uint)CardLocation.FieldZone : (uint)EgoSymbolicLocation.STZone);
+                return (double)(int)link.TriggerLocation;
+            }
+            case EgoChainInfo.TriggeringSequence: return (double)link.TriggerSequence;
+            case EgoChainInfo.TriggeringSequenceSymbolic:
+            {
+                if (link.TriggerLocation == CardLocation.FieldZone || (link.TriggerLocation == CardLocation.SpellZone && link.TriggerSequence == 5))
+                    return 0.0;
+                if (link.TriggerLocation == CardLocation.MonsterZone && link.TriggerSequence >= 5)
+                    return (double)(link.TriggerSequence - 5);
+                if (link.TriggerLocation == CardLocation.PendulumZone && _duel is not null)
+                {
+                    (int pLeft, _) = _duel.Zones.GetPendulumZoneSlots();
+                    return link.TriggerSequence == pLeft || link.TriggerSequence == 0 ? 0.0 : 1.0;
+                }
+                return (double)link.TriggerSequence;
+            }
+            case EgoChainInfo.TriggeringPosition: return (double)(int)link.TriggerPosition;
+            case EgoChainInfo.TriggeringCode: return (double)(link.TriggerCode != 0 ? link.TriggerCode : link.Handler.GetCode());
+            case EgoChainInfo.TriggeringCode2: return (double)link.Handler.GetAnotherCode();
+            case EgoChainInfo.TriggeringType: return (double)link.Handler.GetTypeFlags();
+            case EgoChainInfo.TriggeringLevel: return (double)link.Handler.GetLevel();
+            case EgoChainInfo.TriggeringRank: return (double)link.Handler.GetRank();
+            case EgoChainInfo.TriggeringLScale: return (double)link.Handler.GetLeftScale();
+            case EgoChainInfo.TriggeringRScale: return (double)link.Handler.GetRightScale();
+            case EgoChainInfo.TriggeringLink: return (double)link.Handler.GetLink();
+            case EgoChainInfo.TriggeringAttribute: return (double)link.Handler.GetAttribute();
+            case EgoChainInfo.TriggeringRace: return (double)link.Handler.GetRace();
+            case EgoChainInfo.TriggeringAttack: return (double)link.Handler.GetAttack();
+            case EgoChainInfo.TriggeringDefense: return (double)link.Handler.GetDefense();
+            case EgoChainInfo.TriggeringStatus: return (double)(uint)link.Handler.Status;
+            case EgoChainInfo.TriggeringSummonLocation: return (double)(uint)link.Handler.SummonLocation;
+            case EgoChainInfo.TriggeringSummonType: return (double)(uint)link.Handler.SummonType;
+            case EgoChainInfo.TriggeringSummonProcComplete: return link.Handler.IsStatus(EgoCardStatus.ProcComplete);
+            case EgoChainInfo.TriggeringSetcodes:
+            {
+                ushort[] setCodes = link.Handler.GetEffectiveSetCodes();
+                LuaTable tbl = new();
+                for (int i = 0; i < setCodes.Length; i++)
+                    tbl[i + 1] = (double)setCodes[i];
+                return tbl;
+            }
+            case EgoChainInfo.TargetCards: return ToLuaProxy(link.Context.Targets.Clone());
+            case EgoChainInfo.TargetPlayer: return (double)link.Context.TargetPlayer;
+            case EgoChainInfo.TargetParam: return (double)link.Context.TargetParam;
+            case EgoChainInfo.DisableReason: return link.DisableReason is not null ? ToLuaProxy(link.DisableReason) : LuaValue.Nil;
+            case EgoChainInfo.DisablePlayer: return (double)link.DisablePlayer;
+            case EgoChainInfo.Type:
+            {
+                uint ct = link.Handler.GetTypeFlags() & 0x7U;
+                return (double)(ct == ((uint)CardType.Monster | (uint)CardType.Trap) ? (uint)CardType.Monster : ct);
+            }
+            case EgoChainInfo.ExtType: return (double)link.Handler.GetTypeFlags();
+            default: return LuaValue.Nil;
+        }
     }
 
     private LuaValue ToLuaProxy(object? hostObject)

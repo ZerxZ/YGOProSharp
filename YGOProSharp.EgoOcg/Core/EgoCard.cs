@@ -6,16 +6,28 @@ using YGOProSharp.EgoOcg.Formats;
 namespace YGOProSharp.EgoOcg.Core;
 
 /// <summary>
-/// 卡片注册的标记效果（对应 <c>Card.RegisterFlagEffect</c>）。
+/// 卡片或玩家注册的标记效果（对应 <c>Card.RegisterFlagEffect</c> / <c>Duel.RegisterFlagEffect</c>，底层直接持有并返回 <see cref="EgoEffect"/>）。
 /// </summary>
 public sealed class EgoFlagEffect
 {
-    public uint Code { get; init; }
-    public EgoResetFlags Reset { get; init; }
-    public EgoEffectFlag Property { get; init; }
-    public int ResetCount { get; set; } = 1;
-    public long Label { get; set; }
-    public uint Description { get; init; }
+    public required uint Code { get; init; }
+    public required EgoEffect Effect { get; init; }
+
+    public EgoResetFlags Reset => Effect.Reset;
+    public EgoEffectFlag Property => Effect.Property;
+    public int ResetCount
+    {
+        get => Effect.ResetCount;
+        set => Effect.ResetCount = value;
+    }
+
+    public long Label
+    {
+        get => Effect.Label;
+        set => Effect.SetLabels([value]);
+    }
+
+    public uint Description => unchecked((uint)Effect.Description);
 }
 
 /// <summary>
@@ -23,11 +35,24 @@ public sealed class EgoFlagEffect
 /// </summary>
 public sealed class EgoCard
 {
+    private static readonly Dictionary<uint, uint> SecondCodeMap = new()
+    {
+        [78734254U] = 17955766U, // CARD_MARINE_DOLPHIN
+        [13857930U] = 17732278U, // CARD_TWINKLE_MOSS
+        [1784686U] = 10000050U,  // CARD_TIMAEUS
+        [11082056U] = 10000060U, // CARD_CRITIAS
+        [46232525U] = 10000070U  // CARD_HERMOS
+    };
+
+    public static bool TryGetSecondCode(uint code, out uint secondCode) =>
+        SecondCodeMap.TryGetValue(code, out secondCode);
+
     public uint CardId { get; }
     public EgoCardKey CardKey { get; }
     public string? DisplayName { get; }
     public EgoCardData Data { get; }
     internal EgoDuel? Duel { get; set; }
+    public bool IsDeleted { get; internal set; }
 
     public int Owner { get; set; }
     public int Controller { get; set; }
@@ -46,6 +71,8 @@ public sealed class EgoCard
     public bool IsInPendulumZone { get; set; }
     public bool PreviousInPendulumZone { get; set; }
     public uint PreviousCodeOnField { get; set; }
+    public uint PreviousCode2OnField { get; set; }
+    public ushort[] PreviousSetCodesOnField { get; set; } = [];
     public uint PreviousTypeOnField { get; set; }
     public uint PreviousCardTypeOnField { get; set; }
     public uint PreviousLevelOnField { get; set; }
@@ -62,6 +89,7 @@ public sealed class EgoCard
     public CardLocation SummonLocation { get; set; }
     public int SummonPlayer { get; set; }
     public int TurnId { get; set; }
+    public int TurnCounter { get; set; }
     public int AttackedCount { get; set; }
     public bool PositionChangedThisTurn { get; set; }
     public bool AnnouncedAttackThisTurn { get; set; }
@@ -100,8 +128,8 @@ public sealed class EgoCard
     internal EgoCard(uint cardId, EgoCardData data, int owner, EgoCardKey? cardKey = null, string? displayName = null, EgoDuel? duel = null)
     {
         CardId = cardId;
-        Data = data;
-        CardKey = cardKey is { IsEmpty: false } k ? k : EgoCardKey.FromLegacyCode(data.Code);
+        Data = data.Clone();
+        CardKey = cardKey is { IsEmpty: false } k ? k : EgoCardKey.FromLegacyCode(Data.Code);
         DisplayName = displayName;
         Owner = owner;
         Controller = owner;
@@ -160,15 +188,52 @@ public sealed class EgoCard
     public bool IsPublic => IsFaceUp || HasActiveEffect(EgoEffectCode.Public);
     public bool IsHidden => HasActiveEffect(EgoEffectCode.DarknessHide);
 
+    /// <summary>
+    /// 获取规则上的原始卡密二元组 <c>(Code1, Code2)</c>（对齐 YGOPro <c>card::get_original_code_rule</c> 与 EDOPro <c>EFFECT_ADD_CODE</c>）。
+    /// </summary>
+    public (uint Code1, uint Code2) GetOriginalCodeRule()
+    {
+        List<EgoEffect> addEffects = GetActiveEffects(EgoEffectCode.AddCode);
+        if (addEffects.Count > 0)
+        {
+            uint code1 = Data.RuleCode != 0 ? Data.RuleCode : Data.Code;
+            uint code2 = unchecked((uint)addEffects[^1].EvaluateIntValue(this));
+            return (code1, code1 != code2 ? code2 : 0U);
+        }
+
+        uint duelCode = Data.DuelCode;
+        return TryGetSecondCode(duelCode, out uint second) ? (duelCode, second) : (duelCode, 0U);
+    }
+
     public uint GetCode()
     {
         if (TryGetAssumeProperty(EgoAssumeProperty.Code, out ulong assumed))
             return unchecked((uint)assumed);
 
-        uint code = Data.Code;
+        uint code = GetOriginalCodeRule().Code1;
         foreach (EgoEffect eff in EnumerateAppliedEffects(exactCode: EgoEffectCode.ChangeCode))
             code = unchecked((uint)eff.EvaluateIntValue(this));
         return code;
+    }
+
+    /// <summary>
+    /// 获取当前生效的第二卡密（无第二卡密时返回 0，严格对齐 <c>card::get_another_code</c>）。
+    /// </summary>
+    public uint GetAnotherCode()
+    {
+        if (TryGetAssumeProperty(EgoAssumeProperty.Code, out _))
+            return 0U;
+
+        uint code1 = GetCode();
+        if (HasActiveEffect(EgoEffectCode.ChangeCode))
+            return TryGetSecondCode(code1, out uint sc) ? sc : 0U;
+
+        uint code2 = GetOriginalCodeRule().Code2;
+        List<EgoEffect> addEffects = GetActiveEffects(EgoEffectCode.AddCode);
+        if (addEffects.Count == 0)
+            return code2;
+        uint otcode = unchecked((uint)addEffects[^1].EvaluateIntValue(this));
+        return code1 != otcode ? otcode : 0U;
     }
 
     public bool IsCode(uint code)
@@ -176,16 +241,17 @@ public sealed class EgoCard
         if (TryGetAssumeProperty(EgoAssumeProperty.Code, out ulong assumed))
             return unchecked((uint)assumed) == code;
 
-        bool removed = false;
         foreach (EgoEffect eff in EnumerateAppliedEffects(exactCode: EgoEffectCode.RemoveCode))
         {
             if (unchecked((uint)eff.EvaluateIntValue(this)) == code)
-                removed = true;
+                return false;
         }
-        if (removed)
-            return false;
 
-        if (GetCode() == code || (Data.Alias != 0 && Data.Alias == code))
+        uint c1 = GetCode();
+        if (c1 == code)
+            return true;
+        uint c2 = GetAnotherCode();
+        if (c2 != 0 && c2 == code)
             return true;
         foreach (EgoEffect eff in EnumerateAppliedEffects(exactCode: EgoEffectCode.AddCode))
         {
@@ -362,40 +428,127 @@ public sealed class EgoCard
         return race;
     }
 
-    public bool IsSetCard(uint setCode)
+    public ushort[] GetEffectiveSetCodes()
     {
-        uint settype = setCode & 0x0FFFU;
-        uint setsubtype = setCode & 0xF000U;
+        List<ushort> result = [];
         bool hasChange = false;
-        bool matched = false;
+        List<uint> removed = [];
 
         foreach (EgoEffect eff in EnumerateAppliedEffects(codeFilter: static c => c is EgoEffectCode.ChangeSetcode or EgoEffectCode.RemoveSetcode or EgoEffectCode.AddSetcode))
         {
+            uint val = unchecked((uint)eff.EvaluateIntValue(this));
             if (eff.Code == EgoEffectCode.ChangeSetcode)
             {
                 hasChange = true;
-                uint changed = unchecked((uint)eff.EvaluateIntValue(this));
-                if ((changed & 0x0FFFU) == settype && (changed & setsubtype) == setsubtype)
-                    matched = true;
+                result.Clear();
+                ushort sc = (ushort)(val & 0xFFFFU);
+                if (sc != 0 && !result.Contains(sc))
+                    result.Add(sc);
             }
             else if (eff.Code == EgoEffectCode.RemoveSetcode)
             {
-                uint removed = unchecked((uint)eff.EvaluateIntValue(this));
-                if ((removed & 0x0FFFU) == settype && (removed & setsubtype) == setsubtype)
-                    return false;
+                removed.Add(val);
             }
             else if (eff.Code == EgoEffectCode.AddSetcode)
             {
-                uint added = unchecked((uint)eff.EvaluateIntValue(this));
-                if ((added & 0x0FFFU) == settype && (added & setsubtype) == setsubtype)
-                    matched = true;
+                ushort sc = (ushort)(val & 0xFFFFU);
+                if (sc != 0 && !result.Contains(sc))
+                    result.Add(sc);
             }
         }
 
-        if (matched)
-            return true;
-        return !hasChange && Data.IsSetCode(setCode);
+        if (!hasChange)
+        {
+            uint c1 = GetCode();
+            if (c1 == Data.Code || Duel?.TryReadCardData(c1) is null)
+            {
+                for (int i = 0; i < Data.SetCodes.Length; i++)
+                {
+                    ushort sc = Data.SetCodes[i];
+                    if (sc != 0 && !result.Contains(sc))
+                        result.Add(sc);
+                }
+            }
+            else if (Duel?.TryReadCardData(c1) is { } altData)
+            {
+                for (int i = 0; i < altData.SetCodes.Length; i++)
+                {
+                    ushort sc = altData.SetCodes[i];
+                    if (sc != 0 && !result.Contains(sc))
+                        result.Add(sc);
+                }
+            }
+
+            uint c2 = GetAnotherCode();
+            if (c2 != 0 && Duel?.TryReadCardData(c2) is { } secData)
+            {
+                for (int i = 0; i < secData.SetCodes.Length; i++)
+                {
+                    ushort sc = secData.SetCodes[i];
+                    if (sc != 0 && !result.Contains(sc))
+                        result.Add(sc);
+                }
+            }
+        }
+
+        if (removed.Count > 0)
+        {
+            result.RemoveAll(sc =>
+            {
+                for (int i = 0; i < removed.Count; i++)
+                {
+                    uint r = removed[i];
+                    if ((sc & 0x0FFFU) == (r & 0x0FFFU) && (sc & (r & 0xF000U)) == (r & 0xF000U))
+                        return true;
+                }
+                return false;
+            });
+        }
+
+        return [.. result];
     }
+
+    public ushort[] GetOriginalSetCodes()
+    {
+        List<ushort> result = [];
+        for (int i = 0; i < Data.SetCodes.Length; i++)
+        {
+            if (Data.SetCodes[i] != 0 && !result.Contains(Data.SetCodes[i]))
+                result.Add(Data.SetCodes[i]);
+        }
+        uint code2 = GetOriginalCodeRule().Code2;
+        if (code2 != 0 && Duel?.TryReadCardData(code2) is { } secData)
+        {
+            for (int i = 0; i < secData.SetCodes.Length; i++)
+            {
+                if (secData.SetCodes[i] != 0 && !result.Contains(secData.SetCodes[i]))
+                    result.Add(secData.SetCodes[i]);
+            }
+        }
+        return [.. result];
+    }
+
+    public ushort[] GetPreviousSetCodes() =>
+        PreviousSetCodesOnField.Length > 0 ? PreviousSetCodesOnField : GetOriginalSetCodes();
+
+    public static bool MatchSetCodeList(ReadOnlySpan<ushort> setCodes, uint targetSetCode)
+    {
+        uint settype = targetSetCode & 0x0FFFU;
+        uint setsubtype = targetSetCode & 0xF000U;
+        for (int i = 0; i < setCodes.Length; i++)
+        {
+            ushort sc = setCodes[i];
+            if (sc != 0 && (sc & 0x0FFFU) == settype && (sc & setsubtype) == setsubtype)
+                return true;
+        }
+        return false;
+    }
+
+    public bool IsSetCard(uint setCode) => MatchSetCodeList(GetEffectiveSetCodes(), setCode);
+
+    public bool IsOriginalSetCard(uint setCode) => MatchSetCodeList(GetOriginalSetCodes(), setCode);
+
+    public bool IsPreviousSetCard(uint setCode) => MatchSetCodeList(GetPreviousSetCodes(), setCode);
 
     /// <summary>
     /// 动态计算当前攻击力（完整管线：假定属性 -> 原本攻防与 SwapBaseAd -> ReverseUpdate 翻转增减 -> SetAttack -> SwapAd -> SetAttackFinal -> AllowNegative）。
@@ -527,7 +680,11 @@ public sealed class EgoCard
         return (uint)Math.Max(1, lv);
     }
 
-    public uint GetOriginalLevel() => IsType(CardType.Xyz) || IsType(CardType.Link) ? 0U : Data.Level & 0xFFU;
+    public uint GetOriginalLevel() =>
+        IsStatus(EgoCardStatus.NoLevel) || (Data.Type & ((uint)CardType.Xyz | (uint)CardType.Link)) != 0 ? 0U : Data.Level & 0xFFU;
+
+    public uint GetOriginalRank() =>
+        (Data.Type & (uint)CardType.Xyz) != 0 ? Data.Level & 0xFFU : 0U;
 
     public uint GetRank()
     {
@@ -780,17 +937,22 @@ public sealed class EgoCard
         Effects.Add(effect);
     }
 
-    public void RegisterFlagEffect(uint code, EgoResetFlags reset, EgoEffectFlag property, int resetCount, long label = 0, uint desc = 0)
+    public EgoEffect RegisterFlagEffect(uint code, EgoResetFlags reset, EgoEffectFlag property, int resetCount, long label = 0, uint desc = 0)
     {
+        EgoEffect eff = Duel?.CreateEffect(this) ?? new EgoEffect(0, this);
+        eff.Type = EgoEffectType.Single;
+        eff.Code = (EgoEffectCode)(0x10000000U | (code & 0x0FFFFFFFU));
+        eff.Property = property | EgoEffectFlag.CannotDisable;
+        eff.SetOfficialReset(reset, resetCount);
+        eff.SetLabels([label]);
+        eff.Description = desc;
+
         FlagEffects.Add(new EgoFlagEffect
         {
             Code = code,
-            Reset = reset,
-            Property = property,
-            ResetCount = Math.Max(1, resetCount),
-            Label = label,
-            Description = desc
+            Effect = eff
         });
+        return eff;
     }
 
     public int GetFlagEffect(uint code)
@@ -809,19 +971,35 @@ public sealed class EgoCard
         for (int i = FlagEffects.Count - 1; i >= 0; i--)
         {
             if (FlagEffects[i].Code == code)
+            {
+                FlagEffects[i].Effect.IsActive = false;
                 FlagEffects.RemoveAt(i);
+            }
         }
     }
 
-    public long GetFlagEffectLabel(uint code)
+    public long? TryGetFlagEffectLabel(uint code)
     {
         for (int i = 0; i < FlagEffects.Count; i++)
         {
             if (FlagEffects[i].Code == code)
                 return FlagEffects[i].Label;
         }
-        return 0;
+        return null;
     }
+
+    public List<long> GetFlagEffectLabels(uint code)
+    {
+        List<long> labels = [];
+        for (int i = 0; i < FlagEffects.Count; i++)
+        {
+            if (FlagEffects[i].Code == code)
+                labels.Add(FlagEffects[i].Label);
+        }
+        return labels;
+    }
+
+    public long GetFlagEffectLabel(uint code) => TryGetFlagEffectLabel(code) ?? 0L;
 
     public bool SetFlagEffectLabel(uint code, long label)
     {
@@ -834,6 +1012,26 @@ public sealed class EgoCard
             }
         }
         return false;
+    }
+
+    /// <summary>按目标卡密重建印刷静态数据（对应 EDOPro <c>Card.Recreate</c>）。</summary>
+    public bool Recreate(uint newCode)
+    {
+        EgoCardData src = Duel?.TryReadCardData(newCode) ?? new EgoCardData { Code = newCode };
+        Data.Code = src.Code;
+        Data.Alias = src.Alias;
+        Data.SetCodes = [.. src.SetCodes];
+        Data.Type = src.Type;
+        Data.Level = src.Level;
+        Data.Attribute = src.Attribute;
+        Data.Race = src.Race;
+        Data.Attack = src.Attack;
+        Data.Defense = src.Defense;
+        Data.LScale = src.LScale;
+        Data.RScale = src.RScale;
+        Data.LinkMarker = src.LinkMarker;
+        Data.RuleCode = src.RuleCode;
+        return true;
     }
 
     public void RemoveResetEffects(EgoResetFlags resetFlag)

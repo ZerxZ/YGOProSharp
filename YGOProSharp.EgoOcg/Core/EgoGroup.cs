@@ -10,6 +10,7 @@ public sealed class EgoGroup : IEnumerable<EgoCard>
 {
     private readonly List<EgoCard> _cards = new();
     private int _iteratorIndex;
+    private bool _iteratorDirty = true;
 
     public EgoGroup()
     {
@@ -23,33 +24,59 @@ public sealed class EgoGroup : IEnumerable<EgoCard>
 
     public int Count => _cards.Count;
 
+    public bool IsReadOnly { get; internal set; }
+
+    public bool IsDeleted { get; internal set; }
+
+    public int LuaRefId { get; internal set; }
+
     public EgoCard this[int index] => _cards[index];
+
+    private void EnsureWritable()
+    {
+        if (IsReadOnly)
+            throw new InvalidOperationException("Attempt to modify a read-only group.");
+    }
 
     public void AddCard(EgoCard card)
     {
         ArgumentNullException.ThrowIfNull(card);
+        EnsureWritable();
+        _iteratorDirty = true;
         if (!_cards.Contains(card))
             _cards.Add(card);
     }
 
-    public bool RemoveCard(EgoCard card) => _cards.Remove(card);
+    public bool RemoveCard(EgoCard card)
+    {
+        EnsureWritable();
+        _iteratorDirty = true;
+        return _cards.Remove(card);
+    }
 
     public bool Contains(EgoCard card) => _cards.Contains(card);
 
     public void Clear()
     {
+        EnsureWritable();
         _cards.Clear();
         _iteratorIndex = 0;
+        _iteratorDirty = true;
     }
 
     public EgoCard? GetFirst()
     {
+        _iteratorDirty = false;
         _iteratorIndex = 0;
         return _cards.Count > 0 ? _cards[0] : null;
     }
 
     public EgoCard? GetNext()
     {
+        if (_iteratorDirty)
+            throw new InvalidOperationException("Called Group.GetNext without first calling Group.GetFirst.");
+        if (_iteratorIndex >= _cards.Count)
+            return null;
         _iteratorIndex++;
         return _iteratorIndex < _cards.Count ? _cards[_iteratorIndex] : null;
     }
@@ -96,13 +123,22 @@ public sealed class EgoGroup : IEnumerable<EgoCard>
     public void Merge(EgoGroup other)
     {
         ArgumentNullException.ThrowIfNull(other);
+        EnsureWritable();
+        _iteratorDirty = true;
         for (int i = 0; i < other._cards.Count; i++)
-            AddCard(other._cards[i]);
+        {
+            if (!_cards.Contains(other._cards[i]))
+                _cards.Add(other._cards[i]);
+        }
     }
 
     public void Sub(EgoGroup other)
     {
         ArgumentNullException.ThrowIfNull(other);
+        if (ReferenceEquals(this, other))
+            throw new InvalidOperationException("Attempting to remove a group from itself.");
+        EnsureWritable();
+        _iteratorDirty = true;
         for (int i = 0; i < other._cards.Count; i++)
             _cards.Remove(other._cards[i]);
     }
@@ -113,6 +149,8 @@ public sealed class EgoGroup : IEnumerable<EgoCard>
     public EgoGroup Match(Func<EgoCard, bool> predicate)
     {
         ArgumentNullException.ThrowIfNull(predicate);
+        EnsureWritable();
+        _iteratorDirty = true;
         for (int i = _cards.Count - 1; i >= 0; i--)
         {
             if (!predicate(_cards[i]))
@@ -142,6 +180,8 @@ public sealed class EgoGroup : IEnumerable<EgoCard>
     public bool Includes(EgoGroup subset)
     {
         ArgumentNullException.ThrowIfNull(subset);
+        if (_cards.Count < subset._cards.Count)
+            return false;
         for (int i = 0; i < subset._cards.Count; i++)
         {
             if (!_cards.Contains(subset._cards[i]))
@@ -150,11 +190,17 @@ public sealed class EgoGroup : IEnumerable<EgoCard>
         return true;
     }
 
-    /// <summary>按索引取出并移除单张卡片（对齐 EDOPro <c>Group.TakeatPos</c>）。</summary>
+    /// <summary>按 0 基索引只读读取指定位置的卡片，不修改原集合（严格对齐 EDOPro <c>libgroup.cpp:TakeatPos</c>）。</summary>
+    public EgoCard? GetAt(int index) =>
+        (uint)index < (uint)_cards.Count ? _cards[index] : null;
+
+    /// <summary>按索引弹出并移除单张卡片（C# 宿主便捷方法）。</summary>
     public EgoCard? TakeAt(int index)
     {
         if ((uint)index >= (uint)_cards.Count)
             return null;
+        EnsureWritable();
+        _iteratorDirty = true;
         EgoCard card = _cards[index];
         _cards.RemoveAt(index);
         if (_iteratorIndex > index)
@@ -185,14 +231,12 @@ public sealed class EgoGroup : IEnumerable<EgoCard>
         return acc;
     }
 
-    /// <summary>计算集合内所有卡片 64 位属性的按位与（对齐 EDOPro <c>Group.GetBitwiseAnd</c>）。</summary>
+    /// <summary>计算集合内所有卡片 64 位属性的按位与（严格对齐 EDOPro <c>libgroup.cpp:GetBitwiseAnd</c>，空集合起始值为 <see cref="ulong.MaxValue"/>）。</summary>
     public ulong GetBitwiseAnd(Func<EgoCard, ulong> bitSelector)
     {
         ArgumentNullException.ThrowIfNull(bitSelector);
-        if (_cards.Count == 0)
-            return 0UL;
-        ulong acc = bitSelector(_cards[0]);
-        for (int i = 1; i < _cards.Count; i++)
+        ulong acc = ulong.MaxValue;
+        for (int i = 0; i < _cards.Count; i++)
             acc &= bitSelector(_cards[i]);
         return acc;
     }
