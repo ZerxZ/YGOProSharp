@@ -54,6 +54,7 @@ public sealed class EgoPlayerField(int teamId)
         (ReserveTeammates.Count > 0 ? ReserveTeammates.Count : (TagMainDeck.Count > 0 || TagExtraDeck.Count > 0 || TagHand.Count > 0 ? 1 : 0));
 
     public int NormalSummonsUsedThisTurn { get; set; }
+    public int BattledCountThisTurn { get; set; }
     public Dictionary<ulong, int> EffectUsageThisTurn { get; } = [];
     public Dictionary<ulong, int> EffectUsageThisDuel { get; } = [];
     public Dictionary<ulong, int> EffectUsageThisChain { get; } = [];
@@ -193,6 +194,7 @@ public sealed class EgoPlayerField(int teamId)
     public void ResetTurnCounters(int previousTurnPlayer)
     {
         NormalSummonsUsedThisTurn = 0;
+        BattledCountThisTurn = 0;
         EffectUsageThisTurn.Clear();
 
         foreach (EgoCard monster in EnumerateMonsters())
@@ -200,6 +202,9 @@ public sealed class EgoPlayerField(int teamId)
             monster.AttackedCount = 0;
             monster.PositionChangedThisTurn = false;
             monster.AnnouncedAttackThisTurn = false;
+            monster.DirectAttackedThisTurn = false;
+            monster.AttackedCards.Clear();
+            monster.BattledCards.Clear();
             monster.Status &= ~(EgoCardStatus.SetTurn | EgoCardStatus.SummonTurn | EgoCardStatus.FlipSummonTurn |
                                 EgoCardStatus.SpSummonTurn | EgoCardStatus.CannotChangeForm | EgoCardStatus.AttackCanceled);
         }

@@ -440,8 +440,13 @@ namespace YGOProSharp.Server
                 {
                     player.Parse(packet.Span);
                 }
-                catch (Exception)
+                catch (Exception ex)
                 {
+                    _logger.LogError(
+                        ex,
+                        "Packet processing failed for player {PlayerName} ({RemoteAddress}); disconnecting client.",
+                        player.Name ?? "<unauthenticated>",
+                        client.RemoteIPAddress);
                     player.Disconnect();
                 }
             };

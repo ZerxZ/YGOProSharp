@@ -170,12 +170,16 @@ public static class EgoLua54CompatTranspiler
 
             char ch = src[i];
 
-            // 修复 Lua-CSharp 词法器缺陷：十六进制数字紧跟运算符（如 0xd7e0000+... / 0x10000*...）会误报 malformed number
-            if (lead.Length == 0 && tokens.Count > 0 && tokens[^1].Kind == TokenKind.Number &&
-                ch is '+' or '-' or '*' or '/' or '%' or '^' or '=' or '<' or '>' or '~' or '&' or '|')
+            // 修复 Lua-CSharp 词法器缺陷：数字（尤其是十六进制字面量 0x...）紧跟运算符或分隔符（如 0xd7e0000+... / [0x1002]=true）会误报 malformed number
+            if (lead.Length == 0 && tokens.Count > 0 && tokens[^1].Kind == TokenKind.Number)
             {
-                lead = " ";
-                hadLexFix = true;
+                bool prevIsHex = tokens[^1].Text.StartsWith("0x", StringComparison.OrdinalIgnoreCase);
+                if (ch is '+' or '-' or '*' or '/' or '%' or '^' or '=' or '<' or '>' or '~' or '&' or '|' ||
+                    (prevIsHex && ch is ']' or '}' or ')' or ':' or ',' or ';'))
+                {
+                    lead = " ";
+                    hadLexFix = true;
+                }
             }
 
             // 标识符或关键字

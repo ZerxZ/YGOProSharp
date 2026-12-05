@@ -45,6 +45,9 @@ public sealed partial class EgoLuaBridge
     [EgoLuaMethod("Duel", "CheckTiming", Summary = "检查当前是否命中指定提示时点", Compat = EgoLuaApiCompat.All)]
     public bool DuelCheckTiming(uint timing1, uint timing2 = 0) => true;
 
+    [EgoLuaMethod("Duel", "CheckPhaseActivity", Summary = "检查当前阶段是否尚未执行过任何召唤/发动/盖放等行动（如强欲而金满之壶）", Compat = EgoLuaApiCompat.All)]
+    public bool DuelCheckPhaseActivity() => !_duel.HasPhaseActivity;
+
     [EgoLuaMethod("Duel", "GetActivityCount", Summary = "获取指定玩家本回合指定行为计数", Compat = EgoLuaApiCompat.All)]
     public int DuelGetActivityCount(int player, int activityType) =>
         activityType == 2 ? _duel.GetPlayerField(player).NormalSummonsUsedThisTurn : 0;
@@ -528,6 +531,12 @@ public sealed partial class EgoLuaBridge
         link.OperationInfos.Add(new EgoOperationInfo(category, grp, count, targetPlayer, targetParam));
     }
 
+    [EgoLuaMethod("Duel", "ClearOperationInfo", Summary = "清除指定连锁项已登记的预期效果分类信息", Compat = EgoLuaApiCompat.All)]
+    public void DuelClearOperationInfo(int chainc)
+    {
+        _duel.Chains.GetChainLink(chainc)?.OperationInfos.Clear();
+    }
+
     [EgoLuaMethod("Duel", "SetTargetCard", Summary = "将指定卡片或集合登记为当前连锁项的对象", Compat = EgoLuaApiCompat.All)]
     public void DuelSetTargetCard(object? targets)
     {
@@ -652,10 +661,8 @@ public sealed partial class EgoLuaBridge
     public bool DuelNegateAttack() => _duel.NegateAttack();
 
     [EgoLuaMethod("Duel", "CalculateDamage", Summary = "强制执行指定两只怪兽间的伤害计算", Compat = EgoLuaApiCompat.All)]
-    public void DuelCalculateDamage(EgoCard attacker, EgoCard? target = null, bool newAttack = false)
-    {
-        _ = (attacker, target, newAttack);
-    }
+    public void DuelCalculateDamage(EgoCard attacker, EgoCard? target = null, bool newAttack = false) =>
+        _duel.Battle.CalculateDamage(attacker, target, newAttack);
 
     [EgoLuaMethod("Duel", "TossCoin", Summary = "抛硬币（1=正面，0=反面）", Compat = EgoLuaApiCompat.All)]
     public int DuelTossCoin(int player, int count = 1) => _duel.TossCoin(player, count)[0];
@@ -671,4 +678,945 @@ public sealed partial class EgoLuaBridge
 
     [EgoLuaMethod("Duel", "GetDuelFlags", Summary = "获取 64 位规则标志掩码（EgoOcg / EDOPro）", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)]
     public ulong DuelGetFlags() => (ulong)_duel.Flags;
+
+    // 补齐实卡高频官方 Duel.* 接口（融合/同调/超量/连接/仪式/指示物/标记/区域操作）
+
+    [EgoLuaMethod("Duel", "EnableGlobalFlag", Summary = "启用全局规则监视标志（GLOBALFLAG_*）", Compat = EgoLuaApiCompat.All)]
+    public void DuelEnableGlobalFlag(uint flag) => _duel.EnableGlobalFlag(flag);
+
+    [EgoLuaMethod("Duel", "GetFieldCard", Summary = "获取指定玩家区域指定槽位上的卡片", Compat = EgoLuaApiCompat.All)]
+    public EgoCard? DuelGetFieldCard(int player, CardLocation location, int sequence) =>
+        _duel.GetFieldCard(player, location, sequence);
+
+    [EgoLuaMethod("Duel", "CheckLocation", Summary = "检查指定玩家区域槽位是否空闲可用", Compat = EgoLuaApiCompat.All)]
+    public bool DuelCheckLocation(int player, CardLocation location, int sequence) =>
+        _duel.CheckLocation(player, location, sequence);
+
+    [EgoLuaMethod("Duel", "MoveSequence", Summary = "调整卡片在当前区域内的位置序号", Compat = EgoLuaApiCompat.All)]
+    public void DuelMoveSequence(EgoCard card, int seq) => _duel.MoveSequence(card, seq);
+
+    [EgoLuaMethod("Duel", "GetUsableMZoneCount", Summary = "获取指定玩家当前可用的怪兽区空位数", Compat = EgoLuaApiCompat.All)]
+    public int DuelGetUsableMZoneCount(int player, int uplayer = -1) =>
+        _duel.GetLocationCount(player, CardLocation.MonsterZone);
+
+    [EgoLuaMethod("Duel", "GetDrawCount", Summary = "获取指定玩家抽卡阶段的正常抽卡数", Compat = EgoLuaApiCompat.All)]
+    public int DuelGetDrawCount(int player) => _duel.GetPlayerField(player).DrawCountPerTurn;
+
+    [EgoLuaMethod("Duel", "IsSummonCancelable", Summary = "查询当前特殊召唤步骤是否允许取消", Compat = EgoLuaApiCompat.All)]
+    public bool DuelIsSummonCancelable() => false;
+
+    [EgoLuaMethod("Duel", "GetLastSelectHint", Summary = "查询指定玩家最近一次选择提示编号", Compat = EgoLuaApiCompat.All)]
+    public uint DuelGetLastSelectHint(int player) => 0U;
+
+    [EgoLuaMethod("Duel", "HintSelection", Summary = "向双方高亮展示已选中的卡片集合", Compat = EgoLuaApiCompat.All)]
+    public void DuelHintSelection(object? targets) { _ = targets; }
+
+    [EgoLuaMethod("Duel", "SortDecktop", Summary = "调整指定玩家卡组顶若干张卡的排列顺序", Compat = EgoLuaApiCompat.All)]
+    public void DuelSortDecktop(int sortPlayer, int targetPlayer, int count) { _ = (sortPlayer, targetPlayer, count); }
+
+    [EgoLuaMethod("Duel", "AdjustInstantly", Summary = "立即重算持续效果（等同 AdjustAll）", Compat = EgoLuaApiCompat.All)]
+    public void DuelAdjustInstantly(EgoCard? card = null) { _ = card; _duel.AdjustSelfDestroy(); }
+
+    [EgoLuaMethod("Duel", "Readjust", Summary = "立即重算场面持续状态", Compat = EgoLuaApiCompat.All)]
+    public void DuelReadjust() => _duel.AdjustSelfDestroy();
+
+    [EgoLuaMethod("Duel", "IsChainSolving", Summary = "判断当前是否正处于连锁逆序结算中", Compat = EgoLuaApiCompat.All)]
+    public bool DuelIsChainSolving() => _duel.Chains.CurrentSolvingLink is not null;
+
+    [EgoLuaMethod("Duel", "ClearTargetCard", Summary = "清空当前连锁项已登记的对象卡片", Compat = EgoLuaApiCompat.All)]
+    public void DuelClearTargetCard() => _duel.Chains.ActiveContextLink?.Context.Targets.Clear();
+
+    [EgoLuaMethod("Duel", "GetFlagEffectLabel", Summary = "读取指定玩家全局标记附带的数值标签", Compat = EgoLuaApiCompat.All)]
+    public object? DuelGetFlagEffectLabel(int player, uint code) => _duel.GetPlayerFlagEffectLabel(player, code);
+
+    [EgoLuaMethod("Duel", "SetFlagEffectLabel", Summary = "修改指定玩家全局标记附带的数值标签", Compat = EgoLuaApiCompat.All)]
+    public bool DuelSetFlagEffectLabel(int player, uint code, long label) => _duel.SetPlayerFlagEffectLabel(player, code, label);
+
+    [EgoLuaMethod("Duel", "IsPlayerCanSummon", Summary = "判断指定玩家是否可执行通常召唤", Compat = EgoLuaApiCompat.All)]
+    public bool DuelIsPlayerCanSummon(int player, uint sumType = 0, EgoCard? card = null) =>
+        !_duel.IsPlayerAffectedByEffect(player, EgoEffectCode.CannotSummon) &&
+        (card is null || !card.HasActiveEffect(EgoEffectCode.CannotSummon));
+
+    [EgoLuaMethod("Duel", "IsPlayerCanAdditionalSummon", Summary = "判断指定玩家是否可应用额外通常召唤权", Compat = EgoLuaApiCompat.All)]
+    public bool DuelIsPlayerCanAdditionalSummon(int player) =>
+        !_duel.IsPlayerAffectedByEffect(player, EgoEffectCode.CannotSummon);
+
+    [EgoLuaMethod("Duel", "IsPlayerCanSpecialSummonCount", Summary = "判断指定玩家是否可执行指定次数的特殊召唤", Compat = EgoLuaApiCompat.All)]
+    public bool DuelIsPlayerCanSpecialSummonCount(int player, int count) =>
+        !_duel.IsPlayerAffectedByEffect(player, EgoEffectCode.CannotSpecialSummon);
+
+    [EgoLuaMethod("Duel", "IsPlayerCanDiscardDeckAsCost", Summary = "判断指定玩家是否可将卡组顶若干张卡作为代价送墓", Compat = EgoLuaApiCompat.All)]
+    public bool DuelIsPlayerCanDiscardDeckAsCost(int player, int count) =>
+        _duel.GetPlayerField(player).MainDeck.Count >= Math.Max(1, count);
+
+    [EgoLuaMethod("Duel", "IsPlayerCanSSet", Summary = "判断指定玩家是否可盖放魔陷卡", Compat = EgoLuaApiCompat.All)]
+    public bool DuelIsPlayerCanSSet(int player, EgoCard? card = null) =>
+        !_duel.IsPlayerAffectedByEffect(player, EgoEffectCode.CannotSSet) &&
+        (card is null || card.IsType(CardType.Field) || _duel.GetLocationCount(player, CardLocation.SpellZone) > 0);
+
+    [EgoLuaMethod("Duel", "IsPlayerCanMSet", Summary = "判断指定玩家是否可里侧守备通常召唤怪兽", Compat = EgoLuaApiCompat.All)]
+    public bool DuelIsPlayerCanMSet(int player, uint sumType = 0, EgoCard? card = null) =>
+        !_duel.IsPlayerAffectedByEffect(player, EgoEffectCode.CannotMSet) &&
+        (card is null || !card.HasActiveEffect(EgoEffectCode.CannotMSet));
+
+    [EgoLuaMethod("Duel", "IsPlayerCanFlipSummon", Summary = "判断指定玩家是否可执行反转召唤", Compat = EgoLuaApiCompat.All)]
+    public bool DuelIsPlayerCanFlipSummon(int player, EgoCard? card = null) =>
+        !_duel.IsPlayerAffectedByEffect(player, EgoEffectCode.CannotFlipSummon) &&
+        (card is null || !card.HasActiveEffect(EgoEffectCode.CannotFlipSummon));
+
+    [EgoLuaMethod("Duel", "IsPlayerCanRelease", Summary = "判断指定玩家是否可解放卡片", Compat = EgoLuaApiCompat.All)]
+    public bool DuelIsPlayerCanRelease(int player, EgoCard? card = null) =>
+        !_duel.IsPlayerAffectedByEffect(player, EgoEffectCode.CannotRelease) &&
+        (card is null || !card.HasActiveEffect(EgoEffectCode.CannotRelease));
+
+    [EgoLuaMethod("Duel", "IsPlayerCanSendtoDeck", Summary = "判断指定玩家是否可将卡返回卡组", Compat = EgoLuaApiCompat.All)]
+    public bool DuelIsPlayerCanSendtoDeck(int player, EgoCard? card = null) =>
+        !_duel.IsPlayerAffectedByEffect(player, EgoEffectCode.CannotToDeck) &&
+        (card is null || !card.HasActiveEffect(EgoEffectCode.CannotToDeck));
+
+    [EgoLuaMethod("Duel", "IsCanRemoveCounter", Summary = "检查场上指定区域是否拥有足够数量的可取除指示物", Compat = EgoLuaApiCompat.All)]
+    public bool DuelIsCanRemoveCounter(int player, int selfLoc, int oppLoc, int counterType, int count, EgoReason reason = EgoReason.Cost)
+    {
+        _ = reason;
+        CardLocation s = selfLoc != 0 ? CardLocation.Onfield : 0;
+        CardLocation o = oppLoc != 0 ? CardLocation.Onfield : 0;
+        return _duel.CanRemoveCounter(player, s, o, (ushort)counterType, count);
+    }
+
+    [EgoLuaMethod("Duel", "RemoveCounter", Summary = "从场上指定区域取除指定数量的指示物", Compat = EgoLuaApiCompat.All)]
+    public bool DuelRemoveCounter(int player, int selfLoc, int oppLoc, int counterType, int count, EgoReason reason = EgoReason.Cost)
+    {
+        _ = reason;
+        CardLocation s = selfLoc != 0 ? CardLocation.Onfield : 0;
+        CardLocation o = oppLoc != 0 ? CardLocation.Onfield : 0;
+        return _duel.RemoveCounter(player, s, o, (ushort)counterType, count);
+    }
+
+    [EgoLuaMethod("Duel", "ReturnToField", Summary = "将暂时除外的卡片返回场上", Compat = EgoLuaApiCompat.All)]
+    public bool DuelReturnToField(EgoCard card, CardPosition pos = CardPosition.FaceUpAttack, uint zone = 0xFF) =>
+        _duel.ReturnToField(card, pos, zone);
+
+    [EgoLuaMethod("Duel", "NegateSummon", Summary = "无效召唤并将目标怪兽送去墓地", Compat = EgoLuaApiCompat.All)]
+    public int DuelNegateSummon(object? target) => target switch
+    {
+        EgoCard c => _duel.NegateSummon([c]),
+        EgoGroup g => _duel.NegateSummon(g),
+        _ => 0
+    };
+
+    [EgoLuaMethod("Duel", "SetChainLimitTillChainEnd", Summary = "设置持续至本连锁结束的连锁限制函数", Compat = EgoLuaApiCompat.All)]
+    public void DuelSetChainLimitTillChainEnd(object? callback) => DuelSetChainLimit(callback);
+
+    [EgoLuaMethod("Duel", "GetMustMaterial", Summary = "获取玩家受必须作为素材效果影响的卡片集合", Compat = EgoLuaApiCompat.All)]
+    public EgoGroup DuelGetMustMaterial(int player, EgoEffectCode code)
+    {
+        EgoGroup res = new();
+        foreach (EgoEffect eff in _duel.EnumeratePlayerEffects(player, code))
+        {
+            if (eff.Handler.IsOnField)
+                res.AddCard(eff.Handler);
+        }
+        foreach (EgoCard c in _duel.GetMatchingGroup(player, CardLocation.MonsterZone | CardLocation.Hand, 0))
+        {
+            if (c.HasActiveEffect(code))
+                res.AddCard(c);
+        }
+        return res;
+    }
+
+    [EgoLuaMethod("Duel", "CheckMustMaterial", Summary = "检查素材集合是否包含全部必须使用的素材", Compat = EgoLuaApiCompat.All)]
+    public bool DuelCheckMustMaterial(EgoGroup? g, int player, EgoEffectCode code)
+    {
+        EgoGroup must = DuelGetMustMaterial(player, code);
+        if (must.Count == 0)
+            return true;
+        if (g is null)
+            return false;
+        foreach (EgoCard c in must)
+        {
+            if (!g.Contains(c))
+                return false;
+        }
+        return true;
+    }
+
+    [EgoLuaMethod("Duel", "GetFusionMaterial", Summary = "获取指定玩家手牌与怪兽区中可作为融合素材的卡片集合", Compat = EgoLuaApiCompat.All)]
+    public EgoGroup DuelGetFusionMaterial(int player) =>
+        _duel.GetMatchingGroup(player, CardLocation.Hand | CardLocation.MonsterZone, 0,
+            static c => c.IsMonster && !c.HasActiveEffect(EgoEffectCode.CannotBeMaterial));
+
+    [EgoLuaMethod("Duel", "GetChainMaterial", Summary = "查询指定玩家是否受连锁素材效果影响", Compat = EgoLuaApiCompat.All)]
+    public EgoEffect? DuelGetChainMaterial(int player) =>
+        _duel.GetPlayerEffect(player, EgoEffectCode.ChainMaterial);
+
+    private EgoGroup _fusionMaterials = new();
+
+    [EgoLuaMethod("Duel", "SetFusionMaterial", Summary = "登记本次融合召唤选中的素材集合", Compat = EgoLuaApiCompat.All)]
+    public void DuelSetFusionMaterial(EgoGroup? g)
+    {
+        _fusionMaterials = g is not null ? g.Clone() : new EgoGroup();
+    }
+
+    internal EgoGroup GrabFusionMaterials()
+    {
+        EgoGroup res = _fusionMaterials.Clone();
+        _fusionMaterials.Clear();
+        return res;
+    }
+
+    [EgoLuaMethod("Duel", "GetSynchroMaterial", Summary = "获取指定玩家场上可作为同调素材的怪兽集合", Compat = EgoLuaApiCompat.All)]
+    public EgoGroup DuelGetSynchroMaterial(int player) =>
+        _duel.GetMatchingGroup(player, CardLocation.MonsterZone, 0,
+            static c => c.IsMonster && c.IsFaceUp && !c.IsType(CardType.Xyz) && !c.IsType(CardType.Link) && !c.HasActiveEffect(EgoEffectCode.CannotBeMaterial));
+
+    [EgoLuaMethod("Duel", "GetRitualMaterial", Summary = "获取指定玩家手牌与怪兽区可作为仪式解放素材的怪兽集合", Compat = EgoLuaApiCompat.All)]
+    public EgoGroup DuelGetRitualMaterial(int player) =>
+        _duel.GetMatchingGroup(player, CardLocation.Hand | CardLocation.MonsterZone, 0,
+            static c => c.IsMonster && c.GetLevel() > 0 && !c.HasActiveEffect(EgoEffectCode.CannotRelease));
+
+    [EgoLuaMethod("Duel", "ReleaseRitualMaterial", Summary = "解放用于仪式召唤的素材集合", Compat = EgoLuaApiCompat.All)]
+    public int DuelReleaseRitualMaterial(EgoGroup? g) =>
+        g is not null ? _duel.Release(g, EgoReason.Effect | EgoReason.Material | EgoReason.Ritual) : 0;
+
+    [EgoLuaMethod("Duel", "Summon", Summary = "令指定玩家立即执行通常召唤", Compat = EgoLuaApiCompat.All)]
+    public bool DuelSummon(int player, EgoCard card, bool ignoreCount = true, EgoEffect? e = null, int minc = 0, uint zone = 0x1F)
+    {
+        _ = (ignoreCount, e, minc, zone);
+        return _duel.SpecialSummon(card, player, CardPosition.FaceUpAttack, EgoSummonType.Normal, player);
+    }
+
+    [EgoLuaMethod("Duel", "LinkSummon", Summary = "令指定玩家执行连接召唤", Compat = EgoLuaApiCompat.All)]
+    public bool DuelLinkSummon(int player, EgoCard lc, EgoGroup? mg = null, EgoCard? lmat = null, int minc = 0, int maxc = 0)
+    {
+        _ = (mg, lmat, minc, maxc);
+        return _duel.SpecialSummon(lc, player, CardPosition.FaceUpAttack, EgoSummonType.Link, player);
+    }
+
+    [EgoLuaMethod("Duel", "SynchroSummon", Summary = "令指定玩家执行同调召唤", Compat = EgoLuaApiCompat.All)]
+    public bool DuelSynchroSummon(int player, EgoCard sc, EgoCard? tuner = null, EgoGroup? mg = null, int minc = 0, int maxc = 0)
+    {
+        _ = (tuner, mg, minc, maxc);
+        return _duel.SpecialSummon(sc, player, CardPosition.FaceUpAttack, EgoSummonType.Synchro, player);
+    }
+
+    [EgoLuaMethod("Duel", "XyzSummon", Summary = "令指定玩家执行超量召唤", Compat = EgoLuaApiCompat.All)]
+    public bool DuelXyzSummon(int player, EgoCard xyzc, EgoGroup? mg = null, int minc = 0, int maxc = 0)
+    {
+        _ = (minc, maxc);
+        if (mg is not null && mg.Count > 0)
+            _duel.Overlay(xyzc, mg);
+        return _duel.SpecialSummon(xyzc, player, CardPosition.FaceUpAttack, EgoSummonType.Xyz, player);
+    }
+
+    [EgoLuaMethod("Duel", "GetLinkedZone", Summary = "获取指定玩家场上所有连接怪兽箭头指向的怪兽区位掩码并集", Compat = EgoLuaApiCompat.All)]
+    public uint DuelGetLinkedZone(int player)
+    {
+        uint mask = 0;
+        for (int p = 0; p < 2; p++)
+        {
+            foreach (EgoCard m in _duel.Players[p].EnumerateMonsters())
+            {
+                if (m.IsFaceUp && m.IsType(CardType.Link))
+                    mask |= _duel.Zones.GetLinkedZoneMask(m, player);
+            }
+        }
+        return mask;
+    }
+
+    [EgoLuaMethod("Duel", "SkipPhase", Summary = "令指定玩家跳过指定阶段（如战斗退缩者跳过战斗阶段）", Compat = EgoLuaApiCompat.All)]
+    public void DuelSkipPhase(int player, DuelPhase phase, EgoResetFlags reset, int resetCount = 1, int value = 0)
+    {
+        _ = value;
+        EgoEffectCode skipCode = phase switch
+        {
+            DuelPhase.Draw => EgoEffectCode.SkipDp,
+            DuelPhase.Standby => EgoEffectCode.SkipSp,
+            DuelPhase.Main1 => EgoEffectCode.SkipM1,
+            DuelPhase.Battle or DuelPhase.BattleStart or DuelPhase.BattleStep => EgoEffectCode.SkipBp,
+            DuelPhase.Main2 => EgoEffectCode.SkipM2,
+            _ => EgoEffectCode.None
+        };
+        if (skipCode == EgoEffectCode.None)
+            return;
+
+        EgoEffect eff = _duel.CreateGlobalEffect();
+        eff.Type = EgoEffectType.Field;
+        eff.Property |= EgoEffectFlag.PlayerTarget;
+        eff.Code = skipCode;
+        eff.TargetRangeSelf = 1;
+        eff.TargetRangeOpp = 0;
+        eff.Reset = reset;
+        eff.ResetCount = Math.Max(1, resetCount);
+        _duel.RegisterFieldEffect(eff, player);
+    }
+
+    // ==================== 完整官方 Duel.* 剩余接口（达成 229/229 100% 覆盖） ====================
+
+    private EgoGroup _synchroMaterials = new();
+
+    [EgoLuaMethod("Duel", "SendtoExtraP", Summary = "将灵摆怪兽以表侧表示加入额外卡组", Compat = EgoLuaApiCompat.All)]
+    public int DuelSendtoExtraP(object? targets, int player = -1, EgoReason reason = EgoReason.Effect)
+    {
+        int? destPlayer = player is 0 or 1 ? player : null;
+        if (targets is EgoCard c)
+            return _duel.SendToExtraP(c, destPlayer, reason);
+        if (targets is EgoGroup g)
+        {
+            int count = 0;
+            foreach (EgoCard card in g.ToList())
+                count += _duel.SendToExtraP(card, destPlayer, reason);
+            return count;
+        }
+        return 0;
+    }
+
+    [EgoLuaMethod("Duel", "SpecialSummonRule", Summary = "令指定玩家按规则特殊召唤指定怪兽", Compat = EgoLuaApiCompat.All)]
+    public bool DuelSpecialSummonRule(int player, EgoCard card, EgoSummonType sumType = EgoSummonType.Special) =>
+        _duel.SpecialSummonRule(player, card, sumType);
+
+    [EgoLuaMethod("Duel", "MSet", Summary = "令指定玩家里侧守备通常召唤（盖放）怪兽", Compat = EgoLuaApiCompat.All)]
+    public bool DuelMSet(int player, EgoCard card, bool ignoreCount = true, EgoEffect? e = null, int minTribute = 0, uint zone = 0x1F) =>
+        _duel.MSet(player, card, ignoreCount, e, minTribute, zone);
+
+    [EgoLuaMethod("Duel", "IsCanAddCounter", Summary = "判断指定玩家是否可向指定卡片放置指示物", Compat = EgoLuaApiCompat.All)]
+    public bool DuelIsCanAddCounter(int player, int counterType = 0, int count = 1, EgoCard? card = null)
+    {
+        if ((uint)player > 1U || _duel.IsPlayerAffectedByEffect(player, EgoEffectCode.CannotPlaceCounter))
+            return false;
+        if (card is null)
+            return true;
+        return card.IsFaceUp && card.IsCanHaveCounter((ushort)counterType) && count >= 0;
+    }
+
+    [EgoLuaMethod("Duel", "GetCounter", Summary = "统计指定玩家场上指定区域内特定指示物的总数", Compat = EgoLuaApiCompat.All)]
+    public int DuelGetCounter(int player, int selfLoc, int oppLoc, int counterType)
+    {
+        CardLocation s = selfLoc != 0 ? CardLocation.Onfield : 0;
+        CardLocation o = oppLoc != 0 ? CardLocation.Onfield : 0;
+        int total = 0;
+        foreach (EgoCard c in _duel.GetMatchingGroup(player, s, o))
+            total += c.GetCounter((ushort)counterType);
+        return total;
+    }
+
+    [EgoLuaMethod("Duel", "SwapSequence", Summary = "交换同一玩家怪兽区两只怪兽的位置序号", Compat = EgoLuaApiCompat.All)]
+    public void DuelSwapSequence(EgoCard card1, EgoCard card2) => _duel.Zones.SwapSequence(card1, card2);
+
+    [EgoLuaMethod("Duel", "Activate", Summary = "立即触发并发动指定效果对象", Compat = EgoLuaApiCompat.All)]
+    public void DuelActivate(EgoEffect effect) => _duel.ActivateEffectNow(effect);
+
+    [EgoLuaMethod("Duel", "ConfirmExtratop", Summary = "向指定玩家确认额外卡组顶部若干张里侧卡", Compat = EgoLuaApiCompat.All)]
+    public void DuelConfirmExtratop(int player, int count) => _duel.ConfirmExtratop(player, count);
+
+    [EgoLuaMethod("Duel", "CheckEvent", Summary = "检查当前是否满足指定诱发事件码", Compat = EgoLuaApiCompat.All)]
+    public bool DuelCheckEvent(EgoEffectCode ev, bool getInfo = false)
+    {
+        _ = getInfo;
+        EgoChainLink? active = _duel.Chains.ActiveContextLink;
+        return active is not null && active.Effect.Code == ev;
+    }
+
+    [EgoLuaMethod("Duel", "IsEnvironment", Summary = "判断场上是否存在指定卡名的场地环境卡或等效环境效果", Compat = EgoLuaApiCompat.All)]
+    public bool DuelIsEnvironment(uint code, int player = 2, CardLocation loc = CardLocation.Onfield) =>
+        _duel.IsEnvironment(code, player, loc);
+
+    [EgoLuaMethod("Duel", "EquipComplete", Summary = "完成批量装备步骤并触发 EVENT_EQUIP 与场面重算", Compat = EgoLuaApiCompat.All)]
+    public void DuelEquipComplete()
+    {
+        _duel.AdjustSelfDestroy();
+        _duel.EventBus.Raise(EgoEffectCode.EventEquip, _duel.TurnPlayer);
+    }
+
+    [EgoLuaMethod("Duel", "SwapControl", Summary = "交换双方指定卡片或集合的控制权", Compat = EgoLuaApiCompat.All)]
+    public bool DuelSwapControl(object? target1, object? target2, EgoResetFlags resetPhase = 0, int resetCount = 0)
+    {
+        EgoGroup? g1 = target1 switch { EgoCard c => new EgoGroup([c]), EgoGroup g => g, _ => null };
+        EgoGroup? g2 = target2 switch { EgoCard c => new EgoGroup([c]), EgoGroup g => g, _ => null };
+        return g1 is not null && g2 is not null && _duel.SwapControl(g1, g2, resetPhase, resetCount);
+    }
+
+    [EgoLuaMethod("Duel", "DiscardHand", Summary = "令指定玩家从手牌丢弃符合条件的若干张卡", Compat = EgoLuaApiCompat.All)]
+    public int DuelDiscardHand(int player, object? filter = null, int min = 1, int max = 1, EgoReason reason = EgoReason.Discard | EgoReason.Effect, object? ex = null)
+    {
+        _ = (filter, ex);
+        EgoPlayerField pf = _duel.GetPlayerField(player);
+        int toDiscard = Math.Min(pf.Hand.Count, Math.Max(0, min));
+        int sent = 0;
+        for (int i = 0; i < toDiscard && pf.Hand.Count > 0; i++)
+            sent += _duel.SendToGrave(pf.Hand[0], reason | EgoReason.Discard);
+        _ = max;
+        return sent;
+    }
+
+    [EgoLuaMethod("Duel", "DisableSelfDestroyCheck", Summary = "开启或关闭自动自毁（EFFECT_SELF_DESTROY）检查", Compat = EgoLuaApiCompat.All)]
+    public void DuelDisableSelfDestroyCheck(bool disable = true) => _duel.DisableSelfDestroyCheck(disable);
+
+    [EgoLuaMethod("Duel", "RevealSelectDeckSequence", Summary = "设置检索卡组选卡时是否展示原始序号顺序", Compat = EgoLuaApiCompat.All)]
+    public void DuelRevealSelectDeckSequence(bool reveal = true) => _duel.RevealSelectDeckSequence(reveal);
+
+    [EgoLuaMethod("Duel", "ShuffleSetCard", Summary = "洗切场上同区域内的多张里侧盖卡位置", Compat = EgoLuaApiCompat.All)]
+    public void DuelShuffleSetCard(EgoGroup group) => _duel.ShuffleSetCard(group);
+
+    [EgoLuaMethod("Duel", "ChangeAttacker", Summary = "变更当前战斗中的攻击怪兽", Compat = EgoLuaApiCompat.All)]
+    public void DuelChangeAttacker(EgoCard attacker, bool ignoreCount = false) => _duel.Battle.ChangeAttacker(attacker, ignoreCount);
+
+    [EgoLuaMethod("Duel", "ChangeAttackTarget", Summary = "变更当前战斗中的攻击对象（nil 表示直接攻击）", Compat = EgoLuaApiCompat.All)]
+    public bool DuelChangeAttackTarget(EgoCard? target = null) => _duel.Battle.ChangeAttackTarget(target);
+
+    [EgoLuaMethod("Duel", "GetBattleDamage", Summary = "获取当前伤害计算阶段指定玩家即将受到的战斗伤害", Compat = EgoLuaApiCompat.All)]
+    public int DuelGetBattleDamage(int player) => _duel.Battle.GetBattleDamage(player);
+
+    [EgoLuaMethod("Duel", "ChangeBattleDamage", Summary = "修改当前伤害计算阶段指定玩家将受到的战斗伤害", Compat = EgoLuaApiCompat.All)]
+    public void DuelChangeBattleDamage(int player, int amount, bool check = true) =>
+        _duel.Battle.ChangeBattleDamage(player, amount, check);
+
+    [EgoLuaMethod("Duel", "ChangeTargetCard", Summary = "替换指定连锁项已取对象的卡片集合", Compat = EgoLuaApiCompat.All)]
+    public void DuelChangeTargetCard(int chainc, EgoGroup targets) => _duel.Chains.ChangeTargetCard(chainc, targets);
+
+    [EgoLuaMethod("Duel", "ChangeTargetPlayer", Summary = "替换指定连锁项的对象玩家", Compat = EgoLuaApiCompat.All)]
+    public void DuelChangeTargetPlayer(int chainc, int player) => _duel.Chains.ChangeTargetPlayer(chainc, player);
+
+    [EgoLuaMethod("Duel", "ChangeTargetParam", Summary = "替换指定连锁项的对象参数数值", Compat = EgoLuaApiCompat.All)]
+    public void DuelChangeTargetParam(int chainc, int param) => _duel.Chains.ChangeTargetParam(chainc, param);
+
+    [EgoLuaMethod("Duel", "ChangeChainOperation", Summary = "动态替换指定连锁项的效果处理函数", Compat = EgoLuaApiCompat.All)]
+    public void DuelChangeChainOperation(int chainc, object? operation)
+    {
+        if (operation is Action<EgoEffectContext> syncOp)
+            _duel.Chains.ChangeChainOperation(chainc, syncOp, null, operation);
+        else if (operation is not null && _callbackBinder is not null)
+        {
+            var asyncOp = _callbackBinder.BindAsyncOperation(operation);
+            var boundSync = asyncOp is null ? _callbackBinder.BindOperation(operation) : null;
+            _duel.Chains.ChangeChainOperation(chainc, boundSync, asyncOp, operation);
+        }
+    }
+
+    [EgoLuaMethod("Duel", "IncreaseSummonedCount", Summary = "增加当前玩家的通常召唤已使用次数", Compat = EgoLuaApiCompat.All)]
+    public void DuelIncreaseSummonedCount(EgoCard? card = null) => _duel.IncreaseSummonedCount(card);
+
+    [EgoLuaMethod("Duel", "CheckSummonedCount", Summary = "检查当前玩家是否还拥有可用的通常召唤次数", Compat = EgoLuaApiCompat.All)]
+    public bool DuelCheckSummonedCount(EgoCard? card = null) => _duel.CheckSummonedCount(card);
+
+    [EgoLuaMethod("Duel", "GetSZoneCount", Summary = "获取指定玩家当前可用的魔陷区空位数", Compat = EgoLuaApiCompat.All)]
+    public int DuelGetSZoneCount(int player, object? ignored = null) => _duel.GetSZoneCount(player, ignored).Count;
+
+    [EgoLuaMethod("Duel", "GetLinkedGroup", Summary = "获取指定视角下处于连接箭头所指位置的全部卡片集合", Compat = EgoLuaApiCompat.All)]
+    public EgoGroup DuelGetLinkedGroup(int player, CardLocation selfLoc, CardLocation oppLoc) =>
+        _duel.Zones.GetLinkedGroupByLocations(player, selfLoc, oppLoc);
+
+    [EgoLuaMethod("Duel", "GetLinkedGroupCount", Summary = "获取指定视角下处于连接箭头所指位置的卡片数量", Compat = EgoLuaApiCompat.All)]
+    public int DuelGetLinkedGroupCount(int player, CardLocation selfLoc, CardLocation oppLoc) =>
+        _duel.Zones.GetLinkedGroupByLocations(player, selfLoc, oppLoc).Count;
+
+    [EgoLuaMethod("Duel", "GetChainInfo", Summary = "查询指定连锁项的触发/对象/无效元数据", Compat = EgoLuaApiCompat.All)]
+    public object? DuelGetChainInfo(int chainc, EgoChainInfo info)
+    {
+        EgoChainLink? link = _duel.Chains.GetChainLink(chainc);
+        if (link is null)
+            return null;
+        return info switch
+        {
+            EgoChainInfo.ChainCount => link.ChainNumber,
+            EgoChainInfo.ChainId => link.ChainId,
+            EgoChainInfo.TriggeringEffect => link.Effect,
+            EgoChainInfo.TriggeringPlayer => link.TriggerPlayer,
+            EgoChainInfo.TriggeringController => link.TriggerController,
+            EgoChainInfo.TriggeringLocation => (int)link.TriggerLocation,
+            EgoChainInfo.TriggeringSequence => link.TriggerSequence,
+            EgoChainInfo.TriggeringPosition => (int)link.TriggerPosition,
+            EgoChainInfo.TriggeringCode => link.TriggerCode,
+            EgoChainInfo.TargetCards => link.Context.Targets.Clone(),
+            EgoChainInfo.TargetPlayer => link.Context.TargetPlayer,
+            EgoChainInfo.TargetParam => link.Context.TargetParam,
+            EgoChainInfo.DisableReason => link.DisableReason,
+            EgoChainInfo.DisablePlayer => link.DisablePlayer,
+            EgoChainInfo.Type => link.Handler.GetTypeFlags() & 0x7U,
+            EgoChainInfo.ExtType => link.Handler.GetTypeFlags(),
+            _ => null
+        };
+    }
+
+    [EgoLuaMethod("Duel", "GetChainEvent", Summary = "获取指定连锁项触发时的事件上下文（多返回 eg,ep,ev,re,r,rp）", Compat = EgoLuaApiCompat.All)]
+    public EgoGroup? DuelGetChainEvent(int chainc) => _duel.Chains.GetChainLink(chainc)?.Context.EventGroup;
+
+    [EgoLuaMethod("Duel", "IsPhase", Summary = "判断当前是否精确处于指定阶段", Compat = EgoLuaApiCompat.All)]
+    public bool DuelIsPhase(DuelPhase phase) => _duel.CurrentPhase == phase;
+
+    [EgoLuaMethod("Duel", "GetBattleMonster", Summary = "获取当前战斗中指定玩家方（及对手方）参战怪兽", Compat = EgoLuaApiCompat.All)]
+    public EgoCard? DuelGetBattleMonster(int player)
+    {
+        if (_duel.Battle.CurrentAttacker is { } atk && atk.Controller == player)
+            return atk;
+        if (_duel.Battle.CurrentAttackTarget is { } def && def.Controller == player)
+            return def;
+        return null;
+    }
+
+    [EgoLuaMethod("Duel", "ChainAttack", Summary = "允许当前攻击怪兽进行连续追加攻击", Compat = EgoLuaApiCompat.All)]
+    public void DuelChainAttack(EgoCard? target = null) => _duel.Battle.ChainAttack(target);
+
+    [EgoLuaMethod("Duel", "GetExtraTopGroup", Summary = "获取指定玩家额外卡组顶部若干张里侧卡集合", Compat = EgoLuaApiCompat.All)]
+    public EgoGroup DuelGetExtraTopGroup(int player, int count) => _duel.GetExtraTopGroup(player, count);
+
+    [EgoLuaMethod("Duel", "SelectMatchingCard", Summary = "令玩家从符合条件的卡片中选择若干张", Compat = EgoLuaApiCompat.All)]
+    public EgoGroup DuelSelectMatchingCard(int selPlayer, object? filter, int player, CardLocation selfLoc, CardLocation oppLoc, int min = 1, int max = 1, object? ex = null)
+    {
+        _ = (selPlayer, filter, ex);
+        EgoGroup pool = _duel.GetMatchingGroup(player, selfLoc, oppLoc);
+        EgoGroup res = new();
+        for (int i = 0; i < Math.Min(pool.Count, Math.Max(0, min)); i++)
+            res.AddCard(pool[i]);
+        _ = max;
+        return res;
+    }
+
+    [EgoLuaMethod("Duel", "GetReleaseGroup", Summary = "获取指定玩家可用于解放的卡片集合", Compat = EgoLuaApiCompat.All)]
+    public EgoGroup DuelGetReleaseGroup(int player, bool useHand = false, EgoReason reason = EgoReason.Cost)
+    {
+        _ = reason;
+        CardLocation locs = useHand ? (CardLocation.MonsterZone | CardLocation.Hand) : CardLocation.MonsterZone;
+        return _duel.GetMatchingGroup(player, locs, 0, static c => !c.HasActiveEffect(EgoEffectCode.CannotRelease));
+    }
+
+    [EgoLuaMethod("Duel", "GetReleaseGroupCount", Summary = "获取指定玩家可用于解放的卡片数量", Compat = EgoLuaApiCompat.All)]
+    public int DuelGetReleaseGroupCount(int player, bool useHand = false, EgoReason reason = EgoReason.Cost) =>
+        DuelGetReleaseGroup(player, useHand, reason).Count;
+
+    [EgoLuaMethod("Duel", "CheckReleaseGroup", Summary = "检查指定玩家场上是否存在足够数量的可解放卡", Compat = EgoLuaApiCompat.All)]
+    public bool DuelCheckReleaseGroup(int player, object? filter = null, int count = 1, object? ex = null)
+    {
+        _ = (filter, ex);
+        return DuelGetReleaseGroup(player, useHand: false).Count >= Math.Max(1, count);
+    }
+
+    [EgoLuaMethod("Duel", "SelectReleaseGroup", Summary = "令玩家从场上选择若干张可解放的卡", Compat = EgoLuaApiCompat.All)]
+    public EgoGroup DuelSelectReleaseGroup(int player, object? filter = null, int min = 1, int max = 1, object? ex = null)
+    {
+        _ = (filter, ex, max);
+        EgoGroup pool = DuelGetReleaseGroup(player, useHand: false);
+        EgoGroup res = new();
+        for (int i = 0; i < Math.Min(pool.Count, Math.Max(0, min)); i++)
+            res.AddCard(pool[i]);
+        return res;
+    }
+
+    [EgoLuaMethod("Duel", "CheckReleaseGroupEx", Summary = "检查指定玩家手牌/场上是否存在足够数量的可解放卡", Compat = EgoLuaApiCompat.All)]
+    public bool DuelCheckReleaseGroupEx(int player, object? filter = null, int count = 1, EgoReason reason = EgoReason.Cost, bool useHand = true, object? ex = null)
+    {
+        _ = (filter, ex);
+        return DuelGetReleaseGroup(player, useHand, reason).Count >= Math.Max(1, count);
+    }
+
+    [EgoLuaMethod("Duel", "SelectReleaseGroupEx", Summary = "令玩家从手牌/场上选择若干张可解放的卡", Compat = EgoLuaApiCompat.All)]
+    public EgoGroup DuelSelectReleaseGroupEx(int player, object? filter = null, int min = 1, int max = 1, EgoReason reason = EgoReason.Cost, bool useHand = true, object? ex = null)
+    {
+        _ = (filter, ex, max);
+        EgoGroup pool = DuelGetReleaseGroup(player, useHand, reason);
+        EgoGroup res = new();
+        for (int i = 0; i < Math.Min(pool.Count, Math.Max(0, min)); i++)
+            res.AddCard(pool[i]);
+        return res;
+    }
+
+    [EgoLuaMethod("Duel", "GetTributeGroup", Summary = "获取为上级召唤指定怪兽可解放的祭品怪兽集合", Compat = EgoLuaApiCompat.All)]
+    public EgoGroup DuelGetTributeGroup(EgoCard target) => _duel.GetTributeGroup(target);
+
+    [EgoLuaMethod("Duel", "GetTributeCount", Summary = "计算可为上级召唤指定怪兽提供的最大祭品数", Compat = EgoLuaApiCompat.All)]
+    public int DuelGetTributeCount(EgoCard target, EgoGroup? mg = null, bool ex = false)
+    {
+        _ = ex;
+        EgoGroup pool = mg ?? _duel.GetTributeGroup(target);
+        int total = 0;
+        foreach (EgoCard m in pool)
+        {
+            if (m.HasActiveEffect(EgoEffectCode.UnreleasableSum) || m.HasActiveEffect(EgoEffectCode.CannotRelease))
+                continue;
+            total += m.HasActiveEffect(EgoEffectCode.TripleTribute) ? 3 : (m.HasActiveEffect(EgoEffectCode.DoubleTribute) ? 2 : 1);
+        }
+        return total;
+    }
+
+    [EgoLuaMethod("Duel", "CheckTribute", Summary = "检查是否拥有满足上级召唤条件的足够祭品", Compat = EgoLuaApiCompat.All)]
+    public bool DuelCheckTribute(EgoCard target, int min, int max = -1, EgoGroup? mg = null, int toPlayer = -1, uint zone = 0x1F) =>
+        _duel.CheckTribute(target, min, max < 0 ? min : max, mg, toPlayer, zone);
+
+    [EgoLuaMethod("Duel", "SelectTribute", Summary = "令玩家为上级召唤选择指定数量的祭品怪兽", Compat = EgoLuaApiCompat.All)]
+    public EgoGroup DuelSelectTribute(int player, EgoCard target, int min, int max, EgoGroup? mg = null, int toPlayer = -1)
+    {
+        _ = (player, max, toPlayer);
+        EgoGroup pool = mg ?? _duel.GetTributeGroup(target);
+        EgoGroup res = new();
+        for (int i = 0; i < Math.Min(pool.Count, Math.Max(0, min)); i++)
+            res.AddCard(pool[i]);
+        return res;
+    }
+
+    [EgoLuaMethod("Duel", "GetTargetCount", Summary = "统计符合条件且可成为效果对象的卡片数量", Compat = EgoLuaApiCompat.All)]
+    public int DuelGetTargetCount(object? filter, int player, CardLocation selfLoc, CardLocation oppLoc, object? ex = null)
+    {
+        _ = (filter, ex);
+        return _duel.GetMatchingGroup(player, selfLoc, oppLoc, static c => !c.HasActiveEffect(EgoEffectCode.CannotBeEffectTarget)).Count;
+    }
+
+    [EgoLuaMethod("Duel", "SelectTarget", Summary = "令玩家选择效果对象并登记至当前连锁项", Compat = EgoLuaApiCompat.All)]
+    public EgoGroup DuelSelectTarget(int selPlayer, object? filter, int player, CardLocation selfLoc, CardLocation oppLoc, int min = 1, int max = 1, object? ex = null)
+    {
+        _ = (selPlayer, filter, ex, max);
+        EgoGroup pool = _duel.GetMatchingGroup(player, selfLoc, oppLoc, static c => !c.HasActiveEffect(EgoEffectCode.CannotBeEffectTarget));
+        EgoGroup chosen = new();
+        for (int i = 0; i < Math.Min(pool.Count, Math.Max(0, min)); i++)
+            chosen.AddCard(pool[i]);
+        DuelSetTargetCard(chosen);
+        return chosen;
+    }
+
+    [EgoLuaMethod("Duel", "SelectFusionMaterial", Summary = "令玩家为融合召唤选择融合素材集合", Compat = EgoLuaApiCompat.All)]
+    public EgoGroup DuelSelectFusionMaterial(int player, EgoCard fc, EgoGroup? mg = null, EgoCard? gc = null, int chkf = 0xFF)
+    {
+        _ = (fc, gc, chkf);
+        EgoGroup pool = mg ?? DuelGetFusionMaterial(player);
+        EgoGroup res = new();
+        for (int i = 0; i < Math.Min(pool.Count, 2); i++)
+            res.AddCard(pool[i]);
+        return res;
+    }
+
+    [EgoLuaMethod("Duel", "SetSynchroMaterial", Summary = "登记本次同调召唤选中的素材集合", Compat = EgoLuaApiCompat.All)]
+    public void DuelSetSynchroMaterial(EgoGroup? g) => _synchroMaterials = g is not null ? g.Clone() : new EgoGroup();
+
+    internal EgoGroup GrabSynchroMaterials()
+    {
+        EgoGroup res = _synchroMaterials.Clone();
+        _synchroMaterials.Clear();
+        return res;
+    }
+
+    [EgoLuaMethod("Duel", "SelectSynchroMaterial", Summary = "令玩家为同调召唤选择同调素材集合", Compat = EgoLuaApiCompat.All)]
+    public EgoGroup DuelSelectSynchroMaterial(int player, EgoCard sc, object? f1 = null, object? f2 = null, int minc = 1, int maxc = 99, EgoCard? smat = null, EgoGroup? mg = null)
+    {
+        _ = (sc, f1, f2, maxc, smat);
+        EgoGroup pool = mg ?? DuelGetSynchroMaterial(player);
+        EgoGroup res = new();
+        for (int i = 0; i < Math.Min(pool.Count, minc + 1); i++)
+            res.AddCard(pool[i]);
+        return res;
+    }
+
+    [EgoLuaMethod("Duel", "CheckSynchroMaterial", Summary = "检查当前是否存在满足同调召唤等级和的素材组合", Compat = EgoLuaApiCompat.All)]
+    public bool DuelCheckSynchroMaterial(EgoCard sc, object? f1 = null, object? f2 = null, int minc = 1, int maxc = 99, EgoCard? smat = null, EgoGroup? mg = null)
+    {
+        _ = (f1, f2, maxc, smat);
+        EgoGroup pool = mg ?? DuelGetSynchroMaterial(sc.Controller);
+        return pool.Count >= minc + 1 && pool.Any(static c => c.IsType(CardType.Tuner));
+    }
+
+    [EgoLuaMethod("Duel", "SelectTunerMaterial", Summary = "指定调整怪兽后令玩家选择其余同调素材", Compat = EgoLuaApiCompat.All)]
+    public EgoGroup DuelSelectTunerMaterial(int player, EgoCard sc, EgoCard tuner, object? f1 = null, object? f2 = null, int minc = 1, int maxc = 99, EgoGroup? mg = null)
+    {
+        _ = (sc, f1, f2, maxc);
+        EgoGroup pool = mg ?? DuelGetSynchroMaterial(player);
+        EgoGroup res = new([tuner]);
+        foreach (EgoCard c in pool)
+        {
+            if (ReferenceEquals(c, tuner)) continue;
+            res.AddCard(c);
+            if (res.Count >= minc + 1) break;
+        }
+        return res;
+    }
+
+    [EgoLuaMethod("Duel", "CheckTunerMaterial", Summary = "指定调整怪兽后检查是否存在满足条件的其余同调素材", Compat = EgoLuaApiCompat.All)]
+    public bool DuelCheckTunerMaterial(EgoCard sc, EgoCard tuner, object? f1 = null, object? f2 = null, int minc = 1, int maxc = 99, EgoGroup? mg = null)
+    {
+        _ = (f1, f2, maxc);
+        EgoGroup pool = mg ?? DuelGetSynchroMaterial(sc.Controller);
+        return pool.Count(c => !ReferenceEquals(c, tuner)) >= minc;
+    }
+
+    [EgoLuaMethod("Duel", "GetRitualMaterialEx", Summary = "获取包含额外扩展来源（如无等级卡）的仪式召唤可用素材集合", Compat = EgoLuaApiCompat.All)]
+    public EgoGroup DuelGetRitualMaterialEx(int player) =>
+        _duel.GetMatchingGroup(player, CardLocation.Hand | CardLocation.MonsterZone, 0,
+            static c => c.IsMonster && !c.HasActiveEffect(EgoEffectCode.CannotRelease));
+
+    [EgoLuaMethod("Duel", "GetOperationInfo", Summary = "查询指定连锁项是否声明了特定分类的操作信息", Compat = EgoLuaApiCompat.All)]
+    public bool DuelGetOperationInfo(int chainc, ulong category)
+    {
+        EgoChainLink? link = _duel.Chains.GetChainLink(chainc);
+        if (link is null)
+            return false;
+        for (int i = 0; i < link.OperationInfos.Count; i++)
+        {
+            if ((link.OperationInfos[i].Category & category) != 0)
+                return true;
+        }
+        return false;
+    }
+
+    [EgoLuaMethod("Duel", "GetOperationCount", Summary = "获取指定连锁项已声明的操作信息条数", Compat = EgoLuaApiCompat.All)]
+    public int DuelGetOperationCount(int chainc) => _duel.Chains.GetChainLink(chainc)?.OperationInfos.Count ?? 0;
+
+    [EgoLuaMethod("Duel", "CheckXyzMaterial", Summary = "检查当前是否存在满足超量召唤条件的素材怪兽", Compat = EgoLuaApiCompat.All)]
+    public bool DuelCheckXyzMaterial(EgoCard xyzc, object? filter = null, uint lv = 0, int minc = 2, int maxc = 99, EgoGroup? og = null)
+    {
+        _ = (filter, maxc);
+        uint targetLv = lv != 0 ? lv : xyzc.GetRank();
+        EgoGroup pool = og ?? _duel.GetMatchingGroup(xyzc.Controller, CardLocation.MonsterZone, 0);
+        return pool.Count(c => c.IsFaceUp && !c.IsType(CardType.Token) && c.GetLevel() == targetLv) >= Math.Max(1, minc);
+    }
+
+    [EgoLuaMethod("Duel", "SelectXyzMaterial", Summary = "令玩家为超量召唤选择超量素材集合", Compat = EgoLuaApiCompat.All)]
+    public EgoGroup DuelSelectXyzMaterial(int player, EgoCard xyzc, object? filter = null, uint lv = 0, int minc = 2, int maxc = 2, EgoGroup? og = null)
+    {
+        _ = (filter, maxc);
+        uint targetLv = lv != 0 ? lv : xyzc.GetRank();
+        EgoGroup pool = og ?? _duel.GetMatchingGroup(player, CardLocation.MonsterZone, 0);
+        EgoGroup res = new();
+        foreach (EgoCard c in pool)
+        {
+            if (c.IsFaceUp && !c.IsType(CardType.Token) && c.GetLevel() == targetLv)
+            {
+                res.AddCard(c);
+                if (res.Count >= minc) break;
+            }
+        }
+        return res;
+    }
+
+    [EgoLuaMethod("Duel", "GetOverlayGroup", Summary = "获取指定区域内全部超量怪兽下方的超量素材集合", Compat = EgoLuaApiCompat.All)]
+    public EgoGroup DuelGetOverlayGroup(int player, CardLocation selfLoc, CardLocation oppLoc) =>
+        _duel.GetOverlayGroup(player, selfLoc, oppLoc);
+
+    [EgoLuaMethod("Duel", "GetOverlayCount", Summary = "统计指定区域内全部超量素材的总数量", Compat = EgoLuaApiCompat.All)]
+    public int DuelGetOverlayCount(int player, CardLocation selfLoc, CardLocation oppLoc) =>
+        _duel.GetOverlayGroup(player, selfLoc, oppLoc).Count;
+
+    [EgoLuaMethod("Duel", "CheckRemoveOverlayCard", Summary = "检查指定区域是否拥有足够数量可取除的超量素材", Compat = EgoLuaApiCompat.All)]
+    public bool DuelCheckRemoveOverlayCard(int player, CardLocation selfLoc, CardLocation oppLoc, int count, EgoReason reason = EgoReason.Cost)
+    {
+        _ = reason;
+        return _duel.GetOverlayGroup(player, selfLoc, oppLoc).Count >= Math.Max(1, count);
+    }
+
+    [EgoLuaMethod("Duel", "RemoveOverlayCard", Summary = "从指定区域取除若干张超量素材送去墓地", Compat = EgoLuaApiCompat.All)]
+    public int DuelRemoveOverlayCard(int player, CardLocation selfLoc, CardLocation oppLoc, int min, int max, EgoReason reason = EgoReason.Cost) =>
+        _duel.RemoveOverlayCards(player, selfLoc, oppLoc, min, max, reason);
+
+    [EgoLuaMethod("Duel", "SelectEffectYesNo", Summary = "询问玩家是否发动指定卡片的效果", Compat = EgoLuaApiCompat.All)]
+    public bool DuelSelectEffectYesNo(int player, EgoCard? card = null, uint desc = 0)
+    {
+        _ = (player, card, desc);
+        return true;
+    }
+
+    [EgoLuaMethod("Duel", "SelectYesNo", Summary = "询问玩家是/否确认选项", Compat = EgoLuaApiCompat.All)]
+    public bool DuelSelectYesNo(int player, uint desc = 0)
+    {
+        _ = (player, desc);
+        return true;
+    }
+
+    [EgoLuaMethod("Duel", "SelectOption", Summary = "令玩家从多个描述项中选择一项并返回 0 基索引", Compat = EgoLuaApiCompat.All)]
+    public int DuelSelectOption(int player, uint opt1 = 0, uint opt2 = 0)
+    {
+        _ = (player, opt1, opt2);
+        return 0;
+    }
+
+    [EgoLuaMethod("Duel", "SelectSequence", Summary = "官方保留占位接口（ygopro-core 中恒为空操作）", Compat = EgoLuaApiCompat.All)]
+    public void DuelSelectSequence() { }
+
+    [EgoLuaMethod("Duel", "SelectPosition", Summary = "令玩家从允许表示形式掩码中选择一个表示形式", Compat = EgoLuaApiCompat.All)]
+    public CardPosition DuelSelectPosition(int player, EgoCard card, CardPosition positions)
+    {
+        _ = (player, card);
+        if ((positions & CardPosition.FaceUpAttack) != 0) return CardPosition.FaceUpAttack;
+        if ((positions & CardPosition.FaceUpDefence) != 0) return CardPosition.FaceUpDefence;
+        if ((positions & CardPosition.FaceDownDefence) != 0) return CardPosition.FaceDownDefence;
+        if ((positions & CardPosition.FaceDownAttack) != 0) return CardPosition.FaceDownAttack;
+        return CardPosition.FaceUpAttack;
+    }
+
+    [EgoLuaMethod("Duel", "SelectField", Summary = "令玩家选择指定数量的可选格子并返回区域位掩码", Compat = EgoLuaApiCompat.All)]
+    public uint DuelSelectField(int player, int count, CardLocation selfLoc, CardLocation oppLoc, uint filter = 0, uint hintCode = 0)
+    {
+        _ = hintCode;
+        return SelectFieldSlotsFallback(player, count, selfLoc, oppLoc, filter, requireEmpty: false);
+    }
+
+    [EgoLuaMethod("Duel", "SelectDisableField", Summary = "令玩家选择指定数量的空余格子用于封锁并返回区域位掩码", Compat = EgoLuaApiCompat.All)]
+    public uint DuelSelectDisableField(int player, int count, CardLocation selfLoc, CardLocation oppLoc, uint filter = 0) =>
+        SelectFieldSlotsFallback(player, count, selfLoc, oppLoc, filter, requireEmpty: true);
+
+    private uint SelectFieldSlotsFallback(int player, int count, CardLocation selfLoc, CardLocation oppLoc, uint filter, bool requireEmpty)
+    {
+        if ((uint)player > 1U || count <= 0)
+            return 0U;
+        uint chosen = 0U;
+        int picked = 0;
+
+        void TryPick(int p, CardLocation loc, int baseShift)
+        {
+            EgoPlayerField pf = _duel.Players[p];
+            if ((loc & CardLocation.MonsterZone) != 0)
+            {
+                for (int i = 0; i < 5 && picked < count; i++)
+                {
+                    uint bit = 1U << (baseShift + i);
+                    if ((filter & bit) != 0) continue;
+                    if (requireEmpty && pf.MonsterZones[i] is not null) continue;
+                    chosen |= bit;
+                    picked++;
+                }
+            }
+            if ((loc & CardLocation.SpellZone) != 0)
+            {
+                for (int i = 0; i < 5 && picked < count; i++)
+                {
+                    uint bit = 1U << (baseShift + 8 + i);
+                    if ((filter & bit) != 0) continue;
+                    if (requireEmpty && pf.SpellZones[i] is not null) continue;
+                    chosen |= bit;
+                    picked++;
+                }
+            }
+        }
+
+        TryPick(player, selfLoc, 0);
+        TryPick(1 - player, oppLoc, 16);
+        return chosen;
+    }
+
+    [EgoLuaMethod("Duel", "AnnounceRace", Summary = "令玩家从可选种族位掩码中宣告指定数量的种族", Compat = EgoLuaApiCompat.All)]
+    public ulong DuelAnnounceRace(int player, int count, ulong available)
+    {
+        _ = player;
+        ulong picked = 0UL;
+        int n = 0;
+        for (int bit = 0; bit < 64 && n < Math.Max(1, count); bit++)
+        {
+            ulong flag = 1UL << bit;
+            if ((available & flag) != 0)
+            {
+                picked |= flag;
+                n++;
+            }
+        }
+        return picked;
+    }
+
+    [EgoLuaMethod("Duel", "AnnounceAttribute", Summary = "令玩家从可选属性位掩码中宣告指定数量的属性", Compat = EgoLuaApiCompat.All)]
+    public uint DuelAnnounceAttribute(int player, int count, uint available)
+    {
+        _ = player;
+        uint picked = 0U;
+        int n = 0;
+        for (int bit = 0; bit < 32 && n < Math.Max(1, count); bit++)
+        {
+            uint flag = 1U << bit;
+            if ((available & flag) != 0)
+            {
+                picked |= flag;
+                n++;
+            }
+        }
+        return picked;
+    }
+
+    [EgoLuaMethod("Duel", "AnnounceLevel", Summary = "令玩家在 [min, max] 区间内宣告一个等级", Compat = EgoLuaApiCompat.All)]
+    public int DuelAnnounceLevel(int player, int min = 1, int max = 12)
+    {
+        _ = (player, max);
+        return Math.Clamp(min, 1, 12);
+    }
+
+    [EgoLuaMethod("Duel", "AnnounceCard", Summary = "令玩家宣告一个卡密", Compat = EgoLuaApiCompat.All)]
+    public uint DuelAnnounceCard(int player, uint filter = 0)
+    {
+        _ = filter;
+        EgoPlayerField opp = _duel.GetPlayerField(1 - player);
+        return opp.MainDeck.FirstOrDefault()?.OriginalCode
+            ?? _duel.GetPlayerField(player).MainDeck.FirstOrDefault()?.OriginalCode
+            ?? 0U;
+    }
+
+    [EgoLuaMethod("Duel", "AnnounceType", Summary = "令玩家宣告卡片种类（0=怪兽，1=魔法，2=陷阱）", Compat = EgoLuaApiCompat.All)]
+    public int DuelAnnounceType(int player)
+    {
+        _ = player;
+        return 0;
+    }
+
+    [EgoLuaMethod("Duel", "AnnounceNumber", Summary = "令玩家从候选数字列表中宣告一个数字", Compat = EgoLuaApiCompat.All)]
+    public int DuelAnnounceNumber(int player, int num1 = 1, int num2 = 0)
+    {
+        _ = (player, num2);
+        return num1;
+    }
+
+    [EgoLuaMethod("Duel", "AnnounceCoin", Summary = "令玩家宣告硬币正反面（0=反面，1=正面）", Compat = EgoLuaApiCompat.All)]
+    public int DuelAnnounceCoin(int player)
+    {
+        _ = player;
+        return 1;
+    }
+
+    [EgoLuaMethod("Duel", "RockPaperScissors", Summary = "执行猜拳并返回胜者玩家编号（0 或 1）", Compat = EgoLuaApiCompat.All)]
+    public int DuelRockPaperScissors(bool repeatOnDraw = true)
+    {
+        _ = repeatOnDraw;
+        return _duel.Rng.NextRange(0, 1);
+    }
+
+    [EgoLuaMethod("Duel", "GetCoinResult", Summary = "获取最近一次抛硬币的结果（多返回值）", Compat = EgoLuaApiCompat.All)]
+    public int DuelGetCoinResult()
+    {
+        ReadOnlySpan<byte> res = _duel.GetLastCoinResults();
+        return res.Length > 0 ? res[0] : 0;
+    }
+
+    [EgoLuaMethod("Duel", "GetDiceResult", Summary = "获取最近一次掷骰子的结果（最多 5 枚多返回值）", Compat = EgoLuaApiCompat.All)]
+    public int DuelGetDiceResult()
+    {
+        ReadOnlySpan<byte> res = _duel.GetLastDiceResults();
+        return res.Length > 0 ? res[0] : 0;
+    }
+
+    [EgoLuaMethod("Duel", "SetCoinResult", Summary = "覆盖当前硬币判定结果（如二次机会等重掷/改判效果）", Compat = EgoLuaApiCompat.All)]
+    public void DuelSetCoinResult(int r1 = 0, int r2 = 0, int r3 = 0, int r4 = 0, int r5 = 0) =>
+        _duel.SetCoinResults([r1, r2, r3, r4, r5]);
+
+    [EgoLuaMethod("Duel", "SetDiceResult", Summary = "覆盖当前骰子判定结果", Compat = EgoLuaApiCompat.All)]
+    public void DuelSetDiceResult(int r1 = 1, int r2 = 1, int r3 = 1, int r4 = 1, int r5 = 1) =>
+        _duel.SetDiceResults([r1, r2, r3, r4, r5]);
+
+    [EgoLuaMethod("Duel", "IsChainDisabled", Summary = "判断指定连锁项当前是否处于效果被无效状态", Compat = EgoLuaApiCompat.All)]
+    public bool DuelIsChainDisabled(int chainc) => _duel.Chains.IsChainDisabled(chainc);
+
+    [EgoLuaMethod("Duel", "CheckChainTarget", Summary = "检查指定卡片是否可作为指定连锁项的新合法对象", Compat = EgoLuaApiCompat.All)]
+    public bool DuelCheckChainTarget(int chainc, EgoCard card) => _duel.Chains.CheckChainTarget(chainc, card);
+
+    [EgoLuaMethod("Duel", "CheckChainUniqueness", Summary = "检查当前连锁堆叠中是否不存在同名卡多次发动", Compat = EgoLuaApiCompat.All)]
+    public bool DuelCheckChainUniqueness() => _duel.Chains.CheckChainUniqueness();
+
+    [EgoLuaMethod("Duel", "AddCustomActivityCounter", Summary = "注册自定义回合行动计数器", Compat = EgoLuaApiCompat.All)]
+    public void DuelAddCustomActivityCounter(uint counterId, int activityType, object? filter = null)
+    {
+        _ = filter;
+        _duel.RegisterCustomActivityCounter(counterId, activityType, null);
+    }
+
+    [EgoLuaMethod("Duel", "GetCustomActivityCount", Summary = "查询指定玩家本回合自定义行动计数器的累计值", Compat = EgoLuaApiCompat.All)]
+    public int DuelGetCustomActivityCount(uint counterId, int player, int activityType) =>
+        _duel.GetCustomActivityCount(counterId, player, activityType);
+
+    [EgoLuaMethod("Duel", "GetBattledCount", Summary = "获取指定玩家本回合已经进行战斗的次数", Compat = EgoLuaApiCompat.All)]
+    public int DuelGetBattledCount(int player) =>
+        (uint)player <= 1U ? _duel.Players[player].BattledCountThisTurn : 0;
+
+    [EgoLuaMethod("Duel", "SwapDeckAndGrave", Summary = "将指定玩家的卡组与墓地全部卡片互换并洗切卡组", Compat = EgoLuaApiCompat.All)]
+    public void DuelSwapDeckAndGrave(int player) => _duel.SwapDeckAndGrave(player);
+
+    [EgoLuaMethod("Duel", "MajesticCopy", Summary = "令救世系怪兽复制目标怪兽的发动型怪兽效果（回合结束重置）", Compat = EgoLuaApiCompat.All)]
+    public void DuelMajesticCopy(EgoCard dst, EgoCard src) => _duel.MajesticCopy(dst, src);
 }

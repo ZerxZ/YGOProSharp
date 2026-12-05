@@ -6,7 +6,9 @@ public readonly record struct EgoRuleEvent(
     EgoEffectCode Code,
     int TriggerPlayer,
     EgoCard? SubjectCard,
-    EgoReason Reason);
+    EgoReason Reason,
+    EgoEffect? ReasonEffect = null,
+    int ReasonPlayer = 0);
 
 /// <summary>
 /// 规则级事件总线：收集召唤成功、反转、送墓、破坏、攻击宣言等规则事件，
@@ -18,11 +20,20 @@ internal sealed class EgoEventBus(EgoDuel duel)
 
     public bool HasPendingEvents => _pendingEvents.Count > 0;
 
-    public void Raise(EgoEffectCode code, int triggerPlayer, EgoCard? subjectCard = null, EgoReason reason = EgoReason.None)
+    public void Raise(
+        EgoEffectCode code,
+        int triggerPlayer,
+        EgoCard? subjectCard = null,
+        EgoReason reason = EgoReason.None,
+        EgoEffect? reasonEffect = null,
+        int? reasonPlayer = null)
     {
         if (duel.IsEnded)
             return;
-        _pendingEvents.Enqueue(new EgoRuleEvent(code, triggerPlayer, subjectCard, reason));
+        EgoChainLink? activeLink = duel.Chains.ActiveContextLink;
+        EgoEffect? resolvedEffect = reasonEffect ?? activeLink?.Effect ?? subjectCard?.ReasonEffect;
+        int resolvedReasonPlayer = reasonPlayer ?? activeLink?.TriggerPlayer ?? subjectCard?.ReasonPlayer ?? triggerPlayer;
+        _pendingEvents.Enqueue(new EgoRuleEvent(code, triggerPlayer, subjectCard, reason, resolvedEffect, resolvedReasonPlayer));
     }
 
     public void Clear() => _pendingEvents.Clear();
@@ -41,7 +52,7 @@ internal sealed class EgoEventBus(EgoDuel duel)
 
         // 回合玩家优先（SEGOC 基本顺序）
         int[] playerOrder = [duel.TurnPlayer, 1 - duel.TurnPlayer];
-        List<(int Player, EgoEffect Effect, bool IsForced, EgoGroup EventGroup, int EventPlayer, EgoReason Reason)> candidates = [];
+        List<(int Player, EgoEffect Effect, bool IsForced, EgoTriggerEventContext TriggerCtx)> candidates = [];
 
         foreach (int player in playerOrder)
         {
@@ -67,6 +78,8 @@ internal sealed class EgoEventBus(EgoDuel duel)
                     EgoGroup matchedGroup = new();
                     int matchedEventPlayer = player;
                     EgoReason matchedReason = EgoReason.None;
+                    EgoEffect? matchedReasonEffect = null;
+                    int matchedReasonPlayer = player;
                     bool matched = false;
 
                     foreach (EgoRuleEvent ev in batch)
@@ -82,16 +95,20 @@ internal sealed class EgoEventBus(EgoDuel duel)
                             matchedGroup.AddCard(ev.SubjectCard);
                         matchedEventPlayer = ev.TriggerPlayer;
                         matchedReason = ev.Reason;
+                        if (ev.ReasonEffect is not null)
+                            matchedReasonEffect = ev.ReasonEffect;
+                        matchedReasonPlayer = ev.ReasonPlayer;
                         matched = true;
                     }
 
                     if (!matched)
                         continue;
 
-                    if (!duel.Chains.CanTriggerEffect(player, card, eff, matchedGroup, matchedEventPlayer, matchedReason))
+                    EgoTriggerEventContext triggerCtx = new(matchedGroup, matchedEventPlayer, 0, matchedReasonEffect, matchedReason, matchedReasonPlayer);
+                    if (!duel.Chains.CanTriggerEffect(player, card, eff, triggerCtx))
                         continue;
 
-                    candidates.Add((player, eff, isForced, matchedGroup, matchedEventPlayer, matchedReason));
+                    candidates.Add((player, eff, isForced, triggerCtx));
                 }
             }
         }
@@ -103,13 +120,22 @@ internal sealed class EgoEventBus(EgoDuel duel)
         var forced = candidates.FirstOrDefault(static c => c.IsForced);
         if (forced.Effect is not null)
         {
-            duel.Chains.BeginActivateEffect(forced.Effect, forced.Player, continuation, fallbackPrompt: null, forced.EventGroup, forced.EventPlayer, forced.Reason);
+            duel.Chains.BeginActivateEffect(forced.Effect, forced.Player, continuation, fallbackPrompt: null, forced.TriggerCtx);
             return true;
         }
 
         int promptPlayer = candidates[0].Player;
-        List<EgoEffect> playerEffects = [.. candidates.Where(c => c.Player == promptPlayer).Select(static c => c.Effect)];
-        duel.IssuePrompt(new EgoChainPrompt(promptPlayer, playerEffects, continuation));
+        List<EgoEffect> playerEffects = [];
+        List<EgoTriggerEventContext> playerTriggerCtxs = [];
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            if (candidates[i].Player == promptPlayer)
+            {
+                playerEffects.Add(candidates[i].Effect);
+                playerTriggerCtxs.Add(candidates[i].TriggerCtx);
+            }
+        }
+        duel.IssuePrompt(new EgoChainPrompt(promptPlayer, playerEffects, continuation, playerTriggerCtxs));
         return true;
     }
 }

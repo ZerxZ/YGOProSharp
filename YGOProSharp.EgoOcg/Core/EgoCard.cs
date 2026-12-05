@@ -43,6 +43,19 @@ public sealed class EgoCard
     public CardLocation PreviousLocation { get; set; }
     public int PreviousSequence { get; set; }
     public CardPosition PreviousPosition { get; set; }
+    public bool IsInPendulumZone { get; set; }
+    public bool PreviousInPendulumZone { get; set; }
+    public uint PreviousCodeOnField { get; set; }
+    public uint PreviousTypeOnField { get; set; }
+    public uint PreviousCardTypeOnField { get; set; }
+    public uint PreviousLevelOnField { get; set; }
+    public uint PreviousRankOnField { get; set; }
+    public uint PreviousAttributeOnField { get; set; }
+    public ulong PreviousRaceOnField { get; set; }
+    public int PreviousAttackOnField { get; set; }
+    public int PreviousDefenseOnField { get; set; }
+    public int PreviousOverlayCountOnField { get; set; }
+    public CardLocation Destination { get; set; }
 
     public EgoCardStatus Status { get; set; }
     public EgoSummonType SummonType { get; set; }
@@ -52,18 +65,30 @@ public sealed class EgoCard
     public int AttackedCount { get; set; }
     public bool PositionChangedThisTurn { get; set; }
     public bool AnnouncedAttackThisTurn { get; set; }
+    public bool DirectAttackedThisTurn { get; set; }
+    public bool IsReversedInDeck { get; set; }
     public bool ReviveLimitEnabled { get; set; }
+    public uint SpSummonOnceCode { get; set; }
+    public uint AddedMonsterAttributeType { get; set; }
 
     public EgoCard? EquipTarget { get; set; }
+    public EgoCard? PreviousEquipTarget { get; set; }
     public List<EgoCard> EquipCards { get; } = [];
     public EgoCard? OverlayTarget { get; set; }
     public EgoCard? BattleTarget { get; set; }
+    public List<EgoCard> AttackedCards { get; } = [];
+    public List<EgoCard> BattledCards { get; } = [];
     public List<EgoCard> TargetCards { get; } = [];
     /// <summary>指向本卡的持续取对象卡列表（双向图，与 <see cref="TargetCards"/> 互为反向边）。</summary>
     public List<EgoCard> OwnerTargetCards { get; } = [];
     public List<EgoCard> XyzMaterials { get; } = [];
+    /// <summary>通过 <c>Card.SetMaterial(g)</c> 登记的融合/同调/超量/连接/仪式素材。</summary>
+    public List<EgoCard> SummonMaterials { get; } = [];
     public Dictionary<ushort, ushort> Counters { get; } = [];
     public HashSet<ushort> CounterPermits { get; } = [];
+    public Dictionary<ushort, int> CounterLimits { get; } = [];
+    public Dictionary<EgoCard, EgoResetFlags> CardRelations { get; } = new(ReferenceEqualityComparer.Instance);
+    public HashSet<EgoEffect> EffectRelations { get; } = new(ReferenceEqualityComparer.Instance);
     public List<EgoEffect> Effects { get; } = [];
     public List<EgoFlagEffect> FlagEffects { get; } = [];
     /// <summary>每张卡独立卡背/卡套元数据（对应 EDOPro <c>Card.Cover</c> / <c>QUERY_COVER</c>）。</summary>
@@ -141,11 +166,8 @@ public sealed class EgoCard
             return unchecked((uint)assumed);
 
         uint code = Data.Code;
-        foreach (EgoEffect eff in EnumerateAppliedEffects())
-        {
-            if (eff.Code == EgoEffectCode.ChangeCode)
-                code = unchecked((uint)eff.EvaluateIntValue(this));
-        }
+        foreach (EgoEffect eff in EnumerateAppliedEffects(exactCode: EgoEffectCode.ChangeCode))
+            code = unchecked((uint)eff.EvaluateIntValue(this));
         return code;
     }
 
@@ -155,9 +177,9 @@ public sealed class EgoCard
             return unchecked((uint)assumed) == code;
 
         bool removed = false;
-        foreach (EgoEffect eff in EnumerateAppliedEffects())
+        foreach (EgoEffect eff in EnumerateAppliedEffects(exactCode: EgoEffectCode.RemoveCode))
         {
-            if (eff.Code == EgoEffectCode.RemoveCode && unchecked((uint)eff.EvaluateIntValue(this)) == code)
+            if (unchecked((uint)eff.EvaluateIntValue(this)) == code)
                 removed = true;
         }
         if (removed)
@@ -165,9 +187,9 @@ public sealed class EgoCard
 
         if (GetCode() == code || (Data.Alias != 0 && Data.Alias == code))
             return true;
-        foreach (EgoEffect eff in EnumerateAppliedEffects())
+        foreach (EgoEffect eff in EnumerateAppliedEffects(exactCode: EgoEffectCode.AddCode))
         {
-            if (eff.Code == EgoEffectCode.AddCode && unchecked((uint)eff.EvaluateIntValue(this)) == code)
+            if (unchecked((uint)eff.EvaluateIntValue(this)) == code)
                 return true;
         }
         return false;
@@ -178,8 +200,14 @@ public sealed class EgoCard
         if (TryGetAssumeProperty(EgoAssumeProperty.Type, out ulong assumed))
             return unchecked((uint)assumed);
 
+        // 对齐 ygopro-core card.cpp:609：位于灵摆区时视为「灵摆 + 魔法」
+        if (Location == CardLocation.SpellZone && IsInPendulumZone)
+            return (uint)(CardType.Pendulum | CardType.Spell);
+
         uint type = Data.Type;
-        foreach (EgoEffect eff in EnumerateAppliedEffects())
+        if (AddedMonsterAttributeType != 0)
+            type |= AddedMonsterAttributeType | (uint)CardType.Monster;
+        foreach (EgoEffect eff in EnumerateAppliedEffects(codeFilter: static c => c is EgoEffectCode.AddType or EgoEffectCode.RemoveType or EgoEffectCode.ChangeType))
         {
             if (eff.Code == EgoEffectCode.AddType)
                 type |= unchecked((uint)eff.EvaluateIntValue(this));
@@ -191,9 +219,27 @@ public sealed class EgoCard
         return type;
     }
 
+    public bool IsLocation(CardLocation location)
+    {
+        if ((location & CardLocation.FieldZone) != 0 && Location == CardLocation.SpellZone && Sequence == EgoPlayerField.FieldSpellSlot)
+            return true;
+        if ((location & CardLocation.PendulumZone) != 0 && Location == CardLocation.SpellZone && IsInPendulumZone)
+            return true;
+        return (Location & location) != 0;
+    }
+
+    public bool IsPreviousLocation(CardLocation location)
+    {
+        if ((location & CardLocation.FieldZone) != 0 && PreviousLocation == CardLocation.SpellZone && PreviousSequence == EgoPlayerField.FieldSpellSlot)
+            return true;
+        if ((location & CardLocation.PendulumZone) != 0 && PreviousLocation == CardLocation.SpellZone && PreviousInPendulumZone)
+            return true;
+        return (PreviousLocation & location) != 0;
+    }
+
     public bool IsType(CardType type) => (GetTypeFlags() & (uint)type) != 0;
-    public bool IsMonster => (Data.Type & (uint)CardType.Monster) != 0 || IsType(CardType.Monster);
-    public bool IsSpell => (Data.Type & (uint)CardType.Spell) != 0;
+    public bool IsMonster => !(Location == CardLocation.SpellZone && IsInPendulumZone) && ((Data.Type & (uint)CardType.Monster) != 0 || IsType(CardType.Monster));
+    public bool IsSpell => (Data.Type & (uint)CardType.Spell) != 0 || (Location == CardLocation.SpellZone && IsInPendulumZone);
     public bool IsTrap => (Data.Type & (uint)CardType.Trap) != 0;
     public bool IsFaceUp => (Position & CardPosition.FaceUp) != 0;
     public bool IsFaceDown => (Position & CardPosition.FaceDown) != 0;
@@ -214,10 +260,11 @@ public sealed class EgoCard
         {
             if ((Status & EgoCardStatus.Disabled) != 0)
                 return true;
-            foreach (EgoEffect eff in EnumerateAppliedEffects(ignoreDisableCheck: true))
+            foreach (EgoEffect eff in EnumerateAppliedEffects(
+                ignoreDisableCheck: true,
+                codeFilter: static c => c is EgoEffectCode.Disable or EgoEffectCode.DisableEffect))
             {
-                if (eff.Code is EgoEffectCode.Disable or EgoEffectCode.DisableEffect)
-                    return true;
+                return true;
             }
             return false;
         }
@@ -238,10 +285,8 @@ public sealed class EgoCard
         _evaluatingImmunity = true;
         try
         {
-            foreach (EgoEffect eff in EnumerateAppliedEffects(ignoreImmunityCheck: true))
+            foreach (EgoEffect eff in EnumerateAppliedEffects(ignoreImmunityCheck: true, exactCode: EgoEffectCode.ImmuneEffect))
             {
-                if (eff.Code != EgoEffectCode.ImmuneEffect)
-                    continue;
                 if (ReferenceEquals(eff, sourceEffect))
                     continue;
                 if (eff.ImmuneFilter is not null)
@@ -287,7 +332,7 @@ public sealed class EgoCard
             return unchecked((uint)assumed);
 
         uint attr = Data.Attribute;
-        foreach (EgoEffect eff in EnumerateAppliedEffects())
+        foreach (EgoEffect eff in EnumerateAppliedEffects(codeFilter: static c => c is EgoEffectCode.AddAttribute or EgoEffectCode.RemoveAttribute or EgoEffectCode.ChangeAttribute))
         {
             if (eff.Code == EgoEffectCode.AddAttribute)
                 attr |= unchecked((uint)eff.EvaluateIntValue(this));
@@ -305,7 +350,7 @@ public sealed class EgoCard
             return assumed;
 
         ulong race = (ulong)Data.Race;
-        foreach (EgoEffect eff in EnumerateAppliedEffects())
+        foreach (EgoEffect eff in EnumerateAppliedEffects(codeFilter: static c => c is EgoEffectCode.AddRace or EgoEffectCode.RemoveRace or EgoEffectCode.ChangeRace))
         {
             if (eff.Code == EgoEffectCode.AddRace)
                 race |= unchecked((ulong)(uint)eff.EvaluateIntValue(this));
@@ -324,7 +369,7 @@ public sealed class EgoCard
         bool hasChange = false;
         bool matched = false;
 
-        foreach (EgoEffect eff in EnumerateAppliedEffects())
+        foreach (EgoEffect eff in EnumerateAppliedEffects(codeFilter: static c => c is EgoEffectCode.ChangeSetcode or EgoEffectCode.RemoveSetcode or EgoEffectCode.AddSetcode))
         {
             if (eff.Code == EgoEffectCode.ChangeSetcode)
             {
@@ -386,7 +431,7 @@ public sealed class EgoCard
         int baseDef = Data.Defense;
         bool swapBase = false;
 
-        foreach (EgoEffect eff in EnumerateAppliedEffects())
+        foreach (EgoEffect eff in EnumerateAppliedEffects(codeFilter: static c => c is EgoEffectCode.SetBaseAttack or EgoEffectCode.SetBaseDefense or EgoEffectCode.SwapBaseAd))
         {
             switch (eff.Code)
             {
@@ -414,7 +459,10 @@ public sealed class EgoCard
         int? finalAtk = null;
         int? finalDef = null;
 
-        List<EgoEffect> applied = [.. EnumerateAppliedEffects()];
+        List<EgoEffect> applied = [.. EnumerateAppliedEffects(codeFilter: static c =>
+            c is EgoEffectCode.ReverseUpdate or EgoEffectCode.SwapAd or EgoEffectCode.AllowNegative or
+                 EgoEffectCode.SetAttack or EgoEffectCode.UpdateAttack or EgoEffectCode.SetAttackFinal or
+                 EgoEffectCode.SetDefense or EgoEffectCode.UpdateDefense or EgoEffectCode.SetDefenseFinal)];
         for (int i = 0; i < applied.Count; i++)
         {
             EgoEffectCode code = applied[i].Code;
@@ -467,7 +515,7 @@ public sealed class EgoCard
             return 0U;
 
         int lv = (int)(Data.Level & 0xFFU);
-        foreach (EgoEffect eff in EnumerateAppliedEffects())
+        foreach (EgoEffect eff in EnumerateAppliedEffects(codeFilter: static c => c is EgoEffectCode.ChangeLevel or EgoEffectCode.UpdateLevel))
         {
             if (eff.Code == EgoEffectCode.ChangeLevel)
                 lv = eff.EvaluateIntValue(this);
@@ -487,7 +535,7 @@ public sealed class EgoCard
             return 0U;
 
         int rank = (int)(Data.Level & 0xFFU);
-        foreach (EgoEffect eff in EnumerateAppliedEffects())
+        foreach (EgoEffect eff in EnumerateAppliedEffects(codeFilter: static c => c is EgoEffectCode.ChangeRank or EgoEffectCode.UpdateRank))
         {
             if (eff.Code == EgoEffectCode.ChangeRank)
                 rank = eff.EvaluateIntValue(this);
@@ -500,7 +548,7 @@ public sealed class EgoCard
     public uint GetLeftScale()
     {
         int scale = (int)Data.LScale;
-        foreach (EgoEffect eff in EnumerateAppliedEffects())
+        foreach (EgoEffect eff in EnumerateAppliedEffects(codeFilter: static c => c is EgoEffectCode.ChangeLScale or EgoEffectCode.UpdateLScale))
         {
             if (eff.Code == EgoEffectCode.ChangeLScale)
                 scale = eff.EvaluateIntValue(this);
@@ -513,7 +561,7 @@ public sealed class EgoCard
     public uint GetRightScale()
     {
         int scale = (int)Data.RScale;
-        foreach (EgoEffect eff in EnumerateAppliedEffects())
+        foreach (EgoEffect eff in EnumerateAppliedEffects(codeFilter: static c => c is EgoEffectCode.ChangeRScale or EgoEffectCode.UpdateRScale))
         {
             if (eff.Code == EgoEffectCode.ChangeRScale)
                 scale = eff.EvaluateIntValue(this);
@@ -532,7 +580,7 @@ public sealed class EgoCard
 
         int link = (int)(Data.Level & 0xFFU);
         int? finalLink = null;
-        foreach (EgoEffect eff in EnumerateAppliedEffects())
+        foreach (EgoEffect eff in EnumerateAppliedEffects(codeFilter: static c => c is EgoEffectCode.ChangeLink or EgoEffectCode.UpdateLink or EgoEffectCode.ChangeLinkFinal))
         {
             if (eff.Code == EgoEffectCode.ChangeLink)
                 link = eff.EvaluateIntValue(this);
@@ -553,7 +601,7 @@ public sealed class EgoCard
             return unchecked((uint)assumed);
 
         uint marker = Data.LinkMarker;
-        foreach (EgoEffect eff in EnumerateAppliedEffects())
+        foreach (EgoEffect eff in EnumerateAppliedEffects(codeFilter: static c => c is EgoEffectCode.AddLinkMarker or EgoEffectCode.RemoveLinkMarker or EgoEffectCode.ChangeLinkMarker))
         {
             if (eff.Code == EgoEffectCode.AddLinkMarker)
                 marker |= unchecked((uint)eff.EvaluateIntValue(this));
@@ -586,51 +634,75 @@ public sealed class EgoCard
 
     public bool HasActiveEffect(EgoEffectCode code)
     {
-        foreach (EgoEffect eff in EnumerateAppliedEffects())
-        {
-            if (eff.Code == code)
-                return true;
-        }
+        foreach (EgoEffect _ in EnumerateAppliedEffects(exactCode: code))
+            return true;
         return false;
     }
+
+    public List<EgoEffect> GetActiveEffects(EgoEffectCode code) =>
+        [.. EnumerateAppliedEffects(exactCode: code)];
 
     public int GetEffectSum(EgoEffectCode code)
     {
         int sum = 0;
-        foreach (EgoEffect eff in EnumerateAppliedEffects())
-        {
-            if (eff.Code == code)
-                sum += eff.EvaluateIntValue(this);
-        }
+        foreach (EgoEffect eff in EnumerateAppliedEffects(exactCode: code))
+            sum += eff.EvaluateIntValue(this);
         return sum;
     }
 
-    public IEnumerable<EgoEffect> EnumerateAppliedEffects(bool ignoreDisableCheck = false, bool ignoreImmunityCheck = false)
+    public IEnumerable<EgoEffect> EnumerateAppliedEffects(
+        bool ignoreDisableCheck = false,
+        bool ignoreImmunityCheck = false,
+        EgoEffectCode? exactCode = null,
+        Func<EgoEffectCode, bool>? codeFilter = null)
     {
         bool selfDisabled = !ignoreDisableCheck && (Status & EgoCardStatus.Disabled) != 0;
 
-        // 1. 自身 Single 持续效果
+        bool MatchesCode(EgoEffect eff)
+        {
+            if (exactCode.HasValue && eff.Code != exactCode.Value)
+                return false;
+            if (codeFilter is not null && !codeFilter(eff.Code))
+                return false;
+            return true;
+        }
+
+        // 1. 自身 Single 持续状态效果（严格排除 Actions/Continuous 与 FusionMaterial/SummonProc 等特殊手续效果）
         for (int i = 0; i < Effects.Count; i++)
         {
             EgoEffect eff = Effects[i];
-            if (!eff.IsActive || (eff.Type & EgoEffectType.Single) == 0)
+            if (!eff.IsActive || (eff.Type & EgoEffectType.Single) == 0 || eff.IsActionType || eff.IsProcedureCode)
+                continue;
+            if (!MatchesCode(eff))
+                continue;
+            if (eff.IsEvaluatingConditionOrTarget)
                 continue;
             if (selfDisabled && ReferenceEquals(eff.Owner, this) && !eff.IsHasProperty(EgoEffectFlag.CannotDisable))
                 continue;
-            if (eff.IsHasProperty(EgoEffectFlag.SingleRange) && !eff.IsInRange(Location))
+            if (eff.IsHasProperty(EgoEffectFlag.SingleRange) && !eff.IsInRange(this))
                 continue;
             if (!ignoreImmunityCheck && !ReferenceEquals(eff.Owner, this) && IsImmuneToEffect(eff))
                 continue;
             if (eff.Condition is not null && Duel is not null)
             {
-                EgoEffectContext condCtx = new()
+                eff.IsEvaluatingConditionOrTarget = true;
+                bool condOk;
+                try
                 {
-                    Duel = Duel,
-                    Effect = eff,
-                    Handler = this,
-                    TriggerPlayer = Controller
-                };
-                if (!eff.Condition(condCtx))
+                    EgoEffectContext condCtx = new()
+                    {
+                        Duel = Duel,
+                        Effect = eff,
+                        Handler = this,
+                        TriggerPlayer = Controller
+                    };
+                    condOk = eff.Condition(condCtx);
+                }
+                finally
+                {
+                    eff.IsEvaluatingConditionOrTarget = false;
+                }
+                if (!condOk)
                     continue;
             }
             yield return eff;
@@ -645,20 +717,34 @@ public sealed class EgoCard
             for (int j = 0; j < equip.Effects.Count; j++)
             {
                 EgoEffect eff = equip.Effects[j];
-                if (!eff.IsActive || (eff.Type & EgoEffectType.Equip) == 0)
+                if (!eff.IsActive || (eff.Type & EgoEffectType.Equip) == 0 || eff.IsActionType || eff.IsProcedureCode)
+                    continue;
+                if (!MatchesCode(eff))
+                    continue;
+                if (eff.IsEvaluatingConditionOrTarget)
                     continue;
                 if (!ignoreImmunityCheck && IsImmuneToEffect(eff))
                     continue;
                 if (eff.Condition is not null && Duel is not null)
                 {
-                    EgoEffectContext condCtx = new()
+                    eff.IsEvaluatingConditionOrTarget = true;
+                    bool condOk;
+                    try
                     {
-                        Duel = Duel,
-                        Effect = eff,
-                        Handler = equip,
-                        TriggerPlayer = equip.Controller
-                    };
-                    if (!eff.Condition(condCtx))
+                        EgoEffectContext condCtx = new()
+                        {
+                            Duel = Duel,
+                            Effect = eff,
+                            Handler = equip,
+                            TriggerPlayer = equip.Controller
+                        };
+                        condOk = eff.Condition(condCtx);
+                    }
+                    finally
+                    {
+                        eff.IsEvaluatingConditionOrTarget = false;
+                    }
+                    if (!condOk)
                         continue;
                 }
                 yield return eff;
@@ -668,7 +754,7 @@ public sealed class EgoCard
         // 3. 场上其他卡与 Duel.RegisterEffect 注册的 Field 持续效果
         if (Duel is not null)
         {
-            foreach (EgoEffect fieldEff in Duel.EnumerateFieldEffectsForCard(this))
+            foreach (EgoEffect fieldEff in Duel.EnumerateFieldEffectsForCard(this, exactCode, codeFilter))
             {
                 if (!ignoreImmunityCheck && IsImmuneToEffect(fieldEff))
                     continue;
@@ -764,6 +850,95 @@ public sealed class EgoCard
             if (ShouldResetOnEvent(FlagEffects[i].Reset, resetFlag))
                 FlagEffects.RemoveAt(i);
         }
+
+        if (CardRelations.Count > 0)
+        {
+            List<EgoCard>? toRemove = null;
+            foreach (KeyValuePair<EgoCard, EgoResetFlags> kv in CardRelations)
+            {
+                if (ShouldResetOnEvent(kv.Value, resetFlag))
+                    (toRemove ??= []).Add(kv.Key);
+            }
+            if (toRemove is not null)
+            {
+                for (int i = 0; i < toRemove.Count; i++)
+                    CardRelations.Remove(toRemove[i]);
+            }
+        }
+    }
+
+    /// <summary>按官方 <c>card::reset(code, reset_type)</c> 规则清理卡片上满足条件的效果。</summary>
+    public void ResetEffects(uint code, uint resetType)
+    {
+        for (int i = Effects.Count - 1; i >= 0; i--)
+        {
+            EgoEffect eff = Effects[i];
+            bool match = resetType switch
+            {
+                (uint)EgoResetFlags.Event => ShouldResetOnEvent(eff.Reset, (EgoResetFlags)code),
+                (uint)EgoResetFlags.Card => eff.Owner.OriginalCode == code || eff.Owner.Code == code,
+                (uint)EgoResetFlags.Code => (uint)eff.Code == code,
+                (uint)EgoResetFlags.Copy => code != 0 && eff.CopyId == code,
+                (uint)EgoResetFlags.Disable => (eff.Reset & EgoResetFlags.Disable) != 0,
+                _ => (uint)eff.Code == code || eff.CopyId == code
+            };
+            if (match)
+            {
+                eff.IsActive = false;
+                Effects.RemoveAt(i);
+            }
+        }
+    }
+
+    public void CreateRelation(EgoCard other, EgoResetFlags reset)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        CardRelations[other] = reset;
+    }
+
+    public void ReleaseRelation(EgoCard other) => CardRelations.Remove(other);
+
+    public bool IsRelateToCard(EgoCard other) => CardRelations.ContainsKey(other);
+
+    public void ReleaseEffectRelation(EgoEffect eff) => EffectRelations.Remove(eff);
+
+    public void ClearEffectRelation() => EffectRelations.Clear();
+
+    public void SetCounterLimit(ushort counterType, int limit) => CounterLimits[counterType] = limit;
+
+    public bool IsCanHaveCounter(ushort counterType)
+    {
+        if (CounterLimits.TryGetValue(counterType, out int limit) && limit <= 0)
+            return false;
+        return CounterPermits.Count == 0 || CounterPermits.Contains(counterType);
+    }
+
+    public uint GetCardType() => GetTypeFlags() & ((uint)CardType.Monster | (uint)CardType.Spell | (uint)CardType.Trap);
+
+    public CardLocation GetLeaveFieldDest()
+    {
+        foreach (EgoEffect eff in EnumerateAppliedEffects(exactCode: EgoEffectCode.LeaveFieldRedirect))
+        {
+            int val = eff.EvaluateIntValue(this);
+            if (val != 0)
+                return (CardLocation)val;
+        }
+        return 0;
+    }
+
+    public (int MinTributes, int MaxTributes) GetTributeRequirement()
+    {
+        if (!IsMonster || IsExtraDeckMonster)
+            return (0, 0);
+        uint lv = GetLevel();
+        int req = lv >= 7 ? 2 : (lv >= 5 ? 1 : 0);
+        int min = req;
+        foreach (EgoEffect eff in EnumerateAppliedEffects(exactCode: EgoEffectCode.DecreaseTribute))
+        {
+            int dec = eff.EvaluateIntValue(this) & 0xFFFF;
+            min = Math.Max(0, min - dec);
+        }
+        return (min, req);
     }
 
     public void RemoveResetEffectsOnPhase(DuelPhase phase, int turnPlayer)

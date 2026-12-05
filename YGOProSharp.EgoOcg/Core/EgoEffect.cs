@@ -30,7 +30,9 @@ public sealed class EgoEffectContext
 public sealed class EgoEffect
 {
     public uint EffectId { get; }
-    public EgoCard Owner { get; }
+    public uint FieldId { get; internal set; }
+    public uint CopyId { get; internal set; }
+    public EgoCard Owner { get; internal set; }
     public EgoCard Handler { get; internal set; }
 
     public uint Description { get; set; }
@@ -56,9 +58,25 @@ public sealed class EgoEffect
     public EgoResetFlags Reset { get; set; }
     public int ResetCount { get; set; } = 1;
     public int IntValue { get; set; }
-    public long Label { get; set; }
+    private long _label;
+    public long Label
+    {
+        get => _label;
+        set
+        {
+            _label = value;
+            Labels.Clear();
+            Labels.Add(value);
+        }
+    }
+    /// <summary>支持官方变参 <c>Effect.SetLabel(a, b, ...)</c> 与多返回 <c>Effect.GetLabel()</c>。</summary>
+    public List<long> Labels { get; } = [];
     public object? LabelObject { get; set; }
     public bool IsActive { get; set; } = true;
+    /// <summary>官方 <c>Effect.IsCostChecked()</c> 状态位（默认为 true）。</summary>
+    public bool IsCostChecked { get; set; } = true;
+    /// <summary>持续效果条件/目标过滤器重入保护标记，防止自指场地光环（如无限泡影）递归栈溢出。</summary>
+    internal bool IsEvaluatingConditionOrTarget { get; set; }
 
     /// <summary>是否通过 <c>Duel.RegisterEffect</c> 注册为全局/玩家场地效果。</summary>
     public bool IsFieldGlobal { get; internal set; }
@@ -80,15 +98,28 @@ public sealed class EgoEffect
     /// <summary>效果免疫判定回调（对应 <c>EFFECT_IMMUNE_EFFECT</c> 的 <c>SetValue(function(e,te) ... end)</c>）。</summary>
     public Func<EgoEffect, EgoEffect, bool>? ImmuneFilter { get; set; }
     public object? RawValue { get; set; }
+    public object? RawCondition { get; set; }
+    public object? RawCost { get; set; }
+    public object? RawTarget { get; set; }
+    public object? RawOperation { get; set; }
     public Action<EgoEffectContext>? Operation { get; set; }
 
     public Func<EgoEffectContext, CancellationToken, ValueTask<bool>>? AsyncCost { get; set; }
     public Func<EgoEffectContext, CancellationToken, ValueTask<bool>>? AsyncTarget { get; set; }
     public Func<EgoEffectContext, CancellationToken, ValueTask>? AsyncOperation { get; set; }
 
+    public void SetLabels(ReadOnlySpan<long> values)
+    {
+        Labels.Clear();
+        for (int i = 0; i < values.Length; i++)
+            Labels.Add(values[i]);
+        _label = values.Length > 0 ? values[0] : 0;
+    }
+
     internal EgoEffect(uint effectId, EgoCard owner)
     {
         EffectId = effectId;
+        FieldId = effectId;
         Owner = owner;
         Handler = owner;
     }
@@ -167,6 +198,18 @@ public sealed class EgoEffect
 
     public bool IsActivatableType => IsManualActivatableType || IsTriggerType;
 
+    /// <summary>是否为动作/事件型效果（Activate / Flip / Ignition / Trigger / Quick / Continuous），非静态持续状态效果。</summary>
+    public bool IsActionType =>
+        (Type & (EgoEffectType.Actions | EgoEffectType.Activate | EgoEffectType.Flip | EgoEffectType.Ignition |
+                 EgoEffectType.TriggerOptional | EgoEffectType.QuickOptional | EgoEffectType.TriggerForced |
+                 EgoEffectType.QuickForced | EgoEffectType.Continuous)) != 0;
+
+    /// <summary>是否为召唤/素材手续类特殊效果（其 Condition 签名非标准 (e,tp,...)，严禁在通用状态枚举中直接调用）。</summary>
+    public bool IsProcedureCode =>
+        Code is EgoEffectCode.FusionMaterial or EgoEffectCode.SpSummonProc or EgoEffectCode.SummonProc or
+                EgoEffectCode.LimitSummonProc or EgoEffectCode.SetProc or EgoEffectCode.LimitSetProc or
+                EgoEffectCode.SpSummonProcG;
+
     public bool IsQuickEffect =>
         (Type & (EgoEffectType.QuickOptional | EgoEffectType.QuickForced)) != 0
         || ((Type & EgoEffectType.Activate) != 0 && (Handler.IsTrap || Handler.IsType(CardType.QuickPlay)))
@@ -180,6 +223,25 @@ public sealed class EgoEffect
 
     public int EvaluateIntValue(EgoCard? target = null) =>
         ValueFunc is not null ? ValueFunc(this, target) : IntValue;
+
+    public bool IsInRange(EgoCard card)
+    {
+        if (Range == 0)
+            return IsInRange(card.Location);
+
+        if ((Range & card.Location) != 0)
+            return true;
+
+        if (card.Location == CardLocation.SpellZone)
+        {
+            if ((Range & CardLocation.FieldZone) != 0 && card.Sequence == EgoPlayerField.FieldSpellSlot)
+                return true;
+            if ((Range & CardLocation.PendulumZone) != 0 && card.IsInPendulumZone)
+                return true;
+        }
+
+        return false;
+    }
 
     public bool IsInRange(CardLocation location)
     {
@@ -223,7 +285,7 @@ public sealed class EgoEffect
 
     public EgoEffect Clone(uint newEffectId)
     {
-        return new EgoEffect(newEffectId, Owner)
+        EgoEffect clone = new(newEffectId, Owner)
         {
             Handler = Handler,
             Description = Description,
@@ -245,9 +307,9 @@ public sealed class EgoEffect
             Reset = Reset,
             ResetCount = ResetCount,
             IntValue = IntValue,
-            Label = Label,
             LabelObject = LabelObject,
             IsActive = IsActive,
+            IsCostChecked = IsCostChecked,
             Condition = Condition,
             CostCheck = CostCheck,
             Cost = Cost,
@@ -257,11 +319,20 @@ public sealed class EgoEffect
             ValueFunc = ValueFunc,
             ImmuneFilter = ImmuneFilter,
             RawValue = RawValue,
+            RawCondition = RawCondition,
+            RawCost = RawCost,
+            RawTarget = RawTarget,
+            RawOperation = RawOperation,
             Operation = Operation,
             AsyncCost = AsyncCost,
             AsyncTarget = AsyncTarget,
             AsyncOperation = AsyncOperation
         };
+        if (Labels.Count > 0)
+            clone.SetLabels(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(Labels));
+        else
+            clone.Label = Label;
+        return clone;
     }
 
     public void ResetEffect()

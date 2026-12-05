@@ -1198,13 +1198,56 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
             return new(ctx.Return(LuaValue.Nil));
         });
 
-        // 零装箱 64 位 Lua 5.4 位运算与整除原语（供 EgoLua54CompatTranspiler 转译结果调用）
+        // 零装箱 64 位 Lua 5.4 位运算与整除原语（兼容 Card/Group 集合运算 & | ~）
         static long ReadInt64(LuaFunctionExecutionContext ctx, int idx) =>
             ctx.ArgumentCount > idx && ctx.GetArgument(idx).TryRead<double>(out double d) ? unchecked((long)d) : 0L;
 
-        LuaFunction fnBand = new((ctx, _) => new(ctx.Return((double)(ReadInt64(ctx, 0) & ReadInt64(ctx, 1)))));
-        LuaFunction fnBor = new((ctx, _) => new(ctx.Return((double)(ReadInt64(ctx, 0) | ReadInt64(ctx, 1)))));
-        LuaFunction fnBxor = new((ctx, _) => new(ctx.Return((double)(ReadInt64(ctx, 0) ^ ReadInt64(ctx, 1)))));
+        bool TryReadCardOrGroup(LuaValue val, out EgoGroup grp)
+        {
+            if (val.Type == LuaValueType.Table && val.TryRead<LuaTable>(out LuaTable t) && _proxyToObject.TryGetValue(t, out object? obj))
+            {
+                if (obj is EgoGroup g) { grp = g; return true; }
+                if (obj is EgoCard c) { grp = new EgoGroup([c]); return true; }
+            }
+            grp = null!;
+            return false;
+        }
+
+        LuaFunction fnBand = new((ctx, _) =>
+        {
+            if (ctx.ArgumentCount >= 2 && TryReadCardOrGroup(ctx.GetArgument(0), out EgoGroup g0) && TryReadCardOrGroup(ctx.GetArgument(1), out EgoGroup g1))
+            {
+                EgoGroup res = new();
+                foreach (EgoCard c in g0)
+                    if (g1.Contains(c)) res.AddCard(c);
+                return new(ctx.Return(ToLuaProxy(res)));
+            }
+            return new(ctx.Return((double)(ReadInt64(ctx, 0) & ReadInt64(ctx, 1))));
+        });
+        LuaFunction fnBor = new((ctx, _) =>
+        {
+            if (ctx.ArgumentCount >= 2 && TryReadCardOrGroup(ctx.GetArgument(0), out EgoGroup g0) && TryReadCardOrGroup(ctx.GetArgument(1), out EgoGroup g1))
+            {
+                EgoGroup res = g0.Clone();
+                res.Merge(g1);
+                return new(ctx.Return(ToLuaProxy(res)));
+            }
+            return new(ctx.Return((double)(ReadInt64(ctx, 0) | ReadInt64(ctx, 1))));
+        });
+        LuaFunction fnBxor = new((ctx, _) =>
+        {
+            if (ctx.ArgumentCount >= 2 && TryReadCardOrGroup(ctx.GetArgument(0), out EgoGroup g0) && TryReadCardOrGroup(ctx.GetArgument(1), out EgoGroup g1))
+            {
+                EgoGroup res = g0.Clone();
+                foreach (EgoCard c in g1)
+                {
+                    if (!res.RemoveCard(c))
+                        res.AddCard(c);
+                }
+                return new(ctx.Return(ToLuaProxy(res)));
+            }
+            return new(ctx.Return((double)(ReadInt64(ctx, 0) ^ ReadInt64(ctx, 1))));
+        });
         LuaFunction fnBnot = new((ctx, _) => new(ctx.Return((double)(~ReadInt64(ctx, 0)))));
         LuaFunction fnShl = new((ctx, _) =>
         {

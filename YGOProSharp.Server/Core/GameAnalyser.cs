@@ -313,11 +313,11 @@ namespace YGOProSharp.Server
 
         private void OnRetry()
         {
+            Game.RewindLastReplayResponse();
             int player = Game.WaitForResponse();
+            _logger.LogWarning("OCG core requested MSG_RETRY from duel side {Player} ({PlayerName}).", player, (uint)player < (uint)Game.CurPlayers.Length ? Game.CurPlayers[player]?.Name : null);
             if ((uint)player < (uint)Game.CurPlayers.Length)
                 Game.CurPlayers[player]?.Send(GamePacketFactory.Create(GameMessage.Retry));
-
-            Game.Replay.End();
         }
 
         private void OnHint(CoreMessage msg)
@@ -803,7 +803,7 @@ namespace YGOProSharp.Server
             ReadOnlySpan<byte> raw = msg.Reader.ReadSpan(16);
             SendToAll(msg);
             int code = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(raw[..4]);
-            int desc = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(raw.Slice(12, 4));
+            int desc = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(raw.Slice(11, 4));
             Game.RaisePublicDuelEvent("duel.chain", raw[8], cardCode: code, location: raw[5], value: desc);
         }
 
@@ -1040,7 +1040,7 @@ namespace YGOProSharp.Server
                 return;
             using BinaryWriter packet = GamePacketFactory.Create(msg.Message);
             packet.Write(msg.CreateBufferSpan());
-            Game.CurPlayers[player].Send(packet);
+            Game.CurPlayers[player]?.Send(packet);
         }
 
         private void SendToTeam(CoreMessage msg, int player)

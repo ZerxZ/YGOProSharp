@@ -88,7 +88,7 @@ internal sealed class EgoChainResolver(EgoDuel duel)
         return true;
     }
 
-    public bool CanTriggerEffect(int player, EgoCard card, EgoEffect eff, EgoGroup? eventGroup = null, int eventPlayer = 0, EgoReason reason = EgoReason.None)
+    public bool CanTriggerEffect(int player, EgoCard card, EgoEffect eff, EgoTriggerEventContext triggerCtx)
     {
         if (!eff.IsActive)
             return false;
@@ -98,7 +98,7 @@ internal sealed class EgoChainResolver(EgoDuel duel)
             eff.Code != EgoEffectCode.FreeChain;
         if (!eff.IsTriggerType && !isEventBoundActivateOrQuick)
             return false;
-        if (!eff.IsInRange(card.Location))
+        if (!eff.IsInRange(card))
             return false;
         if (card.IsOnField && card.IsFaceDown && (eff.Type & (EgoEffectType.Flip | EgoEffectType.Activate)) == 0 && !eff.IsHasProperty(EgoEffectFlag.SetAvailable))
             return false;
@@ -115,19 +115,29 @@ internal sealed class EgoChainResolver(EgoDuel duel)
             }
             if (card.Location == CardLocation.Hand)
             {
-                if (card.IsTrap && !card.HasActiveEffect(EgoEffectCode.TrapActInHand))
-                    return false;
-                if (card.IsType(CardType.QuickPlay) && player != duel.TurnPlayer && !card.HasActiveEffect(EgoEffectCode.QpActInNtpHand))
-                    return false;
-                if (duel.Zones.FindFirstFreeSpellZone(player, card.IsType(CardType.Field)) < 0)
-                    return false;
+                if (card.IsType(CardType.Pendulum))
+                {
+                    if (player != duel.TurnPlayer || duel.CurrentPhase is not (DuelPhase.Main1 or DuelPhase.Main2))
+                        return false;
+                    if (duel.Zones.FindFirstFreePendulumZone(player) < 0)
+                        return false;
+                }
+                else
+                {
+                    if (card.IsTrap && !card.HasActiveEffect(EgoEffectCode.TrapActInHand))
+                        return false;
+                    if (card.IsType(CardType.QuickPlay) && player != duel.TurnPlayer && !card.HasActiveEffect(EgoEffectCode.QpActInNtpHand))
+                        return false;
+                    if (duel.Zones.FindFirstFreeSpellZone(player, card.IsType(CardType.Field)) < 0)
+                        return false;
+                }
             }
         }
         if (IsAlreadyOnCurrentChain(eff))
             return false;
         if (!CanUseEffectCountLimit(player, eff))
             return false;
-        return EvaluateActivationChecks(player, card, eff, eventGroup, eventPlayer, reason);
+        return EvaluateActivationChecks(player, card, eff, triggerCtx);
     }
 
     public void BeginActivateEffect(
@@ -135,11 +145,23 @@ internal sealed class EgoChainResolver(EgoDuel duel)
         int triggerPlayer,
         EgoChainContinuation continuation,
         EgoPendingPrompt? fallbackPrompt,
-        EgoGroup? eventGroup = null,
-        int eventPlayer = 0,
-        EgoReason eventReason = EgoReason.None)
+        EgoTriggerEventContext? triggerCtx = null)
     {
+        duel.MarkPhaseActivity();
         EgoCard handler = effect.Handler;
+
+        // 若是响应连锁发动（EVENT_CHAINING），自动填充当前连锁顶层的 eg / ep / ev / re / r / rp
+        if (triggerCtx is null && effect.Code == EgoEffectCode.EventChainActivated && _currentChain.Count > 0)
+        {
+            EgoChainLink top = _currentChain[^1];
+            triggerCtx = new EgoTriggerEventContext(
+                new EgoGroup([top.Handler]),
+                top.TriggerPlayer,
+                top.ChainNumber,
+                top.Effect,
+                EgoReason.Effect,
+                top.TriggerPlayer);
+        }
 
         // 快照发动瞬间的位置与状态（供 MSG_CHAINING 与 Duel.GetChainInfo 使用）
         int triggerController = handler.Controller;
@@ -155,7 +177,29 @@ internal sealed class EgoChainResolver(EgoDuel duel)
         CardPosition rollbackPosition = handler.Position;
         bool addedPendingToGrave = false;
 
-        if ((effect.Type & EgoEffectType.Activate) != 0 && (handler.IsSpell || handler.IsTrap))
+        bool isPendulumScaleActivation = (effect.Type & EgoEffectType.Activate) != 0 &&
+            handler.IsType(CardType.Pendulum) &&
+            handler.Location == CardLocation.Hand;
+
+        if (isPendulumScaleActivation)
+        {
+            int pSlot = duel.Zones.FindFirstFreePendulumZone(triggerPlayer);
+            if (pSlot < 0)
+            {
+                duel.RejectAndRetry(fallbackPrompt);
+                return;
+            }
+
+            // 灵摆怪兽从手牌作为刻度发动：移入空闲灵摆区（MR4/MR5 为 0/4 槽，MR3 为 6/7 槽）且结算后保留在场
+            duel.Zones.MoveCard(handler, triggerPlayer, CardLocation.PendulumZone, pSlot, CardPosition.FaceUp, EgoReason.Rule);
+            handler.Status |= EgoCardStatus.ActFromHand;
+            movedFromHand = true;
+            triggerController = handler.Controller;
+            triggerLocation = handler.Location;
+            triggerSequence = handler.Sequence;
+            triggerPosition = handler.Position;
+        }
+        else if ((effect.Type & EgoEffectType.Activate) != 0 && (handler.IsSpell || handler.IsTrap))
         {
             if (handler.Location == CardLocation.Hand)
             {
@@ -199,7 +243,7 @@ internal sealed class EgoChainResolver(EgoDuel duel)
                 triggerPosition = handler.Position;
             }
 
-            if (!handler.IsType(CardType.Continuous) && !handler.IsType(CardType.Field) && !handler.IsType(CardType.Equip))
+            if (!handler.IsType(CardType.Continuous) && !handler.IsType(CardType.Field) && !handler.IsType(CardType.Equip) && !handler.IsType(CardType.Pendulum))
             {
                 _pendingSpellTrapToGrave.Add(handler);
                 addedPendingToGrave = true;
@@ -213,10 +257,12 @@ internal sealed class EgoChainResolver(EgoDuel duel)
             Effect = effect,
             Handler = handler,
             TriggerPlayer = triggerPlayer,
-            EventGroup = eventGroup,
-            EventPlayer = eventPlayer,
-            Reason = eventReason,
-            ReasonPlayer = eventPlayer,
+            EventGroup = triggerCtx?.EventGroup,
+            EventPlayer = triggerCtx?.EventPlayer ?? 0,
+            EventValue = triggerCtx?.EventValue ?? 0,
+            ReasonEffect = triggerCtx?.ReasonEffect,
+            Reason = triggerCtx?.Reason ?? EgoReason.None,
+            ReasonPlayer = triggerCtx?.ReasonPlayer ?? triggerCtx?.EventPlayer ?? 0,
             ChainLinkNumber = _currentChain.Count + 1
         };
 
@@ -338,7 +384,10 @@ internal sealed class EgoChainResolver(EgoDuel duel)
         }
 
         EgoEffect chosen = prompt.Candidates[responseInt];
-        BeginActivateEffect(chosen, prompt.Player, prompt.Continuation, prompt);
+        EgoTriggerEventContext? triggerCtx = prompt.TriggerContexts is not null && (uint)responseInt < (uint)prompt.TriggerContexts.Count
+            ? prompt.TriggerContexts[responseInt]
+            : null;
+        BeginActivateEffect(chosen, prompt.Player, prompt.Continuation, prompt, triggerCtx);
     }
 
     public bool NegateActivation(int chainNumber)
@@ -367,6 +416,98 @@ internal sealed class EgoChainResolver(EgoDuel duel)
         _currentChain[idx].DisableReason = CurrentSolvingLink?.Effect;
         _currentChain[idx].DisablePlayer = CurrentSolvingLink?.TriggerPlayer ?? duel.TurnPlayer;
         duel.EmitEvent(new EgoChainStepEvent(GameMessage.ChainDisabled, chainNumber));
+        return true;
+    }
+
+    public bool IsChainDisabled(int chainNumber)
+    {
+        EgoChainLink? link = GetChainLink(chainNumber);
+        return link is not null && (link.IsDisabled || link.IsNegated);
+    }
+
+    public void ChangeTargetCard(int chainNumber, EgoGroup targets)
+    {
+        EgoChainLink? link = GetChainLink(chainNumber);
+        if (link is null || targets is null)
+            return;
+        link.Context.Targets.Clear();
+        link.Context.Targets.Merge(targets);
+    }
+
+    public void ChangeTargetPlayer(int chainNumber, int player)
+    {
+        EgoChainLink? link = GetChainLink(chainNumber);
+        if (link is not null && (uint)player <= 1U)
+            link.Context.TargetPlayer = player;
+    }
+
+    public void ChangeTargetParam(int chainNumber, int param)
+    {
+        EgoChainLink? link = GetChainLink(chainNumber);
+        if (link is not null)
+            link.Context.TargetParam = param;
+    }
+
+    public void ChangeChainOperation(
+        int chainNumber,
+        Action<EgoEffectContext>? syncOp,
+        Func<EgoEffectContext, CancellationToken, ValueTask>? asyncOp,
+        object? rawOp)
+    {
+        EgoChainLink? link = GetChainLink(chainNumber);
+        if (link is null)
+            return;
+        link.Effect.RawOperation = rawOp;
+        link.Effect.Operation = syncOp;
+        link.Effect.AsyncOperation = asyncOp;
+    }
+
+    public bool CheckChainTarget(int chainNumber, EgoCard card)
+    {
+        EgoChainLink? link = GetChainLink(chainNumber);
+        if (link is null || card is null)
+            return false;
+        if (card.HasActiveEffect(EgoEffectCode.CannotBeEffectTarget) || card.IsImmuneToEffect(link.Effect))
+            return false;
+        return true;
+    }
+
+    public bool CheckChainUniqueness()
+    {
+        if (_currentChain.Count <= 1)
+            return true;
+        HashSet<uint> codes = [];
+        for (int i = 0; i < _currentChain.Count; i++)
+        {
+            if (!codes.Add(_currentChain[i].Handler.GetCode()))
+                return false;
+        }
+        return true;
+    }
+
+    public bool IsEffectActivatable(EgoEffect eff, int player, bool neglectLoc = false, bool neglectTarget = false)
+    {
+        if (eff is null || !eff.IsActive || (uint)player > 1U)
+            return false;
+        EgoCard card = eff.Handler;
+        if (!neglectLoc && !eff.IsInRange(card))
+            return false;
+        if (!CanUseEffectCountLimit(player, eff))
+            return false;
+        EgoEffectContext checkCtx = new()
+        {
+            Duel = duel,
+            Effect = eff,
+            Handler = card,
+            TriggerPlayer = player,
+            ChainLinkNumber = _currentChain.Count + 1
+        };
+        if (eff.Condition is not null && !eff.Condition(checkCtx))
+            return false;
+        if (eff.CostCheck is not null && !eff.CostCheck(checkCtx))
+            return false;
+        if (!neglectTarget && eff.TargetCheck is not null && !eff.TargetCheck(checkCtx))
+            return false;
         return true;
     }
 
@@ -540,12 +681,12 @@ internal sealed class EgoChainResolver(EgoDuel duel)
 
         if (quickOnly && !eff.IsQuickEffect)
             return false;
-        if (!eff.IsInRange(card.Location))
+        if (!eff.IsInRange(card))
             return false;
         if (IsAlreadyOnCurrentChain(eff))
             return false;
 
-        // 场上表侧魔陷不可重复执行 EFFECT_TYPE_ACTIVATE（永续/场地发动后改走起动/诱发效果）
+        // 场上表侧魔陷不可重复执行 EFFECT_TYPE_ACTIVATE（永续/场地/灵摆刻度发动后改走起动/诱发效果）
         if ((eff.Type & EgoEffectType.Activate) != 0 &&
             card.Location == CardLocation.SpellZone &&
             card.IsFaceUp)
@@ -569,22 +710,53 @@ internal sealed class EgoChainResolver(EgoDuel duel)
                 return false;
         }
 
-        // 手牌发动魔陷的规则限制
+        // 手牌发动魔陷与灵摆刻度的规则限制
         if (card.Location == CardLocation.Hand && (eff.Type & EgoEffectType.Activate) != 0)
         {
-            if (card.IsTrap && !card.HasActiveEffect(EgoEffectCode.TrapActInHand))
-                return false;
-            // 速攻魔法不可在对手回合直接从手牌发动（除非具备 EFFECT_QP_ACT_IN_NTPHAND）
-            if (card.IsType(CardType.QuickPlay) && player != duel.TurnPlayer && !card.HasActiveEffect(EgoEffectCode.QpActInNtpHand))
-                return false;
-            if (duel.Zones.FindFirstFreeSpellZone(player, card.IsType(CardType.Field)) < 0)
-                return false;
+            if (card.IsType(CardType.Pendulum))
+            {
+                if (player != duel.TurnPlayer || duel.CurrentPhase is not (DuelPhase.Main1 or DuelPhase.Main2))
+                    return false;
+                if (duel.Zones.FindFirstFreePendulumZone(player) < 0)
+                    return false;
+            }
+            else
+            {
+                if (card.IsSpell && !card.IsType(CardType.QuickPlay) &&
+                    (player != duel.TurnPlayer || duel.CurrentPhase is not (DuelPhase.Main1 or DuelPhase.Main2)))
+                    return false;
+                if (card.IsTrap && !card.HasActiveEffect(EgoEffectCode.TrapActInHand))
+                    return false;
+                // 速攻魔法不可在对手回合直接从手牌发动（除非具备 EFFECT_QP_ACT_IN_NTPHAND）
+                if (card.IsType(CardType.QuickPlay) && player != duel.TurnPlayer && !card.HasActiveEffect(EgoEffectCode.QpActInNtpHand))
+                    return false;
+                if (duel.Zones.FindFirstFreeSpellZone(player, card.IsType(CardType.Field)) < 0)
+                    return false;
+            }
+        }
+        else if ((eff.Type & EgoEffectType.Activate) != 0 && card.IsType(CardType.Pendulum))
+        {
+            // 灵摆怪兽的刻度发动（EFFECT_TYPE_ACTIVATE）只能从手牌执行
+            return false;
         }
 
         if (!CanUseEffectCountLimit(player, eff))
             return false;
 
-        return EvaluateActivationChecks(player, card, eff);
+        EgoTriggerEventContext? chainCtx = null;
+        if (eff.Code == EgoEffectCode.EventChainActivated && _currentChain.Count > 0)
+        {
+            EgoChainLink top = _currentChain[^1];
+            chainCtx = new EgoTriggerEventContext(
+                new EgoGroup([top.Handler]),
+                top.TriggerPlayer,
+                top.ChainNumber,
+                top.Effect,
+                EgoReason.Effect,
+                top.TriggerPlayer);
+        }
+
+        return EvaluateActivationChecks(player, card, eff, chainCtx);
     }
 
     private bool IsAlreadyOnCurrentChain(EgoEffect eff)
@@ -601,9 +773,7 @@ internal sealed class EgoChainResolver(EgoDuel duel)
         int player,
         EgoCard card,
         EgoEffect eff,
-        EgoGroup? eventGroup = null,
-        int eventPlayer = 0,
-        EgoReason eventReason = EgoReason.None)
+        EgoTriggerEventContext? triggerCtx = null)
     {
         EgoEffectContext checkCtx = new()
         {
@@ -611,10 +781,12 @@ internal sealed class EgoChainResolver(EgoDuel duel)
             Effect = eff,
             Handler = card,
             TriggerPlayer = player,
-            EventGroup = eventGroup,
-            EventPlayer = eventPlayer,
-            Reason = eventReason,
-            ReasonPlayer = eventPlayer,
+            EventGroup = triggerCtx?.EventGroup,
+            EventPlayer = triggerCtx?.EventPlayer ?? 0,
+            EventValue = triggerCtx?.EventValue ?? 0,
+            ReasonEffect = triggerCtx?.ReasonEffect,
+            Reason = triggerCtx?.Reason ?? EgoReason.None,
+            ReasonPlayer = triggerCtx?.ReasonPlayer ?? triggerCtx?.EventPlayer ?? 0,
             ChainLinkNumber = _currentChain.Count + 1
         };
 

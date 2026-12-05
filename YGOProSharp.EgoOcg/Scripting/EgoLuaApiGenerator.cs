@@ -10,6 +10,16 @@ namespace YGOProSharp.EgoOcg.Scripting;
 /// </summary>
 public static class EgoLuaApiGenerator
 {
+    private static readonly HashSet<string> LuaReservedKeywords = new(StringComparer.Ordinal)
+    {
+        "and", "break", "do", "else", "elseif", "end", "false", "for", "function",
+        "goto", "if", "in", "local", "nil", "not", "or", "repeat", "return",
+        "then", "true", "until", "while"
+    };
+
+    private static string SanitizeLuaParamName(string name) =>
+        LuaReservedKeywords.Contains(name) ? name + "_" : name;
+
     private static readonly string[] StandardLibraryNames = ["Card", "Effect", "Group", "Duel", "Debug"];
 
     public static string GenerateLuaLsDeclarations(EgoLuaApiTarget target = EgoLuaApiTarget.EgoUnified)
@@ -67,10 +77,11 @@ public static class EgoLuaApiGenerator
                 for (int i = paramStart; i < m.Parameters.Count; i++)
                 {
                     EgoLuaParamSpec p = m.Parameters[i];
-                    sb.Append("---@param ").Append(p.Name);
+                    string safeName = SanitizeLuaParamName(p.Name);
+                    sb.Append("---@param ").Append(safeName);
                     if (p.IsOptional) sb.Append('?');
                     sb.Append(' ').AppendLine(p.LuaType);
-                    luaParamNames.Add(p.Name);
+                    luaParamNames.Add(safeName);
                 }
 
                 if (!string.Equals(m.ReturnLuaType, "nil", StringComparison.Ordinal))

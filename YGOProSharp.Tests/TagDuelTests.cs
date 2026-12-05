@@ -420,4 +420,58 @@ public sealed class TagDuelTests
         }
     }
 
+    [Fact]
+    public void EgoDuelClassicTagSwapsOnTurnTwoAfterNewTurnWithoutLeakingDeckTop()
+    {
+        uint c1 = 1001u, c2 = 1002u, c3 = 1003u, c4 = 1004u;
+        Dictionary<uint, YGOProSharp.EgoOcg.Core.EgoCardData> db = new()
+        {
+            [c1] = new() { Code = c1, Type = (uint)(CardType.Monster | CardType.Normal), Level = 4, Attack = 1800, Defense = 1000, Race = (YGOProSharp.EgoOcg.Core.EgoRace)1, Attribute = 1 },
+            [c2] = new() { Code = c2, Type = (uint)(CardType.Monster | CardType.Normal), Level = 4, Attack = 1800, Defense = 1000, Race = (YGOProSharp.EgoOcg.Core.EgoRace)1, Attribute = 1 },
+            [c3] = new() { Code = c3, Type = (uint)(CardType.Monster | CardType.Normal), Level = 4, Attack = 1800, Defense = 1000, Race = (YGOProSharp.EgoOcg.Core.EgoRace)1, Attribute = 1 },
+            [c4] = new() { Code = c4, Type = (uint)(CardType.Monster | CardType.Normal), Level = 4, Attack = 1800, Defense = 1000, Race = (YGOProSharp.EgoOcg.Core.EgoRace)1, Attribute = 1 }
+        };
+
+        using YGOProSharp.EgoOcg.Engine.EgoDuel duel = new(new YGOProSharp.EgoOcg.Engine.EgoDuelOptions
+        {
+            Flags = YGOProSharp.EgoOcg.Core.EgoDuelFlags.ModeMr5 | YGOProSharp.EgoOcg.Core.EgoDuelFlags.ClassicTagMode | YGOProSharp.EgoOcg.Core.EgoDuelFlags.PseudoShuffle,
+            Team0StartLp = 16000,
+            Team1StartLp = 16000,
+            Team0StartHand = 2,
+            Team1StartHand = 2,
+            CardReader = code => db.TryGetValue(code, out var d) ? d : null
+        });
+
+        for (int i = 0; i < 6; ++i)
+        {
+            duel.AddCard(c1, 0, 0, CardLocation.Deck, 0, CardPosition.FaceDownDefence);
+            duel.AddTagCard(c2, 0, CardLocation.Deck);
+            duel.AddCard(c4, 1, 1, CardLocation.Deck, 0, CardPosition.FaceDownDefence);
+            duel.AddTagCard(c3, 1, CardLocation.Deck);
+        }
+
+        List<YGOProSharp.EgoOcg.Core.EgoDuelEvent> events = [];
+        duel.EventEmitted += ev => events.Add(ev);
+
+        duel.Start();
+        AssertEqual((int)YGOProSharp.EgoOcg.Core.EgoDuelStatus.Awaiting, (int)duel.Step());
+        AssertEqual(1, duel.TurnCount);
+        AssertEqual(0, duel.TurnPlayer);
+        AssertFalse(events.Any(static e => e is YGOProSharp.EgoOcg.Core.EgoTagSwappedEvent));
+
+        // 结束 Turn 1 -> 进入 Turn 2（Team 1）：必须在 MSG_NEW_TURN 之后立即触发 TagSwap(1)，且不泄露牌堆顶卡密
+        events.Clear();
+        duel.SetResponse(YGOProSharp.EgoOcg.Engine.EgoResponseDecoder.EncodeIdleCommand(YGOProSharp.EgoOcg.Core.EgoIdleCommand.ToEndPhase));
+        AssertEqual((int)YGOProSharp.EgoOcg.Core.EgoDuelStatus.Awaiting, (int)duel.Step());
+
+        AssertEqual(2, duel.TurnCount);
+        AssertEqual(1, duel.TurnPlayer);
+        int turnIdx = events.FindIndex(static e => e is YGOProSharp.EgoOcg.Core.EgoTurnStartedEvent t && t.TurnNumber == 2);
+        int swapIdx = events.FindIndex(static e => e is YGOProSharp.EgoOcg.Core.EgoTagSwappedEvent s && s.Player == 1);
+        AssertTrue(turnIdx >= 0 && swapIdx > turnIdx);
+        YGOProSharp.EgoOcg.Core.EgoTagSwappedEvent swapEv = (YGOProSharp.EgoOcg.Core.EgoTagSwappedEvent)events[swapIdx];
+        AssertEqual(0U, swapEv.TopDeckCode);
+        AssertTrue(duel.Players[1].Hand.All(c => c.Code == c3));
+    }
+
 }

@@ -128,7 +128,7 @@ public sealed class NativeDuelSession : IDuelSession
             {
                 return 2;
             }
-            else if (++fail == 10)
+            else if (++fail >= 256)
             {
                 return -1;
             }

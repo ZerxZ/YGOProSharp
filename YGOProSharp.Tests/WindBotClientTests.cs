@@ -517,4 +517,300 @@ public sealed class WindBotClientTests
         AssertTrue(threw);
     }
 
+    [Fact]
+    public void WindBotRecoversFromMsgRetryWithLegalFallbacksAndResetsCounter()
+    {
+        string previousDirectory = Environment.CurrentDirectory;
+        string temporaryDirectory = Path.Combine(Path.GetTempPath(), "YGOProSharpRetryRecover_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(temporaryDirectory, "Decks"));
+
+        try
+        {
+            File.WriteAllLines(Path.Combine(temporaryDirectory, "Decks", "AI_Yubel.ydk"), ["1001", "1001", "1001"]);
+            Environment.CurrentDirectory = temporaryDirectory;
+
+            INamedCardRepository botCards = TestNamedRepository(
+                TestNamedCard(1001, (int)CardType.Monster | (int)CardType.Normal, level: 4, attack: 1800, defense: 1000, name: "RetryMonster"));
+            WindBot.WindBotService service = new(new WindBot.WindBotRuntimeOptions { CardRepository = botCards });
+
+            using WindBot.WindBotDirectClient direct = service.CreateDirectClient(new WindBot.WindBotInfo
+            {
+                Name = "RetryBot",
+                Deck = "AI_Yubel",
+                Chat = false
+            });
+            direct.Start(pumpInitialHandshake: true);
+            _ = direct.DrainCtosPackets();
+
+            // 模拟对局开始（先攻）
+            using (MemoryStream ms = new())
+            using (BinaryWriter w = new(ms, Encoding.UTF8, leaveOpen: true))
+            {
+                w.Write((byte)GameMessage.Start);
+                w.Write((byte)0); // first
+                w.Write((byte)5); // MR5
+                w.Write(8000);
+                w.Write(8000);
+                w.Write((short)3);
+                w.Write((short)0);
+                w.Write((short)3);
+                w.Write((short)0);
+                direct.FeedStocPacket(StocMessage.GameMsg, ms.ToArray());
+            }
+
+            // 发送一个可进 M2 / 可进 EP / 可攻击的 SelectBattleCmd
+            static byte[] BuildBattleCmdPrompt()
+            {
+                using MemoryStream ms = new();
+                using BinaryWriter w = new(ms, Encoding.UTF8, leaveOpen: true);
+                w.Write((byte)GameMessage.SelectBattleCmd);
+                w.Write((byte)0); // player
+                w.Write((byte)0); // activatable count
+                w.Write((byte)1); // attackable count
+                w.Write(1001);
+                w.Write((byte)0); // con
+                w.Write((byte)CardLocation.MonsterZone);
+                w.Write((byte)0); // seq
+                w.Write((byte)1); // can direct attack
+                w.Write((byte)1); // can M2
+                w.Write((byte)1); // can EP
+                return ms.ToArray();
+            }
+
+            direct.FeedStocPacket(StocMessage.GameMsg, BuildBattleCmdPrompt());
+            IReadOnlyList<byte[]> firstResponses = direct.DrainCtosPackets()
+                .Where(static p => p.Length >= 5 && p[0] == (byte)CtosMessage.Response)
+                .ToList();
+            AssertEqual(1, firstResponses.Count);
+            int initialAction = BinaryPrimitives.ReadInt32LittleEndian(firstResponses[0].AsSpan(1, 4));
+            AssertTrue(direct.IsConnected);
+
+            // 收到第 1 次 MSG_RETRY：绝不立刻断线，必须自动换用不同的合法兜底响应！
+            direct.FeedStocPacket(StocMessage.GameMsg, [(byte)GameMessage.Retry]);
+            AssertTrue(direct.IsConnected);
+            IReadOnlyList<byte[]> retry1Responses = direct.DrainCtosPackets()
+                .Where(static p => p.Length >= 5 && p[0] == (byte)CtosMessage.Response)
+                .ToList();
+            AssertEqual(1, retry1Responses.Count);
+            int fallback1Action = BinaryPrimitives.ReadInt32LittleEndian(retry1Responses[0].AsSpan(1, 4));
+            AssertTrue(fallback1Action != initialAction);
+
+            // 收到第 2 次 MSG_RETRY：继续存活并切换下一个合法兜底响应
+            direct.FeedStocPacket(StocMessage.GameMsg, [(byte)GameMessage.Retry]);
+            AssertTrue(direct.IsConnected);
+            IReadOnlyList<byte[]> retry2Responses = direct.DrainCtosPackets()
+                .Where(static p => p.Length >= 5 && p[0] == (byte)CtosMessage.Response)
+                .ToList();
+            AssertEqual(1, retry2Responses.Count);
+            int fallback2Action = BinaryPrimitives.ReadInt32LittleEndian(retry2Responses[0].AsSpan(1, 4));
+            AssertTrue(fallback2Action != fallback1Action && fallback2Action != initialAction);
+
+            // 收到正常推进消息后，重试计数重置；重新下发 SelectBattleCmd 后可再次承受 MSG_RETRY 恢复
+            direct.FeedStocPacket(StocMessage.GameMsg, [(byte)GameMessage.NewPhase, (byte)((int)DuelPhase.Main2 & 0xFF), (byte)(((int)DuelPhase.Main2 >> 8) & 0xFF)]);
+            direct.FeedStocPacket(StocMessage.GameMsg, BuildBattleCmdPrompt());
+            _ = direct.DrainCtosPackets();
+            direct.FeedStocPacket(StocMessage.GameMsg, [(byte)GameMessage.Retry]);
+            AssertTrue(direct.IsConnected);
+            _ = direct.DrainCtosPackets();
+
+            // 连续超出最大重试上限（3 次）后必须干净断线，防止死循环
+            for (int i = 0; i < 4 && direct.IsConnected; ++i)
+                direct.FeedStocPacket(StocMessage.GameMsg, [(byte)GameMessage.Retry]);
+            AssertFalse(direct.IsConnected);
+        }
+        finally
+        {
+            Environment.CurrentDirectory = previousDirectory;
+            Directory.Delete(temporaryDirectory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void WindBotSurvivesStateDesyncNullCardsAliasAnnounceAndForcedIdleCmd()
+    {
+        string previousDirectory = Environment.CurrentDirectory;
+        string temporaryDirectory = Path.Combine(Path.GetTempPath(), "YGOProSharpResilience_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(temporaryDirectory, "Decks"));
+
+        try
+        {
+            File.WriteAllLines(Path.Combine(temporaryDirectory, "Decks", "AI_Yubel.ydk"), ["1001", "1002"]);
+            Environment.CurrentDirectory = temporaryDirectory;
+
+            NamedCard normalCard = TestNamedCard(1001, (int)CardType.Monster | (int)CardType.Normal, level: 4, attack: 1800, defense: 1000, name: "BaseMon");
+            NamedCard aliasCard = new(1002, 3, alias: 1001, setcode: 0, type: (int)(CardType.Monster | CardType.Effect), level: 4, lScale: 0, rScale: 0, race: 1, attribute: 1, attack: 1900, defense: 1000, linkMarker: 0, name: "AliasMon", description: "alias");
+            INamedCardRepository botCards = TestNamedRepository(normalCard, aliasCard);
+            WindBot.WindBotService service = new(new WindBot.WindBotRuntimeOptions { CardRepository = botCards });
+
+            using WindBot.WindBotDirectClient direct = service.CreateDirectClient(new WindBot.WindBotInfo
+            {
+                Name = "ResilientBot",
+                Deck = "AI_Yubel",
+                Chat = false
+            });
+            direct.Start(pumpInitialHandshake: true);
+            _ = direct.DrainCtosPackets();
+
+            // 开局：特意把初始卡组长度设为 0，测试空卡组抽卡与错位状态同步
+            using (MemoryStream ms = new())
+            using (BinaryWriter w = new(ms, Encoding.UTF8, leaveOpen: true))
+            {
+                w.Write((byte)GameMessage.Start);
+                w.Write((byte)0);
+                w.Write((byte)5);
+                w.Write(8000);
+                w.Write(8000);
+                w.Write((short)0);
+                w.Write((short)0);
+                w.Write((short)0);
+                w.Write((short)0);
+                direct.FeedStocPacket(StocMessage.GameMsg, ms.ToArray());
+            }
+
+            // 1. 空牌堆 MSG_DRAW 不得抛 ArgumentOutOfRangeException
+            using (MemoryStream ms = new())
+            using (BinaryWriter w = new(ms, Encoding.UTF8, leaveOpen: true))
+            {
+                w.Write((byte)GameMessage.Draw);
+                w.Write((byte)0);
+                w.Write((byte)1);
+                w.Write(1001);
+                direct.FeedStocPacket(StocMessage.GameMsg, ms.ToArray());
+            }
+
+            // 2. MonsterZone 空槽收到 len > 8 的 MSG_UPDATE_DATA 不得抛 NRE（自动补建并更新）
+            using (MemoryStream ms = new())
+            using (BinaryWriter w = new(ms, Encoding.UTF8, leaveOpen: true))
+            {
+                w.Write((byte)GameMessage.UpdateData);
+                w.Write((byte)0);
+                w.Write((byte)CardLocation.MonsterZone);
+                w.Write(12); // len = 12 (>8)
+                w.Write((int)Query.Code);
+                w.Write(1001);
+                // 刻意不写剩余 6 槽，验证截断包也不抛 EndOfStreamException
+                direct.FeedStocPacket(StocMessage.GameMsg, ms.ToArray());
+            }
+
+            // 3. 引用超量素材 / 不存在槽位的 MSG_CHAINING 与 MSG_SELECT_CHAIN 不得抛 NRE，且返回合法响应
+            using (MemoryStream ms = new())
+            using (BinaryWriter w = new(ms, Encoding.UTF8, leaveOpen: true))
+            {
+                w.Write((byte)GameMessage.Chaining);
+                w.Write(1001);
+                w.Write((byte)0);
+                w.Write((byte)(CardLocation.MonsterZone | CardLocation.Overlay));
+                w.Write((byte)3);
+                w.Write((byte)2);
+                w.Write((byte)0);
+                w.Write((byte)CardLocation.MonsterZone);
+                w.Write((byte)3);
+                w.Write(0);
+                w.Write((byte)1);
+                direct.FeedStocPacket(StocMessage.GameMsg, ms.ToArray());
+            }
+
+            using (MemoryStream ms = new())
+            using (BinaryWriter w = new(ms, Encoding.UTF8, leaveOpen: true))
+            {
+                w.Write((byte)GameMessage.SelectChain);
+                w.Write((byte)0); // player
+                w.Write((byte)1); // count
+                w.Write((byte)0); // specount
+                w.Write(0);       // hint1
+                w.Write(0);       // hint2
+                w.Write((byte)0); // flag
+                w.Write((byte)1); // forced = true
+                w.Write(1001);
+                w.Write((byte)0);
+                w.Write((byte)(CardLocation.MonsterZone | CardLocation.Overlay));
+                w.Write((byte)4);
+                w.Write((byte)1);
+                w.Write(0);
+                direct.FeedStocPacket(StocMessage.GameMsg, ms.ToArray());
+            }
+            byte[] chainResp = direct.DrainCtosPackets().Last(static p => p[0] == (byte)CtosMessage.Response);
+            AssertEqual(0, BinaryPrimitives.ReadInt32LittleEndian(chainResp.AsSpan(1, 4)));
+
+            // 4. MSG_CONFIRM_CARDS / MSG_ATTACK 引用缺失槽位不崩溃
+            using (MemoryStream ms = new())
+            using (BinaryWriter w = new(ms, Encoding.UTF8, leaveOpen: true))
+            {
+                w.Write((byte)GameMessage.ConfirmCards);
+                w.Write((byte)0);
+                w.Write((byte)0);
+                w.Write((byte)1);
+                w.Write(1001);
+                w.Write((byte)1);
+                w.Write((byte)CardLocation.Hand);
+                w.Write((byte)5);
+                direct.FeedStocPacket(StocMessage.GameMsg, ms.ToArray());
+            }
+
+            using (MemoryStream ms = new())
+            using (BinaryWriter w = new(ms, Encoding.UTF8, leaveOpen: true))
+            {
+                w.Write((byte)GameMessage.Attack);
+                w.Write((byte)1);
+                w.Write((byte)CardLocation.MonsterZone);
+                w.Write((byte)4);
+                w.Write((byte)0);
+                w.Write((byte)0);
+                w.Write((byte)0);
+                w.Write((byte)0);
+                w.Write((byte)0);
+                direct.FeedStocPacket(StocMessage.GameMsg, ms.ToArray());
+            }
+
+            // 5. MSG_ANNOUNCE_CARD：除零安全 + 过滤 alias!=0（只能宣言 1001，绝不宣言 aliasCard 1002）
+            using (MemoryStream ms = new())
+            using (BinaryWriter w = new(ms, Encoding.UTF8, leaveOpen: true))
+            {
+                w.Write((byte)GameMessage.AnnounceCard);
+                w.Write((byte)0);
+                w.Write((byte)6);
+                w.Write(1);
+                w.Write(0);
+                w.Write(WindBot.Game.AI.Opcodes.OPCODE_DIV); // 1 / 0 -> 0（不抛 DivideByZeroException）
+                w.Write((int)CardType.Monster);
+                w.Write(WindBot.Game.AI.Opcodes.OPCODE_ISTYPE);
+                w.Write(WindBot.Game.AI.Opcodes.OPCODE_OR);
+                direct.FeedStocPacket(StocMessage.GameMsg, ms.ToArray());
+            }
+            byte[] announceResp = direct.DrainCtosPackets().Last(static p => p[0] == (byte)CtosMessage.Response);
+            AssertEqual(1001, BinaryPrimitives.ReadInt32LittleEndian(announceResp.AsSpan(1, 4)));
+
+            // 6. MSG_SELECT_IDLECMD 当 CanBattlePhase=0 且 CanEndPhase=0 时不得返回非法 ToEndPhase(7)
+            using (MemoryStream ms = new())
+            using (BinaryWriter w = new(ms, Encoding.UTF8, leaveOpen: true))
+            {
+                w.Write((byte)GameMessage.SelectIdleCmd);
+                w.Write((byte)0);
+                w.Write((byte)1); // 1 summonable
+                w.Write(1001);
+                w.Write((byte)0);
+                w.Write((byte)CardLocation.Hand);
+                w.Write((byte)0);
+                w.Write((byte)0); // spsummon
+                w.Write((byte)0); // repos
+                w.Write((byte)0); // mset
+                w.Write((byte)0); // sset
+                w.Write((byte)0); // activate
+                w.Write((byte)0); // CanBattlePhase = false
+                w.Write((byte)0); // CanEndPhase = false
+                w.Write((byte)0); // CanShuffle = false
+                direct.FeedStocPacket(StocMessage.GameMsg, ms.ToArray());
+            }
+            byte[] idleResp = direct.DrainCtosPackets().Last(static p => p[0] == (byte)CtosMessage.Response);
+            int idleAction = BinaryPrimitives.ReadInt32LittleEndian(idleResp.AsSpan(1, 4));
+            AssertEqual((int)WindBot.Game.MainPhaseAction.MainAction.Summon, idleAction & 0xffff);
+            AssertTrue(direct.IsConnected);
+        }
+        finally
+        {
+            Environment.CurrentDirectory = previousDirectory;
+            Directory.Delete(temporaryDirectory, recursive: true);
+        }
+    }
+
 }

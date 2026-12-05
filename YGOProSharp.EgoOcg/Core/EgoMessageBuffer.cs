@@ -43,6 +43,14 @@ public readonly ref struct EgoBinaryWriter(ArrayBufferWriter<byte> buffer)
         buffer.Advance(4);
     }
 
+    public void WriteBytes(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.IsEmpty)
+            return;
+        bytes.CopyTo(buffer.GetSpan(bytes.Length));
+        buffer.Advance(bytes.Length);
+    }
+
     public void WriteCardRefList(IReadOnlyList<EgoCard> cards)
     {
         WriteByte((byte)cards.Count);

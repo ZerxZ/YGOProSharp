@@ -12,7 +12,7 @@ public class NetworkClient : INetworkTransport
     public event Action<byte[]>? DataReceived;
 
     private const int BufferSize = 4096;
-    private const int MaxPendingSendOperations = 512;
+    private const int MaxPendingSendOperations = 4096;
 
     private readonly byte[] _receiveBuffer = new byte[BufferSize];
     private readonly SemaphoreSlim _sendLock = new(1, 1);

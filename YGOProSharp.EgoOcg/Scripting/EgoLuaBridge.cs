@@ -43,11 +43,14 @@ public sealed partial class EgoLuaBridge(EgoDuel duel)
     public void DebugMessage(string message) => _duel.Log(message, EgoLogType.ForDebug);
 
     [EgoLuaMethod("Debug", "AddCard", Summary = "调试/残局模式向指定区域直接放置一张卡片", Compat = EgoLuaApiCompat.All)]
-    public EgoCard DebugAddCard(uint code, int owner, int controller, CardLocation location, int sequence, CardPosition pos)
+    public EgoCard DebugAddCard(uint code, int owner, int controller, CardLocation location, int sequence, CardPosition pos, bool proc = false)
     {
         if (!_duel.Options.AllowDebugApi)
             throw new InvalidOperationException("Debug.AddCard is disabled unless EgoDuelOptions.AllowDebugApi is enabled.");
-        return _duel.AddCard(code, owner, controller, location, sequence, pos);
+        EgoCard card = _duel.AddCard(code, owner, controller, location, sequence, pos);
+        if (proc)
+            card.Status |= EgoCardStatus.ProcComplete;
+        return card;
     }
 
     [EgoLuaMethod("Debug", "SetPlayerInfo", Summary = "调试/残局模式设置玩家生命值、起始手牌与每回合抽卡数", Compat = EgoLuaApiCompat.All)]
@@ -56,6 +59,77 @@ public sealed partial class EgoLuaBridge(EgoDuel duel)
         if (!_duel.Options.AllowDebugApi)
             throw new InvalidOperationException("Debug.SetPlayerInfo is disabled unless EgoDuelOptions.AllowDebugApi is enabled.");
         _duel.SetPlayerInfo(player, lp, startHand, drawCount);
+    }
+
+    [EgoLuaMethod("Debug", "PreSummon", Summary = "调试/残局模式预设卡片的召唤方式与召唤来源区域", Compat = EgoLuaApiCompat.All)]
+    public void DebugPreSummon(EgoCard card, EgoSummonType summonType, CardLocation summonLocation = 0)
+    {
+        if (!_duel.Options.AllowDebugApi)
+            throw new InvalidOperationException("Debug.PreSummon is disabled unless EgoDuelOptions.AllowDebugApi is enabled.");
+        card.SummonType = summonType;
+        card.SummonLocation = summonLocation;
+    }
+
+    [EgoLuaMethod("Debug", "PreEquip", Summary = "调试/残局模式直接将装备卡装备到表侧怪兽", Compat = EgoLuaApiCompat.All)]
+    public bool DebugPreEquip(EgoCard equipCard, EgoCard target)
+    {
+        if (!_duel.Options.AllowDebugApi)
+            throw new InvalidOperationException("Debug.PreEquip is disabled unless EgoDuelOptions.AllowDebugApi is enabled.");
+        if (equipCard.Location != CardLocation.SpellZone || target.Location != CardLocation.MonsterZone || target.IsFaceDown)
+            return false;
+        equipCard.EquipTarget = target;
+        if (!target.EquipCards.Contains(equipCard))
+            target.EquipCards.Add(equipCard);
+        equipCard.SetCardTarget(target);
+        return true;
+    }
+
+    [EgoLuaMethod("Debug", "PreSetTarget", Summary = "调试/残局模式直接建立持续取对象关系", Compat = EgoLuaApiCompat.All)]
+    public void DebugPreSetTarget(EgoCard card, EgoCard target)
+    {
+        if (!_duel.Options.AllowDebugApi)
+            throw new InvalidOperationException("Debug.PreSetTarget is disabled unless EgoDuelOptions.AllowDebugApi is enabled.");
+        card.SetCardTarget(target);
+    }
+
+    [EgoLuaMethod("Debug", "PreAddCounter", Summary = "调试/残局模式直接向卡片放置指示物", Compat = EgoLuaApiCompat.All)]
+    public void DebugPreAddCounter(EgoCard card, int counterType, int count = 1)
+    {
+        if (!_duel.Options.AllowDebugApi)
+            throw new InvalidOperationException("Debug.PreAddCounter is disabled unless EgoDuelOptions.AllowDebugApi is enabled.");
+        card.AddCounter((ushort)counterType, (ushort)Math.Max(0, count));
+    }
+
+    [EgoLuaMethod("Debug", "ReloadFieldBegin", Summary = "调试/残局模式清空场地并重设决斗标志与大师规则", Compat = EgoLuaApiCompat.All)]
+    public void DebugReloadFieldBegin(uint flag, int rule = 0) => _duel.ReloadFieldBegin(flag, rule);
+
+    [EgoLuaMethod("Debug", "ReloadFieldEnd", Summary = "调试/残局模式结束布局并向客户端下发 MSG_RELOAD_FIELD", Compat = EgoLuaApiCompat.All)]
+    public void DebugReloadFieldEnd() => _duel.ReloadFieldEnd();
+
+    [EgoLuaMethod("Debug", "SetAIName", Summary = "调试/残局模式设置对手 AI 显示名称", Compat = EgoLuaApiCompat.All)]
+    public void DebugSetAIName(string name)
+    {
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(name ?? string.Empty);
+        int len = Math.Min(bytes.Length, 127);
+        _duel.Messages.WriteMessage(GameMessage.AiName, w =>
+        {
+            w.WriteUInt16((ushort)len);
+            w.WriteBytes(bytes.AsSpan(0, len));
+            w.WriteByte(0);
+        });
+    }
+
+    [EgoLuaMethod("Debug", "ShowHint", Summary = "调试/残局模式向客户端弹出提示文本消息", Compat = EgoLuaApiCompat.All)]
+    public void DebugShowHint(string message)
+    {
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(message ?? string.Empty);
+        int len = Math.Min(bytes.Length, 1023);
+        _duel.Messages.WriteMessage(GameMessage.ShowHint, w =>
+        {
+            w.WriteUInt16((ushort)len);
+            w.WriteBytes(bytes.AsSpan(0, len));
+            w.WriteByte(0);
+        });
     }
 
     /// <summary>

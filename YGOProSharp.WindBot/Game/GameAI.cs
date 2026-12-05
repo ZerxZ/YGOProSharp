@@ -319,7 +319,8 @@ namespace WindBot.Game
                     if (ShouldExecute(exec, card, ExecutorType.Activate, battle.ActivableDescs[i]))
                     {
                         _dialogs.SendChaining(ResolveDialogCardName(card));
-                        return new BattlePhaseAction(BattlePhaseAction.BattleAction.Activate, card.ActionIndex);
+                        int actionIndex = i < battle.ActivableIndexes.Count ? battle.ActivableIndexes[i] : card.ActionIndex[0];
+                        return new BattlePhaseAction(BattlePhaseAction.BattleAction.Activate, actionIndex);
                     }
                 }
             }
@@ -377,10 +378,19 @@ namespace WindBot.Game
                 return ToEndPhase();
 
             Logger.DebugWriteLine("No monster to attack, but can't leave battle phase.", true);
-            BattlePhaseAction fallbackAction = Attack(battle.AttackableCards[0], (defenders.Count == 0) ? null : defenders[0]);
-            _pendingAttacker = null; // don't fall into the preselected attack target logic which can cancel the attack and cause an infinite loop
-            _pendingAttackTarget = null;
-            return fallbackAction;
+            if (battle.AttackableCards.Count > 0)
+            {
+                BattlePhaseAction fallbackAction = Attack(battle.AttackableCards[0], (defenders.Count == 0) ? null : defenders[0]);
+                _pendingAttacker = null; // don't fall into the preselected attack target logic which can cancel the attack and cause an infinite loop
+                _pendingAttackTarget = null;
+                return fallbackAction;
+            }
+            if (battle.ActivableCards.Count > 0)
+            {
+                int actionIndex = battle.ActivableIndexes.Count > 0 ? battle.ActivableIndexes[0] : battle.ActivableCards[0].ActionIndex[0];
+                return new BattlePhaseAction(BattlePhaseAction.BattleAction.Activate, actionIndex);
+            }
+            return ToEndPhase();
         }
 
         /// <summary>
@@ -561,7 +571,7 @@ namespace WindBot.Game
             // Always select the first available counters.
             int[] used = new int[counters.Count];
             int i = 0;
-            while (quantity > 0)
+            while (quantity > 0 && i < counters.Count)
             {
                 if (counters[i] >= quantity)
                 {
@@ -639,7 +649,10 @@ namespace WindBot.Game
                     if (ShouldExecute(exec, card, ExecutorType.Activate, main.ActivableDescs[i]))
                     {
                         _dialogs.SendActivate(ResolveDialogCardName(card));
-                        return new MainPhaseAction(MainPhaseAction.MainAction.Activate, card.ActionActivateIndex[main.ActivableDescs[i]]);
+                        int activateIndex = card.ActionActivateIndex.TryGetValue(main.ActivableDescs[i], out int idx)
+                            ? idx
+                            : card.ActionIndex[5];
+                        return new MainPhaseAction(MainPhaseAction.MainAction.Activate, activateIndex);
                     }
                 }
                 foreach (ClientCard card in main.MonsterSetableCards)
@@ -696,8 +709,35 @@ namespace WindBot.Game
             if (main.CanBattlePhase && (Duel.Fields[0].HasAttackingMonster() || !main.CanEndPhase))
                 return new MainPhaseAction(MainPhaseAction.MainAction.ToBattlePhase);
 
+            if (main.CanEndPhase)
+            {
+                _dialogs.SendEndTurn();
+                return new MainPhaseAction(MainPhaseAction.MainAction.ToEndPhase);
+            }
+
+            if (main.CanBattlePhase)
+                return new MainPhaseAction(MainPhaseAction.MainAction.ToBattlePhase);
+            if (main.ActivableCards.Count > 0)
+            {
+                ClientCard card = main.ActivableCards[0];
+                int activateIndex = card.ActionActivateIndex.TryGetValue(main.ActivableDescs[0], out int idx)
+                    ? idx
+                    : card.ActionIndex[5];
+                return new MainPhaseAction(MainPhaseAction.MainAction.Activate, activateIndex);
+            }
+            if (main.SummonableCards.Count > 0)
+                return new MainPhaseAction(MainPhaseAction.MainAction.Summon, main.SummonableCards[0].ActionIndex);
+            if (main.SpecialSummonableCards.Count > 0)
+                return new MainPhaseAction(MainPhaseAction.MainAction.SpSummon, main.SpecialSummonableCards[0].ActionIndex);
+            if (main.ReposableCards.Count > 0)
+                return new MainPhaseAction(MainPhaseAction.MainAction.Repos, main.ReposableCards[0].ActionIndex);
+            if (main.MonsterSetableCards.Count > 0)
+                return new MainPhaseAction(MainPhaseAction.MainAction.SetMonster, main.MonsterSetableCards[0].ActionIndex);
+            if (main.SpellSetableCards.Count > 0)
+                return new MainPhaseAction(MainPhaseAction.MainAction.SetSpell, main.SpellSetableCards[0].ActionIndex);
+
             _dialogs.SendEndTurn();
-            return new MainPhaseAction(MainPhaseAction.MainAction.ToEndPhase); 
+            return new MainPhaseAction(MainPhaseAction.MainAction.ToEndPhase);
         }
 
         /// <summary>
@@ -885,6 +925,9 @@ namespace WindBot.Game
         /// <returns>Selected position.</returns>
         public CardPosition OnSelectPosition(int cardId, IList<CardPosition> positions)
         {
+            if (positions == null || positions.Count == 0)
+                return CardPosition.FaceUpAttack;
+
             CardPosition executor_selected = Executor.OnSelectPosition(cardId, positions);
 
             CardPosition selector_selected = GetSelectedPosition();
@@ -978,7 +1021,7 @@ namespace WindBot.Game
                 && CanReachSum(cards, index + 1, currentSum + card.OpParam2, min, max);
         }
 
-        private bool IsValidSumSelection(IList<ClientCard> selected, IList<ClientCard> cards,
+        public bool IsValidSumSelection(IList<ClientCard> selected, IList<ClientCard> cards,
             IList<ClientCard> mandatoryCards, int sum, int min, int max, bool exactEqual)
         {
             if (selected == null || selected.Distinct().Count() != selected.Count
@@ -1223,6 +1266,9 @@ namespace WindBot.Game
         {
             int announced = m_announce;
             m_announce = 0;
+
+            if (avail == null || avail.Count == 0)
+                return announced > 0 ? announced : 0;
 
             int selected = Executor.OnAnnounceCard(avail);
             if (avail.Contains(selected))
@@ -1540,6 +1586,8 @@ namespace WindBot.Game
         {
             int selected = m_number;
             m_number = -1;
+            if (numbers == null || numbers.Count == 0)
+                return 0;
             if (numbers.Contains(selected))
                 return numbers.IndexOf(selected);
 
@@ -1617,6 +1665,8 @@ namespace WindBot.Game
 
         private bool ShouldExecute(CardExecutor exec, ClientCard card, ExecutorType type, int desc = -1, int timing = -1)
         {
+            if (card == null)
+                return false;
             Executor.SetCard(type, card, desc, timing);
             if (card.Id != 0 && type == ExecutorType.Activate)
             {
@@ -1625,7 +1675,7 @@ namespace WindBot.Game
                 if (!Executor.OnPreActivate(card))
                     return false;
             }
-            bool result = card != null && exec.Type == type &&
+            bool result = exec.Type == type &&
                 (exec.CardId == -1 || card.IsOriginalCode(exec.CardId)) &&
                 (exec.Func == null || exec.Func());
             if (card.Id != 0 && type == ExecutorType.Activate && result)

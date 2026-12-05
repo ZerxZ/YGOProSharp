@@ -17,7 +17,7 @@ public sealed class WebSocketNetworkClient : INetworkTransport
 
     private const int ReceiveChunkSize = 4096;
     private const int DefaultMaxMessageLength = 1024 * 1024;
-    private const int MaxPendingSendOperations = 512;
+    private const int MaxPendingSendOperations = 4096;
 
     private readonly WebSocketFramingMode _framingMode;
     private readonly Action<ClientWebSocketOptions>? _configureOptions;

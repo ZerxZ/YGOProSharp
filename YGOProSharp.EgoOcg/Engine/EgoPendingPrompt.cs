@@ -36,10 +36,19 @@ public sealed record EgoBattlePrompt(
     bool CanEnterMain2,
     bool CanEnterEnd) : EgoPendingPrompt(Player);
 
+public readonly record struct EgoTriggerEventContext(
+    EgoGroup? EventGroup,
+    int EventPlayer,
+    int EventValue,
+    EgoEffect? ReasonEffect,
+    EgoReason Reason,
+    int ReasonPlayer);
+
 public sealed record EgoChainPrompt(
     int Player,
     IReadOnlyList<EgoEffect> Candidates,
-    EgoChainContinuation Continuation) : EgoPendingPrompt(Player);
+    EgoChainContinuation Continuation,
+    IReadOnlyList<EgoTriggerEventContext>? TriggerContexts = null) : EgoPendingPrompt(Player);
 
 public sealed record EgoTributePrompt(
     int Player,

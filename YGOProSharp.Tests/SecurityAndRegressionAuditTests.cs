@@ -696,6 +696,115 @@ public sealed class SecurityAndRegressionAuditTests
         AssertTrue(logs.Any(static l => l.Contains("timed out", StringComparison.OrdinalIgnoreCase)));
     }
 
+    [Fact]
+    public void ServerQueryPositionParsingMasksOpponentFacedownCardsAndRewindsRetryReplay()
+    {
+        // 1. 验证 Game.TryReadCardPosition 对 Query.Position-only（12B）与 Query.Code|Query.Position（16B）以及短包（8B）的精确解析
+        byte[] posOnly = new byte[8];
+        BinaryPrimitives.WriteInt32LittleEndian(posOnly.AsSpan(0, 4), (int)Query.Position);
+        posOnly[4] = 1; // controller = 1（旧实现误用低字节 controller & 0x5 导致把对手里侧怪判成表侧！）
+        posOnly[5] = (byte)CardLocation.MonsterZone;
+        posOnly[6] = 0;
+        posOnly[7] = (byte)CardPosition.FaceDownDefence;
+        AssertTrue(Game.TryReadCardPosition(posOnly, out byte parsedPos1));
+        AssertEqual((byte)CardPosition.FaceDownDefence, parsedPos1);
+
+        byte[] codeAndPos = new byte[12];
+        BinaryPrimitives.WriteInt32LittleEndian(codeAndPos.AsSpan(0, 4), (int)(Query.Code | Query.Position));
+        BinaryPrimitives.WriteInt32LittleEndian(codeAndPos.AsSpan(4, 4), 1001);
+        codeAndPos[8] = 0; // controller = 0
+        codeAndPos[9] = (byte)CardLocation.MonsterZone;
+        codeAndPos[10] = 2;
+        codeAndPos[11] = (byte)CardPosition.FaceUpAttack;
+        AssertTrue(Game.TryReadCardPosition(codeAndPos, out byte parsedPos2));
+        AssertEqual((byte)CardPosition.FaceUpAttack, parsedPos2);
+
+        // 8 字节占位记录（rawWithoutLength 仅 4 字节 flag=0）不得抛 IndexOutOfRangeException
+        byte[] maskedRecord = new byte[4];
+        AssertFalse(Game.TryReadCardPosition(maskedRecord, out _));
+
+        // 2. 验证真实对局中 IsCardHiddenFromPlayer 正确识别对手（controller=1）里侧怪为隐藏、表侧怪为公开，且 MSG_RETRY 回滚录像而非直接杀掉录像
+        Card mon = TestCard(1001, (int)CardType.Monster | (int)CardType.Normal, level: 4, race: 1, attribute: 1, attack: 1800, defense: 1000);
+        ICardRepository repo = TestRepository(mon);
+        InMemoryScriptProvider stubScripts = new();
+        stubScripts.RegisterText("constant.lua", "-- stub");
+        stubScripts.RegisterText("utility.lua", "-- stub");
+        stubScripts.RegisterText("procedure.lua", "-- stub");
+
+        using NativeOcgRuntime runtime = new();
+        runtime.Initialize(new OcgRuntimeOptions(".", "script", "cards.cdb", new RepositoryCardDataProvider(repo), stubScripts));
+
+        CoreServer server = new(runtime.DuelFactory, repo, new ServerOptions
+        {
+            EnableNetworkListener = false,
+            Game = new GameOptions { Mode = 0, StartLp = 8000, StartHand = 5, NoCheckDeck = true }
+        });
+        server.StartEmbedded();
+        try
+        {
+            YGOClient p0 = server.ConnectLocalClient();
+            YGOClient p1 = server.ConnectLocalClient();
+            int retryCountForP0 = 0;
+            p0.PacketReceivedRaw += pkt =>
+            {
+                if (pkt.Length >= 2 && pkt.Span[0] == (byte)StocMessage.GameMsg && pkt.Span[1] == (byte)GameMessage.Retry)
+                    retryCountForP0++;
+            };
+
+            SendPlayerJoin(p0, "Hero", "");
+            SendPlayerJoin(p1, "Rival", "");
+            PumpServerAndClients(server, p0, p1);
+
+            for (int i = 0; i < 2; ++i)
+            {
+                YGOClient c = i == 0 ? p0 : p1;
+                using MemoryStream ms = new();
+                using BinaryWriter w = new(ms);
+                w.Write((byte)CtosMessage.UpdateDeck);
+                w.Write(40);
+                w.Write(0);
+                for (int k = 0; k < 40; ++k)
+                    w.Write(1001);
+                c.Send(ms.ToArray());
+                SendSimpleCtos(c, CtosMessage.HsReady);
+            }
+            PumpServerAndClients(server, p0, p1);
+            SendSimpleCtos(p0, CtosMessage.HsStart);
+            PumpServerAndClients(server, p0, p1);
+            SendByteCtos(p0, CtosMessage.HandResult, 2); // Rock
+            SendByteCtos(p1, CtosMessage.HandResult, 1); // Scissors -> p0 wins
+            PumpServerAndClients(server, p0, p1);
+            SendByteCtos(p0, CtosMessage.TpResult, 1); // p0 goes first
+            PumpServerAndClients(server, p0, p1);
+
+            AssertEqual((int)GameState.Duel, (int)server.Game!.State);
+
+            // 验证对手手牌（controller=1，FaceDown）对 viewerSide=0 必须隐藏（修复前误判为公开！）
+            AssertTrue(server.Game.IsCardHiddenFromPlayer(viewerSide: 0, controler: 1, location: (int)CardLocation.Hand, sequence: 0));
+            // 己方手牌对己方公开
+            AssertFalse(server.Game.IsCardHiddenFromPlayer(viewerSide: 0, controler: 0, location: (int)CardLocation.Hand, sequence: 0));
+
+            // 故意让 p0 发送非法响应（主阶 1 尝试进战斗阶段 ToBattlePhase=6，在先攻首回合非法）触发一次 MSG_RETRY
+            using (MemoryStream ms = new())
+            using (BinaryWriter w = new(ms))
+            {
+                w.Write((byte)CtosMessage.Response);
+                w.Write(6); // Illegal ToBattlePhase on Turn 1
+                p0.Send(ms.ToArray());
+            }
+            PumpServerAndClients(server, p0, p1);
+
+            AssertEqual(1, retryCountForP0);
+            AssertTrue(p0.IsConnected);
+            // 录像不能因一次可恢复 MSG_RETRY 被提前杀掉
+            AssertFalse(server.Game.Replay.Disabled);
+        }
+        finally
+        {
+            server.Stop();
+        }
+    }
+
     private sealed class SimpleSecurityCardProvider(params uint[] codes) : ICardDataProvider
     {
         private readonly HashSet<uint> _codes = [.. codes];

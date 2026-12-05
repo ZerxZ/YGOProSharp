@@ -49,6 +49,15 @@ public sealed partial class EgoLuaBridge
         e.TargetRangeOpp = oppRange;
     }
 
+    [EgoLuaMethod("Effect", "SetAbsoluteRange", Summary = "以绝对玩家视角设置场地持续效果的影响范围", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    public void EffectSetAbsoluteRange(EgoEffect e, int player, uint selfRange, uint oppRange = 0)
+    {
+        e.Property |= EgoEffectFlag.AbsoluteTarget;
+        e.FieldPlayer = (uint)player <= 1U ? player : 0;
+        e.TargetRangeSelf = selfRange;
+        e.TargetRangeOpp = oppRange;
+    }
+
     [EgoLuaMethod("Effect", "SetCountLimit", Summary = "设置发动次数上限及共享卡名/作用域标志（同时支持经典高位码与 EDOPro 分离式标志）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public void EffectSetCountLimit(EgoEffect e, int count, uint code = 0, uint flag = 0, int hoptIndex = 0)
     {
@@ -143,6 +152,7 @@ public sealed partial class EgoLuaBridge
     [EgoLuaMethod("Effect", "SetCondition", Summary = "绑定效果发动条件回调", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public void EffectSetCondition(EgoEffect e, object? callback)
     {
+        e.RawCondition = callback;
         e.Condition = callback switch
         {
             null => null,
@@ -155,6 +165,7 @@ public sealed partial class EgoLuaBridge
     [EgoLuaMethod("Effect", "SetCost", Summary = "绑定效果发动代价回调（自动拆接 chk=0 预检与 chk=1 执行）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public void EffectSetCost(EgoEffect e, object? callback)
     {
+        e.RawCost = callback;
         if (callback is null)
         {
             e.CostCheck = null;
@@ -191,6 +202,7 @@ public sealed partial class EgoLuaBridge
     [EgoLuaMethod("Effect", "SetTarget", Summary = "绑定效果取对象/校验回调或持续场地效果目标过滤器", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public void EffectSetTarget(EgoEffect e, object? callback)
     {
+        e.RawTarget = callback;
         if (callback is null)
         {
             e.TargetCheck = null;
@@ -230,6 +242,7 @@ public sealed partial class EgoLuaBridge
     [EgoLuaMethod("Effect", "SetOperation", Summary = "绑定效果处理执行回调", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public void EffectSetOperation(EgoEffect e, object? callback)
     {
+        e.RawOperation = callback;
         if (callback is null)
         {
             e.Operation = null;
@@ -327,4 +340,46 @@ public sealed partial class EgoLuaBridge
 
     [EgoLuaMethod("Effect", "GetOwnerTargetCount", Summary = "获取效果持续对象数量", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public int EffectGetOwnerTargetCount(EgoEffect e) => e.Handler.TargetCards.Count;
+
+    [EgoLuaMethod("Effect", "GetCondition", Summary = "获取效果绑定的原始条件函数", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    public object? EffectGetCondition(EgoEffect e) => e.RawCondition;
+
+    [EgoLuaMethod("Effect", "GetCost", Summary = "获取效果绑定的原始代价函数", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    public object? EffectGetCost(EgoEffect e) => e.RawCost;
+
+    [EgoLuaMethod("Effect", "GetTarget", Summary = "获取效果绑定的原始取对象/目标过滤函数", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    public object? EffectGetTarget(EgoEffect e) => e.RawTarget;
+
+    [EgoLuaMethod("Effect", "GetOperation", Summary = "获取效果绑定的原始处理函数", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    public object? EffectGetOperation(EgoEffect e) => e.RawOperation;
+
+    [EgoLuaMethod("Effect", "IsCostChecked", Summary = "判断当前效果发动是否需要执行代价检查", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    public bool EffectIsCostChecked(EgoEffect e) => e.IsCostChecked;
+
+    [EgoLuaMethod("Effect", "SetCostCheck", Summary = "设置当前效果是否执行代价检查", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    public void EffectSetCostCheck(EgoEffect e, bool check) => e.IsCostChecked = check;
+
+    [EgoLuaMethod("Effect", "UseCountLimit", Summary = "手动消耗指定玩家对该效果的一次发动次数", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    public void EffectUseCountLimit(EgoEffect e, int player, int count = 1, bool oathOnly = false)
+    {
+        _ = oathOnly;
+        for (int i = 0; i < Math.Max(1, count); i++)
+            _duel.Chains.RecordEffectUsage(player, e);
+    }
+
+    [EgoLuaMethod("Effect", "GetActiveType", Summary = "获取效果发动时所属卡片的类型位掩码", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    public uint EffectGetActiveType(EgoEffect e) => e.Handler.GetTypeFlags();
+
+    [EgoLuaMethod("Effect", "GetFieldID", Summary = "获取效果在当前对局中的唯一场上编号", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    public uint EffectGetFieldID(EgoEffect e) => e.FieldId;
+
+    [EgoLuaMethod("Effect", "GetRange", Summary = "获取效果生效的区域位掩码（LOCATION_*）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    public uint EffectGetRange(EgoEffect e) => (uint)e.Range;
+
+    [EgoLuaMethod("Effect", "IsHasRange", Summary = "判断效果生效区域是否包含指定区域位", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    public bool EffectIsHasRange(EgoEffect e, CardLocation range) => (e.Range & range) != 0;
+
+    [EgoLuaMethod("Effect", "IsActivatable", Summary = "判断指定玩家在当前局面下是否可发动该效果", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    public bool EffectIsActivatable(EgoEffect e, int player, bool neglectLoc = false, bool neglectTarget = false) =>
+        _duel.Chains.IsEffectActivatable(e, player, neglectLoc, neglectTarget);
 }

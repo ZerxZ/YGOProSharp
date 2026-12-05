@@ -94,13 +94,13 @@ namespace WindBot.Game
             if (cards == null)
                 return null;
 
-            if (seq >= cards.Count)
+            if (seq < 0 || seq >= cards.Count)
                 return null;
 
             if (isXyz)
             {
                 ClientCard card = cards[seq];
-                if (card == null || subSeq >= card.Overlays.Count)
+                if (card == null || subSeq < 0 || subSeq >= card.Overlays.Count)
                     return null;
                 return new ClientCard(card.Overlays[subSeq], CardLocation.Overlay, 0, 0);
             }
@@ -116,6 +116,9 @@ namespace WindBot.Game
 
         public void AddCard(CardLocation loc, ClientCard card, int player, int seq, int pos, int id)
         {
+            if (card == null || (uint)player > 1u)
+                return;
+
             card.Location = loc;
             card.Sequence = seq;
             card.Position = pos;
@@ -136,10 +139,12 @@ namespace WindBot.Game
                     ResetSequence(Fields[player].Banished);
                     break;
                 case CardLocation.MonsterZone:
-                    Fields[player].MonsterZone[seq] = card;
+                    if ((uint)seq < (uint)Fields[player].MonsterZone.Length)
+                        Fields[player].MonsterZone[seq] = card;
                     break;
                 case CardLocation.SpellZone:
-                    Fields[player].SpellZone[seq] = card;
+                    if ((uint)seq < (uint)Fields[player].SpellZone.Length)
+                        Fields[player].SpellZone[seq] = card;
                     break;
                 case CardLocation.Deck:
                     if (seq == 0 && Fields[player].Deck.Count > 0)
@@ -160,32 +165,42 @@ namespace WindBot.Game
 
         public void RemoveCard(CardLocation loc, ClientCard card, int player, int seq)
         {
+            if ((uint)player > 1u)
+                return;
+
             switch (loc)
             {
                 case CardLocation.Hand:
-                    Fields[player].Hand.Remove(card);
+                    if (card != null)
+                        Fields[player].Hand.Remove(card);
                     ResetSequence(Fields[player].Hand);
                     break;
                 case CardLocation.Grave:
-                    Fields[player].Graveyard.Remove(card);
+                    if (card != null)
+                        Fields[player].Graveyard.Remove(card);
                     ResetSequence(Fields[player].Graveyard);
                     break;
                 case CardLocation.Removed:
-                    Fields[player].Banished.Remove(card);
+                    if (card != null)
+                        Fields[player].Banished.Remove(card);
                     ResetSequence(Fields[player].Banished);
                     break;
                 case CardLocation.MonsterZone:
-                    Fields[player].MonsterZone[seq] = null;
+                    if ((uint)seq < (uint)Fields[player].MonsterZone.Length)
+                        Fields[player].MonsterZone[seq] = null;
                     break;
                 case CardLocation.SpellZone:
-                    Fields[player].SpellZone[seq] = null;
+                    if ((uint)seq < (uint)Fields[player].SpellZone.Length)
+                        Fields[player].SpellZone[seq] = null;
                     break;
                 case CardLocation.Deck:
-                    Fields[player].Deck.Remove(card);
+                    if (card != null)
+                        Fields[player].Deck.Remove(card);
                     ResetSequence(Fields[player].Deck);
                     break;
                 case CardLocation.Extra:
-                    Fields[player].ExtraDeck.Remove(card);
+                    if (card != null)
+                        Fields[player].ExtraDeck.Remove(card);
                     ResetSequence(Fields[player].ExtraDeck);
                     break;
             }

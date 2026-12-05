@@ -15,6 +15,7 @@
     </ItemGroup>
 
     <ItemGroup>
+        <InternalsVisibleTo Include="YGOProSharp.Tests" />
         <None Include="..\LICENSE" Pack="true" PackagePath="\" />
     </ItemGroup>
 

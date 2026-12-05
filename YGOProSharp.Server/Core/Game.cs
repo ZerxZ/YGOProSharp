@@ -97,6 +97,7 @@ namespace YGOProSharp.Server
         private int[] _handResult;
         private int _startplayer;
         private int _lastresponse;
+        private long _lastReplayResponsePosition = -1;
 
         private int[] _timelimit;
         private DateTime? _time;
@@ -1554,6 +1555,24 @@ namespace YGOProSharp.Server
             EndDuel(abortMatch);
         }
 
+        internal static bool TryReadCardPosition(ReadOnlySpan<byte> rawWithoutLength, out byte position)
+        {
+            position = 0;
+            if (rawWithoutLength.Length < sizeof(int))
+                return false;
+
+            int flag = BinaryPrimitives.ReadInt32LittleEndian(rawWithoutLength[..sizeof(int)]);
+            if ((flag & (int)Query.Position) == 0)
+                return false;
+
+            int posOffset = sizeof(int) + ((flag & (int)Query.Code) != 0 ? sizeof(int) : 0);
+            if (rawWithoutLength.Length < posOffset + sizeof(int))
+                return false;
+
+            position = rawWithoutLength[posOffset + 3];
+            return true;
+        }
+
         internal bool IsCardHiddenFromPlayer(int viewerSide, int controler, int location, int sequence)
         {
             if (controler == viewerSide)
@@ -1569,10 +1588,12 @@ namespace YGOProSharp.Server
             try
             {
                 int len = _duel.QueryCard(controler, location, sequence, posBuf, (int)Query.Position);
-                if (len < 12)
+                if (len < 12 || len > posBuf.Length)
                     return location == (int)CardLocation.Hand;
 
-                int pos = BinaryPrimitives.ReadInt32LittleEndian(posBuf.Slice(8, 4));
+                if (!TryReadCardPosition(posBuf.Slice(sizeof(int), len - sizeof(int)), out byte pos))
+                    return location == (int)CardLocation.Hand;
+
                 return (pos & (int)CardPosition.FaceUp) == 0;
             }
             catch
@@ -1783,10 +1804,16 @@ namespace YGOProSharp.Server
             while (offset < result.Length)
             {
                 if (result.Length - offset < sizeof(int))
-                    throw new EndOfStreamException("Card query result ended before a card length could be read.");
+                {
+                    _logger.LogWarning("Card query result ended with {RemainingBytes} trailing bytes; stopping public card masking.", result.Length - offset);
+                    break;
+                }
 
                 int len = BinaryPrimitives.ReadInt32LittleEndian(result.Slice(offset, sizeof(int)));
                 offset += sizeof(int);
+
+                if (len <= 0)
+                    break;
 
                 if (len == 4)
                 {
@@ -1796,12 +1823,15 @@ namespace YGOProSharp.Server
 
                 int rawLength = len - sizeof(int);
                 if (rawLength < 0 || result.Length - offset < rawLength)
-                    throw new EndOfStreamException("Card query result ended before card data could be read.");
+                {
+                    _logger.LogWarning("Card query record declared {DeclaredLength} bytes with only {RemainingBytes} remaining; stopping public card masking.", len, result.Length - offset);
+                    break;
+                }
 
                 ReadOnlySpan<byte> raw = result.Slice(offset, rawLength);
                 offset += rawLength;
 
-                bool isFaceup = (raw[11] & (int)CardPosition.FaceUp) != 0;
+                bool isFaceup = TryReadCardPosition(raw, out byte pos) && (pos & (int)CardPosition.FaceUp) != 0;
                 if (isFaceup)
                 {
                     update.Write(len);
@@ -1821,9 +1851,14 @@ namespace YGOProSharp.Server
             try
             {
                 int length = _duel.QueryCard(player, location, sequence, buffer);
-                ReadOnlySpan<byte> result = buffer.AsSpan(0, length);
+                // 空槽返回 4 字节 QUERY_EMPTY（不含 flag）时跳过下发，防止向客户端发出截断的 MSG_UPDATE_CARD
+                if (length <= sizeof(int))
+                    return;
 
-                if (location == (int)CardLocation.Removed && result.Length > 15 && (result[15] & (int)CardPosition.FaceDown) != 0)
+                ReadOnlySpan<byte> result = buffer.AsSpan(0, length);
+                bool hasPos = TryReadCardPosition(result[sizeof(int)..], out byte cardPos);
+
+                if (location == (int)CardLocation.Removed && hasPos && (cardPos & (int)CardPosition.FaceDown) != 0)
                 {
                     using BinaryWriter ownerUpdate = GamePacketFactory.Create(GameMessage.UpdateCard);
                     ownerUpdate.Write((byte)player);
@@ -1853,7 +1888,7 @@ namespace YGOProSharp.Server
                     if ((location & (int)CardLocation.Onfield) != 0)
                     {
                         SendToTeam(update, player);
-                        if (result.Length > 15 && (result[15] & (int)CardPosition.FaceUp) != 0)
+                        if (hasPos && (cardPos & (int)CardPosition.FaceUp) != 0)
                         {
                             SendToTeam(update, 1 - player);
                             SendToObservers(update);
@@ -1869,7 +1904,7 @@ namespace YGOProSharp.Server
                 else
                 {
                     CurPlayers[player]?.Send(update);
-                    if ((location & 0x90) != 0 || ((location & 0x2c) != 0 && result.Length > 15 && (result[15] & (int)CardPosition.FaceUp) != 0))
+                    if ((location & 0x90) != 0 || ((location & 0x2c) != 0 && hasPos && (cardPos & (int)CardPosition.FaceUp) != 0))
                         SendToAllBut(update, player);
                 }
             }
@@ -1892,8 +1927,12 @@ namespace YGOProSharp.Server
 
         public void WaitForResponse(int player)
         {
+            if ((uint)player >= (uint)CurPlayers.Length)
+                return;
+
             _lastresponse = player;
-            CurPlayers[player].State = PlayerState.Response;
+            if (CurPlayers[player] is not null)
+                CurPlayers[player].State = PlayerState.Response;
             if (_logger.IsEnabled(LogLevel.Debug))
                 _logger.LogDebug("Waiting for response from player slot {Player}.", player);
             using (BinaryWriter waiting = GamePacketFactory.Create(GameMessage.Waiting))
@@ -1908,13 +1947,44 @@ namespace YGOProSharp.Server
             SendToPlayers(packet);
         }
 
+        internal void RewindLastReplayResponse()
+        {
+            if (Replay is null || Replay.Disabled || _lastReplayResponsePosition < 0)
+                return;
+
+            try
+            {
+                Stream stream = Replay.Writer.BaseStream;
+                if (stream.CanSeek && _lastReplayResponsePosition <= stream.Length)
+                {
+                    Replay.Writer.Flush();
+                    stream.SetLength(_lastReplayResponsePosition);
+                    stream.Position = _lastReplayResponsePosition;
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to rewind rejected response in replay stream; finalizing replay.");
+                Replay.End();
+            }
+            finally
+            {
+                _lastReplayResponsePosition = -1;
+            }
+        }
+
         public void SetResponse(int resp)
         {
             if (!Replay.Disabled)
             {
+                _lastReplayResponsePosition = Replay.Writer.BaseStream.Position;
                 Replay.Writer.Write((byte)4);
                 Replay.Writer.Write(resp);
                 Replay.Check();
+            }
+            else
+            {
+                _lastReplayResponsePosition = -1;
             }
 
             TimeStop();
@@ -1927,9 +1997,14 @@ namespace YGOProSharp.Server
         {
             if (!Replay.Disabled)
             {
+                _lastReplayResponsePosition = Replay.Writer.BaseStream.Position;
                 Replay.Writer.Write((byte)resp.Length);
                 Replay.Writer.Write(resp);
                 Replay.Check();
+            }
+            else
+            {
+                _lastReplayResponsePosition = -1;
             }
 
             TimeStop();

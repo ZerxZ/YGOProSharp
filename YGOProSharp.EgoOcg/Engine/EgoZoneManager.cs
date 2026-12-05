@@ -83,6 +83,22 @@ internal sealed class EgoZoneManager(EgoDuel duel)
     public int FindFirstFreeSpellZone(int player, bool isFieldSpell) =>
         duel.Players[player].FindFirstFreeSpellZone(isFieldSpell, duel.Ruleset.MainSpellSlots.AsSpan(), duel.Ruleset.FieldSpellSlot);
 
+    public (int LeftSlot, int RightSlot) GetPendulumZoneSlots() =>
+        (duel.Flags & EgoDuelFlags.SeparatePZone) != 0 ? (6, 7) : (0, 4);
+
+    public int FindFirstFreePendulumZone(int player)
+    {
+        if ((uint)player > 1U)
+            return -1;
+        (int left, int right) = GetPendulumZoneSlots();
+        EgoPlayerField pf = duel.Players[player];
+        if ((uint)left < (uint)pf.SpellZones.Length && pf.SpellZones[left] is null)
+            return left;
+        if ((uint)right < (uint)pf.SpellZones.Length && pf.SpellZones[right] is null)
+            return right;
+        return -1;
+    }
+
     public int CountFreeMonsterZones(int player) =>
         duel.Players[player].CountFreeMonsterZones(duel.Ruleset.MainMonsterSlots.AsSpan());
 
@@ -99,14 +115,25 @@ internal sealed class EgoZoneManager(EgoDuel duel)
         bool toDeckBottom = false)
     {
         // 将虚拟区域（FieldZone / PendulumZone）映射回物理 SpellZone
+        bool toPendulumZone = newLocation == CardLocation.PendulumZone;
         if (newLocation == CardLocation.FieldZone)
         {
             newLocation = CardLocation.SpellZone;
             newSequence = duel.Ruleset.FieldSpellSlot;
         }
-        else if (newLocation == CardLocation.PendulumZone)
+        else if (toPendulumZone)
         {
             newLocation = CardLocation.SpellZone;
+            (int pLeft, int pRight) = GetPendulumZoneSlots();
+            if (newSequence == 0) newSequence = pLeft;
+            else if (newSequence == 1) newSequence = pRight;
+            EgoPlayerField destField = duel.Players[newController];
+            if ((newSequence != pLeft && newSequence != pRight) ||
+                ((uint)newSequence < (uint)destField.SpellZones.Length && destField.SpellZones[newSequence] is not null))
+            {
+                int freeP = FindFirstFreePendulumZone(newController);
+                if (freeP >= 0) newSequence = freeP;
+            }
         }
 
         CardPosition normalizedPos = NormalizePositionForLocation(card, newLocation, newPosition);
@@ -123,7 +150,32 @@ internal sealed class EgoZoneManager(EgoDuel duel)
         card.PreviousLocation = oldLocation;
         card.PreviousSequence = card.Sequence;
         card.PreviousPosition = card.Position;
+        card.PreviousInPendulumZone = card.IsInPendulumZone;
+        card.Destination = newLocation;
+        if (wasOnField)
+        {
+            card.PreviousCodeOnField = card.GetCode();
+            card.PreviousTypeOnField = card.GetTypeFlags();
+            card.PreviousCardTypeOnField = card.GetCardType();
+            card.PreviousLevelOnField = card.GetLevel();
+            card.PreviousRankOnField = card.GetRank();
+            card.PreviousAttributeOnField = card.GetAttribute();
+            card.PreviousRaceOnField = card.GetRace();
+            card.PreviousAttackOnField = card.GetAttack();
+            card.PreviousDefenseOnField = card.GetDefense();
+            card.PreviousOverlayCountOnField = card.XyzMaterials.Count;
+        }
         card.Reason = reason;
+        if (duel.Chains.ActiveContextLink is { } activeLink && (reason & EgoReason.Effect) != 0)
+        {
+            card.ReasonEffect = activeLink.Effect;
+            card.ReasonPlayer = activeLink.TriggerPlayer;
+        }
+        else if ((reason & EgoReason.Effect) == 0)
+        {
+            card.ReasonEffect = null;
+            card.ReasonPlayer = newController;
+        }
 
         // 计算精准的 RESET_* 掩码（对齐 ygopro-core operations.cpp）
         EgoResetFlags resetMask = ComputeMoveResetFlags(oldLocation, oldController, newLocation, newController, normalizedPos);
@@ -133,16 +185,21 @@ internal sealed class EgoZoneManager(EgoDuel duel)
         if (leftField)
         {
             card.Counters.Clear();
+            card.AddedMonsterAttributeType = 0;
             card.Status &= ~(EgoCardStatus.Disabled | EgoCardStatus.SetTurn | EgoCardStatus.SummonTurn |
                              EgoCardStatus.FlipSummonTurn | EgoCardStatus.SpSummonTurn | EgoCardStatus.CannotChangeForm |
                              EgoCardStatus.AttackCanceled | EgoCardStatus.BattleDestroyed);
             card.AttackedCount = 0;
             card.PositionChangedThisTurn = false;
             card.AnnouncedAttackThisTurn = false;
+            card.DirectAttackedThisTurn = false;
+            card.AttackedCards.Clear();
+            card.BattledCards.Clear();
 
             // 解除装备关系：装备卡自身离场时解绑；被装备怪兽离场时将装备卡送墓
             if (card.EquipTarget is { } equippedMon)
             {
+                card.PreviousEquipTarget = equippedMon;
                 equippedMon.EquipCards.Remove(card);
                 card.EquipTarget = null;
             }
@@ -155,10 +212,14 @@ internal sealed class EgoZoneManager(EgoDuel duel)
             detachedEquips = [.. card.EquipCards];
             card.EquipCards.Clear();
             for (int i = 0; i < detachedEquips.Count; i++)
+            {
+                detachedEquips[i].PreviousEquipTarget = card;
                 detachedEquips[i].EquipTarget = null;
+            }
         }
 
         PlaceCardInternal(card, newController, newLocation, newSequence, normalizedPos, toDeckBottom);
+        card.IsInPendulumZone = toPendulumZone && card.Location == CardLocation.SpellZone;
         duel.EmitEvent(new EgoCardMovedEvent(card, prevInfoLoc, card.GetInfoLocation(), reason));
 
         // 若超量怪兽离场，残留超量素材按规则送墓
@@ -224,19 +285,24 @@ internal sealed class EgoZoneManager(EgoDuel duel)
         CardPosition position,
         bool toDeckBottom = false)
     {
+        bool isPZonePlace = location == CardLocation.PendulumZone;
         if (location == CardLocation.FieldZone)
         {
             location = CardLocation.SpellZone;
             sequence = duel.Ruleset.FieldSpellSlot;
         }
-        else if (location == CardLocation.PendulumZone)
+        else if (isPZonePlace)
         {
             location = CardLocation.SpellZone;
+            (int pLeft, int pRight) = GetPendulumZoneSlots();
+            if (sequence == 0) sequence = pLeft;
+            else if (sequence == 1) sequence = pRight;
         }
 
         EgoPlayerField field = duel.Players[controller];
         card.Controller = controller;
         card.Location = location;
+        card.IsInPendulumZone = isPZonePlace && location == CardLocation.SpellZone;
         card.Position = NormalizePositionForLocation(card, location, position);
 
         if (location == CardLocation.MonsterZone)
@@ -256,7 +322,9 @@ internal sealed class EgoZoneManager(EgoDuel duel)
         {
             int slot = (uint)sequence < (uint)field.SpellZones.Length && field.SpellZones[sequence] is null
                 ? sequence
-                : FindFirstFreeSpellZone(controller, card.IsType(CardType.Field));
+                : isPZonePlace
+                    ? FindFirstFreePendulumZone(controller)
+                    : FindFirstFreeSpellZone(controller, card.IsType(CardType.Field));
             if (slot >= 0)
             {
                 field.SpellZones[slot] = card;
@@ -680,6 +748,118 @@ internal sealed class EgoZoneManager(EgoDuel duel)
         return mask;
     }
 
+    /// <summary>计算与 <paramref name="card"/> 同纵列（按目标区域 <paramref name="loc"/>）的 32 位区域位掩码。</summary>
+    public uint GetColumnZoneMask(EgoCard card, CardLocation loc, int relativeToPlayer)
+    {
+        if (!TryGetBoardCoord(card, out _, out int col))
+            return 0U;
+
+        uint mask = 0U;
+        for (int p = 0; p < 2; p++)
+        {
+            int localCol = p == 0 ? col : 4 - col;
+            int baseShift = p == relativeToPlayer ? 0 : 16;
+            if ((loc & CardLocation.MonsterZone) != 0)
+            {
+                mask |= 1U << (baseShift + localCol);
+                if ((duel.Flags & EgoDuelFlags.EmZone) != 0 && (col == 1 || col == 3))
+                {
+                    int emzSeq = p == 0 ? (col == 1 ? 5 : 6) : (col == 1 ? 6 : 5);
+                    mask |= 1U << (baseShift + emzSeq);
+                }
+            }
+            if ((loc & CardLocation.SpellZone) != 0)
+                mask |= 1U << (baseShift + 8 + localCol);
+        }
+        return mask;
+    }
+
+    /// <summary>计算与 <paramref name="card"/> 处于互相连接状态的怪兽格 32 位位掩码。</summary>
+    public uint GetMutualLinkedZoneMask(EgoCard card, int relativeToPlayer)
+    {
+        uint mask = 0U;
+        foreach (EgoCard other in GetMutualLinkedGroup(card))
+        {
+            int shift = other.Controller == relativeToPlayer ? other.Sequence : (16 + other.Sequence);
+            mask |= 1U << shift;
+        }
+        return mask;
+    }
+
+    /// <summary>收集指定视角下处于连接箭头指向区域的全部卡片集合。</summary>
+    public EgoGroup GetLinkedGroupByLocations(int relativePlayer, CardLocation selfLoc, CardLocation oppLoc)
+    {
+        EgoGroup res = new();
+        if ((uint)relativePlayer > 1U)
+            return res;
+
+        uint linkedMask = 0U;
+        for (int p = 0; p < 2; p++)
+        {
+            foreach (EgoCard m in duel.Players[p].EnumerateMonsters().Concat(duel.Players[p].EnumerateSpells()))
+            {
+                if (m.IsFaceUp && m.GetLinkMarker() != 0)
+                    linkedMask |= GetLinkedZoneMask(m, relativePlayer);
+            }
+        }
+
+        void Scan(int player, CardLocation loc, int baseShift)
+        {
+            EgoPlayerField pf = duel.Players[player];
+            if ((loc & CardLocation.MonsterZone) != 0)
+            {
+                for (int seq = 0; seq < pf.MonsterZones.Length; seq++)
+                {
+                    if ((linkedMask & (1U << (baseShift + seq))) != 0 && pf.MonsterZones[seq] is { } c)
+                        res.AddCard(c);
+                }
+            }
+            if ((loc & CardLocation.SpellZone) != 0)
+            {
+                for (int seq = 0; seq < 5; seq++)
+                {
+                    if ((linkedMask & (1U << (baseShift + 8 + seq))) != 0 && pf.SpellZones[seq] is { } c)
+                        res.AddCard(c);
+                }
+            }
+        }
+
+        Scan(relativePlayer, selfLoc, 0);
+        Scan(1 - relativePlayer, oppLoc, 16);
+        return res;
+    }
+
+    /// <summary>交换同一玩家场上两张怪兽的怪兽区序号。</summary>
+    public bool SwapSequence(EgoCard a, EgoCard b)
+    {
+        if (a is null || b is null || ReferenceEquals(a, b))
+            return false;
+        if (a.Controller != b.Controller || a.Location != CardLocation.MonsterZone || b.Location != CardLocation.MonsterZone)
+            return false;
+        if ((uint)a.Controller > 1U)
+            return false;
+
+        EgoPlayerField pf = duel.Players[a.Controller];
+        int seqA = a.Sequence;
+        int seqB = b.Sequence;
+        if ((uint)seqA >= (uint)pf.MonsterZones.Length || (uint)seqB >= (uint)pf.MonsterZones.Length)
+            return false;
+
+        uint prevA = a.GetInfoLocation();
+        uint prevB = b.GetInfoLocation();
+        pf.MonsterZones[seqA] = b;
+        pf.MonsterZones[seqB] = a;
+        a.PreviousSequence = seqA;
+        b.PreviousSequence = seqB;
+        a.Sequence = seqB;
+        b.Sequence = seqA;
+        duel.EmitEvent(new EgoCardMovedEvent(a, prevA, a.GetInfoLocation(), EgoReason.Effect));
+        duel.EmitEvent(new EgoCardMovedEvent(b, prevB, b.GetInfoLocation(), EgoReason.Effect));
+        duel.EventBus.Raise(EgoEffectCode.EventMove, a.Controller, a, EgoReason.Effect);
+        duel.EventBus.Raise(EgoEffectCode.EventMove, b.Controller, b, EgoReason.Effect);
+        return true;
+    }
+
     /// <summary>
     /// 按大师规则（MR1-3 / MR4 / MR5）计算从额外卡组特殊召唤时的可用怪兽区数量。
     /// </summary>
@@ -799,8 +979,11 @@ internal sealed class EgoZoneManager(EgoDuel duel)
                 AddIfMatch(fz);
             if ((locations & CardLocation.PendulumZone) != 0)
             {
-                if (field.SpellZones[0] is { } p0) AddIfMatch(p0);
-                if (field.SpellZones[4] is { } p4) AddIfMatch(p4);
+                foreach (EgoCard sc in field.EnumerateSpells())
+                {
+                    if (sc.IsInPendulumZone)
+                        AddIfMatch(sc);
+                }
             }
         }
         if ((locations & CardLocation.Grave) != 0)

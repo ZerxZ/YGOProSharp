@@ -19,9 +19,89 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
     private EgoCard? _pendingAttackTarget;
     private int _oppMonsterCountAtDeclare;
     private bool _attackNegated;
+    private readonly int[] _battleDamage = new int[2];
+    private bool _chainAttack;
+    private EgoCard? _chainAttacker;
+    private EgoCard? _chainAttackTarget;
 
     public EgoCard? CurrentAttacker => _pendingAttacker;
     public EgoCard? CurrentAttackTarget => _pendingAttackTarget;
+    public bool IsChainAttackPending => _chainAttack;
+    public EgoCard? ChainAttacker => _chainAttacker;
+    public EgoCard? ChainAttackTarget => _chainAttackTarget;
+
+    public int GetBattleDamage(int player) => (uint)player <= 1U ? _battleDamage[player] : 0;
+
+    public void ChangeBattleDamage(int player, int amount, bool check = true)
+    {
+        if ((uint)player > 1U)
+            return;
+        if (check && _battleDamage[player] == 0)
+            return;
+        _battleDamage[player] = Math.Max(0, amount);
+    }
+
+    public void ChangeAttacker(EgoCard attacker, bool ignoreCount = false)
+    {
+        if (attacker is null || ReferenceEquals(_pendingAttacker, attacker))
+            return;
+        if (_pendingAttacker is not null && _pendingAttackTarget is not null && !_pendingAttacker.AttackedCards.Contains(_pendingAttackTarget))
+            _pendingAttacker.AttackedCards.Add(_pendingAttackTarget);
+        _pendingAttacker = attacker;
+        if (!ignoreCount)
+            attacker.AnnouncedAttackThisTurn = true;
+    }
+
+    public bool ChangeAttackTarget(EgoCard? target)
+    {
+        if (_pendingAttacker is null || _attackNegated)
+            return false;
+        if (target is null && _pendingAttacker.HasActiveEffect(EgoEffectCode.CannotDirectAttack))
+            return false;
+        if (target is not null && (target.Location != CardLocation.MonsterZone || target.Controller == _pendingAttacker.Controller || target.HasActiveEffect(EgoEffectCode.CannotBeBattleTarget)))
+            return false;
+
+        _pendingAttackTarget = target;
+        if (target is not null)
+            duel.EventBus.Raise(EgoEffectCode.EventBeBattleTarget, target.Controller, target, EgoReason.Battle);
+        return true;
+    }
+
+    public void ChainAttack(EgoCard? target = null)
+    {
+        if (_pendingAttacker is null)
+            return;
+        _chainAttack = true;
+        _chainAttacker = _pendingAttacker;
+        _chainAttackTarget = target;
+        if (_pendingAttacker.AttackedCount > 0)
+            _pendingAttacker.AttackedCount--;
+    }
+
+    public List<EgoCard> GetAttackableTargets(EgoCard attacker, out bool canDirect)
+    {
+        canDirect = false;
+        if (attacker is null || attacker.Location != CardLocation.MonsterZone || (uint)attacker.Controller > 1U)
+            return [];
+
+        List<EgoCard> targets = [.. duel.Players[1 - attacker.Controller].EnumerateMonsters()
+            .Where(static m => !m.HasActiveEffect(EgoEffectCode.CannotBeBattleTarget))];
+        canDirect = (targets.Count == 0 || attacker.HasActiveEffect(EgoEffectCode.DirectAttack)) &&
+                    !attacker.HasActiveEffect(EgoEffectCode.CannotDirectAttack);
+        return targets;
+    }
+
+    public void CalculateDamage(EgoCard attacker, EgoCard? target, bool newAttack = false)
+    {
+        if (attacker is null || attacker.Location != CardLocation.MonsterZone)
+            return;
+        _ = newAttack;
+        _pendingAttacker = attacker;
+        _pendingAttackTarget = target;
+        _attackNegated = false;
+        _oppMonsterCountAtDeclare = duel.Players[1 - attacker.Controller].GetMainMonsterCount();
+        ResolvePendingBattle();
+    }
 
     public bool NegateAttack()
     {
@@ -135,7 +215,21 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
         attacker.AttackedCount++;
         attacker.BattleTarget = target;
         if (target is not null)
+        {
             target.BattleTarget = attacker;
+            if (!attacker.AttackedCards.Contains(target))
+                attacker.AttackedCards.Add(target);
+            if (!attacker.BattledCards.Contains(target))
+                attacker.BattledCards.Add(target);
+            if (!target.BattledCards.Contains(attacker))
+                target.BattledCards.Add(attacker);
+            duel.Players[target.Controller].BattledCountThisTurn++;
+        }
+        else
+        {
+            attacker.DirectAttackedThisTurn = true;
+        }
+        duel.Players[attacker.Controller].BattledCountThisTurn++;
 
         duel.EmitEvent(new EgoDamageStepEvent(IsStart: true));
 
@@ -157,10 +251,8 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
         int defD = target?.GetDefense() ?? 0;
 
         EgoBattleOutcome outcome = EvaluateOutcome(attacker, target, atkA, atkD, defD);
-        duel.EmitEvent(new EgoBattleCalculatedEvent(
-            attacker, atkA, defA, outcome.AttackerDestroyed,
-            target, atkD, defD, outcome.DefenderDestroyed));
-
+        _battleDamage[0] = 0;
+        _battleDamage[1] = 0;
         if (outcome.DamageToDefender > 0)
         {
             int dmgPlayer = attacker.HasActiveEffect(EgoEffectCode.ReflectBattleDamage)
@@ -168,21 +260,32 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
                 : 1 - attacker.Controller;
             if (!attacker.HasActiveEffect(EgoEffectCode.NoBattleDamage) &&
                 (target is null || !target.HasActiveEffect(EgoEffectCode.AvoidBattleDamage)))
-            {
-                duel.Damage(dmgPlayer, outcome.DamageToDefender, EgoReason.Battle);
-                duel.EventBus.Raise(EgoEffectCode.EventBattleDamage, dmgPlayer, attacker, EgoReason.Battle);
-            }
+                _battleDamage[dmgPlayer] = outcome.DamageToDefender;
         }
-        if (outcome.DamageToAttacker > 0 && !duel.IsEnded)
+        if (outcome.DamageToAttacker > 0)
         {
             int dmgPlayer = (target?.HasActiveEffect(EgoEffectCode.ReflectBattleDamage) ?? false)
                 ? 1 - attacker.Controller
                 : attacker.Controller;
             if (!attacker.HasActiveEffect(EgoEffectCode.AvoidBattleDamage))
-            {
-                duel.Damage(dmgPlayer, outcome.DamageToAttacker, EgoReason.Battle);
-                duel.EventBus.Raise(EgoEffectCode.EventBattleDamage, dmgPlayer, target ?? attacker, EgoReason.Battle);
-            }
+                _battleDamage[dmgPlayer] = outcome.DamageToAttacker;
+        }
+
+        duel.EmitEvent(new EgoBattleCalculatedEvent(
+            attacker, atkA, defA, outcome.AttackerDestroyed,
+            target, atkD, defD, outcome.DefenderDestroyed));
+
+        int defSide = 1 - attacker.Controller;
+        int atkSide = attacker.Controller;
+        if (_battleDamage[defSide] > 0 && !duel.IsEnded)
+        {
+            duel.Damage(defSide, _battleDamage[defSide], EgoReason.Battle);
+            duel.EventBus.Raise(EgoEffectCode.EventBattleDamage, defSide, attacker, EgoReason.Battle);
+        }
+        if (_battleDamage[atkSide] > 0 && !duel.IsEnded)
+        {
+            duel.Damage(atkSide, _battleDamage[atkSide], EgoReason.Battle);
+            duel.EventBus.Raise(EgoEffectCode.EventBattleDamage, atkSide, target ?? attacker, EgoReason.Battle);
         }
 
         if (!duel.IsEnded)

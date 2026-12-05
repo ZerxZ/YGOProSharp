@@ -91,6 +91,8 @@ namespace WindBot.Game
 
         public void Update(BinaryReader packet, Duel duel)
         {
+            if (packet.BaseStream.Length - packet.BaseStream.Position < sizeof(int))
+                return;
             int flag = packet.ReadInt32();
             if ((flag & (int)Query.Code) != 0)
                 SetId(packet.ReadInt32());

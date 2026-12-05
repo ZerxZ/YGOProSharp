@@ -185,13 +185,11 @@ public sealed class WindBotService : IDisposable, IAsyncDisposable
                     {
                         break;
                     }
-#if !DEBUG
                     catch (Exception ex)
                     {
                         Logger.WriteErrorLine("Tick Error: " + ex);
                         capturedError = ex;
                     }
-#endif
                 }
             }
             catch (OperationCanceledException) when (session.Token.IsCancellationRequested)
@@ -241,12 +239,10 @@ public sealed class WindBotService : IDisposable, IAsyncDisposable
                     {
                         break;
                     }
-#if !DEBUG
                     catch (Exception ex)
                     {
                         Logger.WriteErrorLine("Tick Error: " + ex);
                     }
-#endif
                 }
             }
             finally
