@@ -1136,6 +1136,64 @@ public sealed class EgoOcgGameplayRegressionTests
         }
     }
 
+    [Fact]
+    public void EgoOcgUnknownQuestionMarkStatsTreatMinusTwoBaseAsZeroDuringUpdates()
+    {
+        // 回归验证：原本攻守为「?」(cards.cdb 存 -2) 的怪兽叠加 +2100 增攻/增守时必须精确等于 2100（绝非 -2 + 2100 = 2098），
+        // 同时 Card.GetTextAttack / GetTextDefense 保持返回原始 -2。
+        const uint questionMonCode = 99620001U;
+        Dictionary<uint, EgoCardData> db = new()
+        {
+            [questionMonCode] = new EgoCardData
+            {
+                Code = questionMonCode,
+                Type = (uint)(CardType.Monster | CardType.Effect),
+                Level = 1,
+                Attack = -2,
+                Defense = -2,
+                Attribute = (uint)CardAttribute.Dark,
+                Race = EgoRace.Fiend
+            }
+        };
+
+        EgoScriptRegistry registry = new();
+        registry.RegisterScript(questionMonCode, new InlineCardScript((d, c) =>
+        {
+            EgoEffect upAtk = d.CreateEffect(c);
+            upAtk.Type = EgoEffectType.Single;
+            upAtk.Code = EgoEffectCode.UpdateAttack;
+            upAtk.IntValue = 2100;
+            c.RegisterEffect(upAtk);
+
+            EgoEffect upDef = d.CreateEffect(c);
+            upDef.Type = EgoEffectType.Single;
+            upDef.Code = EgoEffectCode.UpdateDefense;
+            upDef.IntValue = 2100;
+            c.RegisterEffect(upDef);
+        }));
+
+        using EgoDuel duel = new(new EgoDuelOptions
+        {
+            Flags = EgoDuelFlags.ModeMr5 | EgoDuelFlags.PseudoShuffle,
+            AllowDebugApi = true,
+            CardReader = code => db.TryGetValue(code, out var d) ? d : null,
+            ScriptRegistry = registry
+        });
+
+        duel.LuaBridge.DebugReloadFieldBegin(0, 5);
+        duel.LuaBridge.DebugSetPlayerInfo(0, 8000, 0, 1);
+        duel.LuaBridge.DebugSetPlayerInfo(1, 8000, 0, 1);
+        EgoCard qMon = duel.LuaBridge.DebugAddCard(questionMonCode, 0, 0, CardLocation.MonsterZone, 2, CardPosition.FaceUpAttack, proc: true);
+        duel.LuaBridge.DebugReloadFieldEnd();
+
+        AssertEqual(-2, duel.LuaBridge.CardGetTextAttack(qMon));
+        AssertEqual(-2, duel.LuaBridge.CardGetTextDefense(qMon));
+        AssertEqual(0, qMon.GetBaseAttack());
+        AssertEqual(0, qMon.GetBaseDefense());
+        AssertEqual(2100, qMon.GetAttack());
+        AssertEqual(2100, qMon.GetDefense());
+    }
+
     private sealed class InlineCardScript(Action<EgoDuel, EgoCard> init) : IEgoCardScript
     {
         public void InitializeCard(EgoDuel duel, EgoCard card) => init(duel, card);

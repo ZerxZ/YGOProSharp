@@ -427,8 +427,10 @@ public sealed class EgoCard
 
     private (int BaseAtk, int BaseDef) ComputeBaseAttackAndDefense()
     {
-        int baseAtk = Data.Attack;
-        int baseDef = Data.Defense;
+        // 对齐官方 ygopro-core/card.cpp:get_base_atk_def()：
+        // cards.cdb 中 ATK/DEF = -2 表示「?」（未知原本攻守），在场上/效果运算中原本攻守按 0 起算（Card.GetTextAttack/Defense 仍返回 -2）。
+        int baseAtk = Data.Attack < 0 ? 0 : Data.Attack;
+        int baseDef = IsType(CardType.Link) || Data.Defense < 0 ? 0 : Data.Defense;
         bool swapBase = false;
 
         foreach (EgoEffect eff in EnumerateAppliedEffects(codeFilter: static c => c is EgoEffectCode.SetBaseAttack or EgoEffectCode.SetBaseDefense or EgoEffectCode.SwapBaseAd))
@@ -436,10 +438,10 @@ public sealed class EgoCard
             switch (eff.Code)
             {
                 case EgoEffectCode.SetBaseAttack:
-                    baseAtk = eff.EvaluateIntValue(this);
+                    baseAtk = Math.Max(0, eff.EvaluateIntValue(this));
                     break;
                 case EgoEffectCode.SetBaseDefense:
-                    baseDef = eff.EvaluateIntValue(this);
+                    baseDef = Math.Max(0, eff.EvaluateIntValue(this));
                     break;
                 case EgoEffectCode.SwapBaseAd:
                     swapBase = !swapBase;
