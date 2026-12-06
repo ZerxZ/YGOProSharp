@@ -298,9 +298,21 @@ public sealed class EgoOcgTests
         AssertEqual(3, session.QueryFieldCount(0, CardLocation.Hand));
         AssertEqual(3, session.QueryFieldCount(1, CardLocation.Hand));
 
+        EgoDuelStatus StepAnsweringPlaces()
+        {
+            EgoDuelStatus st = session.StepDirect();
+            while (st == EgoDuelStatus.Awaiting && session.Duel.CurrentPrompt is EgoPlacePrompt pl)
+            {
+                _ = session.GetMessageFrames();
+                session.SetResponse(EgoResponseDecoder.EncodePlaceSelection(pl.PickDefaultZones()));
+                st = session.StepDirect();
+            }
+            return st;
+        }
+
         // Turn 1: Player 0 发动真实 EraScript (.ers) 魔法 FlameBurst
         session.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Activate, 0));
-        AssertEqual((int)EgoDuelStatus.Awaiting, (int)session.StepDirect());
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)StepAnsweringPlaces());
         _ = session.GetMessageFrames();
         AssertEqual(7500, session.Duel.Players[0].LifePoints);
         AssertEqual(6800, session.Duel.Players[1].LifePoints);
@@ -310,48 +322,48 @@ public sealed class EgoOcgTests
 
         // Turn 1: Player 0 通召 2500 ATK 怪兽
         session.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Summon, 0));
-        AssertEqual((int)EgoDuelStatus.Awaiting, (int)session.StepDirect());
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)StepAnsweringPlaces());
         _ = session.GetMessageFrames();
         AssertEqual(1, session.QueryFieldCount(0, CardLocation.MonsterZone));
 
         // Turn 1: Player 0 盖放反击陷阱 Solemn
         session.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.SpellTrapSet, 0));
-        AssertEqual((int)EgoDuelStatus.Awaiting, (int)session.StepDirect());
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)StepAnsweringPlaces());
         _ = session.GetMessageFrames();
         AssertEqual(1, session.QueryFieldCount(0, CardLocation.SpellZone));
 
         // Turn 1: 结束回合进入 Turn 2
         session.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.ToEndPhase));
-        AssertEqual((int)EgoDuelStatus.Awaiting, (int)session.StepDirect());
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)StepAnsweringPlaces());
         _ = session.GetMessageFrames();
         AssertEqual(2, session.Duel.TurnCount);
         AssertEqual(1, session.Duel.TurnPlayer);
 
-        // Turn 2: Player 1 发动强欲之壶 -> 触发 Player 0 盖放的 Solemn 连锁提示
+        // Turn 2: Player 1 发动强欲之壶 -> 选格后触发 Player 0 盖放的 Solemn 连锁提示
         int p1HandBeforePot = session.QueryFieldCount(1, CardLocation.Hand);
         session.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Activate, 0));
-        AssertEqual((int)EgoDuelStatus.Awaiting, (int)session.StepDirect());
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)StepAnsweringPlaces());
         IReadOnlyList<EgoMessageFrame> chainPromptFrames = session.GetMessageFrames();
         AssertTrue(chainPromptFrames.Any(static f => f.MessageType == GameMessage.SelectChain));
 
         // Player 0 选择连锁 0 号反击陷阱，验证不会自连锁而是直接逆序结算并无效强欲之壶！
         session.SetResponse(0);
-        AssertEqual((int)EgoDuelStatus.Awaiting, (int)session.StepDirect());
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)StepAnsweringPlaces());
         IReadOnlyList<EgoMessageFrame> chainResolveFrames = session.GetMessageFrames();
         AssertTrue(chainResolveFrames.Any(static f => f.MessageType == GameMessage.ChainNegated));
         AssertEqual(p1HandBeforePot - 1, session.QueryFieldCount(1, CardLocation.Hand));
 
         // Turn 2: Player 1 通召 1500 ATK 怪兽，进战阶撞向 2500 ATK 怪兽
         session.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Summon, 0));
-        AssertEqual((int)EgoDuelStatus.Awaiting, (int)session.StepDirect());
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)StepAnsweringPlaces());
         _ = session.GetMessageFrames();
 
         session.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.ToBattlePhase));
-        AssertEqual((int)EgoDuelStatus.Awaiting, (int)session.StepDirect());
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)StepAnsweringPlaces());
         _ = session.GetMessageFrames();
 
         session.SetResponse(EgoResponseDecoder.EncodeBattleCommand(EgoBattleCommand.Attack, 0));
-        AssertEqual((int)EgoDuelStatus.Awaiting, (int)session.StepDirect());
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)StepAnsweringPlaces());
         IReadOnlyList<EgoMessageFrame> battleFrames = session.GetMessageFrames();
         AssertTrue(battleFrames.Any(static f => f.MessageType == GameMessage.Battle));
         AssertEqual(5800, session.Duel.Players[1].LifePoints);
@@ -360,14 +372,14 @@ public sealed class EgoOcgTests
 
         // Turn 2: 结束回合进入 Turn 3
         session.SetResponse(EgoResponseDecoder.EncodeBattleCommand(EgoBattleCommand.ToEndPhase));
-        AssertEqual((int)EgoDuelStatus.Awaiting, (int)session.StepDirect());
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)StepAnsweringPlaces());
         _ = session.GetMessageFrames();
         AssertEqual(3, session.Duel.TurnCount);
         AssertEqual(0, session.Duel.TurnPlayer);
 
-        // Turn 3: Player 0 抽到 EDOPro Lua 斩杀魔法，直接发动获胜！
+        // Turn 3: Player 0 抽到 EDOPro Lua 斩杀魔法，选格发动获胜！
         session.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Activate, 0));
-        AssertEqual((int)EgoDuelStatus.End, (int)session.StepDirect());
+        AssertEqual((int)EgoDuelStatus.End, (int)StepAnsweringPlaces());
         IReadOnlyList<EgoMessageFrame> winFrames = session.GetMessageFrames();
         AssertTrue(winFrames.Any(static f => f.MessageType == GameMessage.Win));
         AssertTrue(session.Duel.IsEnded);
@@ -392,11 +404,23 @@ public sealed class EgoOcgTests
         AssertEqual(5, rush.QueryFieldCount(0, CardLocation.Hand));
         AssertTrue(rush.Duel.Ruleset.IsThreeColumnField);
 
+        EgoDuelStatus StepRushAnsweringPlaces()
+        {
+            EgoDuelStatus st = rush.StepDirect();
+            while (st == EgoDuelStatus.Awaiting && rush.Duel.CurrentPrompt is EgoPlacePrompt pl)
+            {
+                rush.SetResponse(EgoResponseDecoder.EncodePlaceSelection(pl.PickDefaultZones()));
+                st = rush.StepDirect();
+            }
+            return st;
+        }
+
         rush.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Summon, 0));
-        AssertEqual((int)EgoDuelStatus.Awaiting, (int)rush.StepDirect());
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)StepRushAnsweringPlaces());
         rush.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Summon, 0));
-        AssertEqual((int)EgoDuelStatus.Awaiting, (int)rush.StepDirect());
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)StepRushAnsweringPlaces());
         AssertEqual(2, rush.QueryFieldCount(0, CardLocation.MonsterZone));
+        AssertTrue(rush.Duel.Players[0].MonsterZones[0] is null);
     }
 
     [Fact]
@@ -525,6 +549,10 @@ public sealed class EgoOcgTests
             w.Write(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Activate, 0));
             p0.Send(resp.ToArray());
         }
+        Pump(server, p0, p1);
+
+        // 响应手牌发动通常魔法时的 MSG_SELECT_PLACE（选择己方魔陷区第 0 格）
+        p0.Send([(byte)CtosMessage.Response, 0, (byte)CardLocation.SpellZone, 0]);
         Pump(server, p0, p1);
 
         AssertTrue(winMsgCount > 0);

@@ -36,6 +36,11 @@
      4. `[EgoWireMessage]` → 零分配 `WriteBody` / `TryReadBody` 线协议编解码器
    - `EgoLuaApiGenerator.WriteLuaApiBundle(...)` 一键输出隔离的 `ego/ego-v2.d.lua` 与旧兼容 `ego-ocg.d.lua` / `ygopro-ocg.d.lua` / `edopro-ocg.d.lua` / `API-COVERAGE.md`。
 
+6. **组合式制卡、专属技能（Skill）与肉鸽（Roguelike）扩展层**
+   - **可视化积木蓝图（`EgoComposerDocument` / `EgoCardBlueprint`）**：以多态 `IEgoCardCondition` + `IEgoCardAction` 积木槽组合，一份 JSON 蓝图同源产出纯 C# 执行、`①②③` 标准 OCG 中文文本、隔离 `ego/` 下的 `.ers` + `.erc` 以及兼容 EDOPro / YGOPro `.lua`。
+   - **专属技能系统（`EgoSkillDefinition` / `EgoSkillSpeed`）**：支持 `Rule` 规则四速（不入连锁、不可被连锁响应、支持开局自动钩子与主要阶段 `EgoIdleCommand.ActivateSkill`）与 `Chain` 入连锁技能，支持 `ConjureCard` 凭空印卡并向旧客户端自动降级投影 `MSG_HINT (HINT_SKILL)`。
+   - **肉鸽圣遗物与单卡实例刻印（`EgoRelicDefinition` / `EgoCardStamp`）**：每张 `EgoCard` 独立克隆 `EgoCardData`，`duel.ApplyStamp(card, stamp)` 仅修改当前实体卡的攻守/星级/词条与附加效果，绝不污染其它同名卡副本；圣遗物不占场格，监听 `EgoEventBus` 按累计次数自动触发。
+
 ## 快速示例（Ego Native v2）
 
 ```ers

@@ -27,7 +27,8 @@ public sealed record EgoIdlePrompt(
     IReadOnlyList<EgoCard> SpellTrapSetable,
     IReadOnlyList<EgoEffect> Activatable,
     bool CanEnterBattle,
-    bool CanEnterEnd) : EgoPendingPrompt(Player);
+    bool CanEnterEnd,
+    IReadOnlyList<EgoSkillInstance>? ActivatableSkills = null) : EgoPendingPrompt(Player);
 
 public sealed record EgoBattlePrompt(
     int Player,
@@ -68,7 +69,11 @@ public sealed record EgoCardSelectPrompt(
     int MinCount,
     int MaxCount,
     bool Cancelable,
-    string? Message = null) : EgoPendingPrompt(Player);
+    string? Message = null,
+    IReadOnlyList<EgoCard>? UnselectCandidates = null,
+    bool Finishable = false,
+    byte DisplayMin = 0,
+    byte DisplayMax = 0) : EgoPendingPrompt(Player);
 
 public sealed record EgoYesNoPrompt(
     int Player,
@@ -84,6 +89,21 @@ public sealed record EgoPositionPrompt(
     int Player,
     EgoCard Card,
     CardPosition AllowedPositions) : EgoPendingPrompt(Player);
+
+public readonly record struct EgoSelectedZone(int Player, CardLocation Location, int Sequence);
+
+/// <summary>
+/// 区域格位选择提示（对应 <c>MSG_SELECT_PLACE</c> / <c>MSG_SELECT_DISFIELD</c>）：
+/// <paramref name="Count"/> 为 0 表示可选取消的 1 格选择；<paramref name="DisabledZoneMask"/> 中位为 0 表示可选、1 表示不可选。
+/// </summary>
+public sealed record EgoPlacePrompt(
+    int Player,
+    byte Count,
+    uint DisabledZoneMask,
+    bool IsDisableField = false) : EgoPendingPrompt(Player)
+{
+    public EgoSelectedZone[] PickDefaultZones() => [.. EgoInteractionGate.BuildImmediatePlaceFallback(this).Zones];
+}
 
 /// <summary>
 /// EDOPro <c>ProgressiveBuffer</c> 自适应选卡响应编码模式。
@@ -116,6 +136,116 @@ public static class EgoResponseDecoder
         payload[0] = (byte)candidateIndices.Length;
         candidateIndices.CopyTo(payload, 1);
         return payload;
+    }
+
+    public static byte[] EncodePlaceSelection(params EgoSelectedZone[] zones)
+    {
+        ArgumentNullException.ThrowIfNull(zones);
+        if (zones.Length == 0)
+            return [0, 0, 0xFF];
+
+        byte[] payload = new byte[zones.Length * 3];
+        for (int i = 0; i < zones.Length; i++)
+        {
+            payload[i * 3] = (byte)zones[i].Player;
+            payload[i * 3 + 1] = (byte)zones[i].Location;
+            payload[i * 3 + 2] = (byte)zones[i].Sequence;
+        }
+        return payload;
+    }
+
+    /// <summary>
+    /// 按 <c>playerop.cpp:453-475</c> 解码并严格校验 <c>MSG_SELECT_PLACE</c> / <c>MSG_SELECT_DISFIELD</c> 的 3 字节元组响应。
+    /// </summary>
+    public static bool TryDecodePlaceSelection(
+        ReadOnlySpan<byte> responseBytes,
+        int responseInt,
+        int promptPlayer,
+        byte count,
+        uint disabledZoneMask,
+        out List<EgoSelectedZone> selectedZones,
+        out uint selectedMask,
+        out bool canceled)
+    {
+        selectedZones = [];
+        selectedMask = 0U;
+        canceled = false;
+
+        bool cancelable = count == 0;
+        int required = Math.Max(1, (int)count);
+
+        if (cancelable && responseBytes.IsEmpty && responseInt == -1)
+        {
+            canceled = true;
+            return true;
+        }
+
+        if (responseBytes.Length >= required * 3)
+        {
+            uint usedWithEmzMirrors = 0U;
+            for (int i = 0; i < required; i++)
+            {
+                byte p = responseBytes[i * 3];
+                byte l = responseBytes[i * 3 + 1];
+                byte s = responseBytes[i * 3 + 2];
+
+                if (cancelable && i == 0 && l == 0)
+                {
+                    canceled = true;
+                    return true;
+                }
+
+                if ((p != 0 && p != 1) ||
+                    (l != (byte)CardLocation.MonsterZone && l != (byte)CardLocation.SpellZone) ||
+                    s > 7 ||
+                    (l == (byte)CardLocation.MonsterZone && s == 7))
+                {
+                    selectedZones.Clear();
+                    selectedMask = 0U;
+                    return false;
+                }
+
+                int bitIndex = s + (p == promptPlayer ? 0 : 16) + (l == (byte)CardLocation.MonsterZone ? 0 : 8);
+                uint bit = 1U << bitIndex;
+                if ((bit & disabledZoneMask) != 0U || (bit & usedWithEmzMirrors) != 0U)
+                {
+                    selectedZones.Clear();
+                    selectedMask = 0U;
+                    return false;
+                }
+
+                uint mirrorMark = bit;
+                if ((bit & (1U << 5)) != 0U) mirrorMark |= 1U << (16 + 6);
+                if ((bit & (1U << 6)) != 0U) mirrorMark |= 1U << (16 + 5);
+                if ((bit & (1U << (16 + 5))) != 0U) mirrorMark |= 1U << 6;
+                if ((bit & (1U << (16 + 6))) != 0U) mirrorMark |= 1U << 5;
+
+                usedWithEmzMirrors |= mirrorMark;
+                selectedMask |= bit;
+                selectedZones.Add(new EgoSelectedZone(p, (CardLocation)l, s));
+            }
+            return true;
+        }
+
+        // 单元测试便捷单格位序号回退（0..31 位索引）
+        if (required == 1 && responseBytes.IsEmpty && (uint)responseInt < 32U)
+        {
+            int seq = responseInt & 0xF;
+            if (seq == 7)
+                return false;
+            uint bit = 1U << responseInt;
+            if ((bit & disabledZoneMask) != 0U)
+                return false;
+
+            int side = (responseInt >> 4) == 0 ? promptPlayer : (1 - promptPlayer);
+            CardLocation loc = seq < 7 ? CardLocation.MonsterZone : CardLocation.SpellZone;
+            int realSeq = seq < 7 ? seq : (seq - 8);
+            selectedZones.Add(new EgoSelectedZone(side, loc, realSeq));
+            selectedMask = bit;
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>

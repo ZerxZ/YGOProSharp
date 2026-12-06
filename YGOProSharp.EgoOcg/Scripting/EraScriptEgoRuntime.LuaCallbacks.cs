@@ -82,6 +82,22 @@ public sealed partial class EraScriptEgoRuntime
                     return new(ctx.Return(bound));
                 });
 
+                if (checkCardScriptTable)
+                {
+                    mt["__newindex"] = new LuaFunction((ctx, _) =>
+                    {
+                        if (ctx.ArgumentCount >= 3 &&
+                            ctx.GetArgument(0).TryRead<LuaTable>(out LuaTable selfTbl) &&
+                            _proxyToObject.TryGetValue(selfTbl, out object? hostObj) &&
+                            hostObj is EgoCard card &&
+                            GetOrCreateCardScriptTable(card.OriginalCode) is LuaTable scriptTbl)
+                        {
+                            scriptTbl[ctx.GetArgument(1)] = ctx.GetArgument(2);
+                        }
+                        return new(ctx.Return());
+                    });
+                }
+
                 if (supportLen)
                 {
                     LuaFunction metaLen = new((ctx, _) =>
@@ -251,8 +267,25 @@ public sealed partial class EraScriptEgoRuntime
             return;
         }
 
-        // 非 LuaCSharpBackend 兜底
-        _cardProxyMt = _cardLibTable;
+        // 非 LuaCSharpBackend 兜底：同样优先回查单卡脚本表 c<code>，确保 c.material 等字段可读
+        object fallbackCardMt = _backend.CreateTable();
+        _backend.SetTableField(fallbackCardMt, "__index", WrapSync(args =>
+        {
+            if (args.Length >= 2 && args[0] is not null && _proxyToObject.TryGetValue(args[0]!, out object? hostObj) && hostObj is EgoCard card)
+            {
+                object scriptTbl = GetOrCreateCardScriptTable(card.OriginalCode);
+                if (args[1] is not null)
+                {
+                    object? field = _backend.GetTableField(scriptTbl, args[1]!);
+                    if (field is not null)
+                        return field;
+                }
+            }
+            return _cardLibTable is not null && args.Length >= 2 && args[1] is not null
+                ? _backend.GetTableField(_cardLibTable, args[1]!)
+                : null;
+        }));
+        _cardProxyMt = fallbackCardMt;
         _groupProxyMt = _groupLibTable;
         _effectProxyMt = _effectLibTable;
     }
@@ -1582,11 +1615,34 @@ public sealed partial class EraScriptEgoRuntime
             duelTbl["GetPossibleOperationInfo"] = MakeOperationInfoQuery(possible: true);
 
             // 官方语义：Duel.AddCustomActivityCounter(counter_id, activity_type, filter) / Duel.GetCustomActivityCount
+            // 注意：ACTIVITY_CHAIN 的过滤器签名为 (re: Effect, tp: integer, cid: integer)，其余均为 (c: Card)（对齐 field.cpp:2268）
             duelTbl["AddCustomActivityCounter"] = new LuaFunction((ctx, _) =>
             {
                 uint counterId = ReadUInt32Arg(ctx, 0);
                 int activityType = ReadInt32Arg(ctx, 1);
                 LuaValue filterVal = ctx.ArgumentCount > 2 ? ctx.GetArgument(2) : LuaValue.Nil;
+                if ((EgoActivityType)activityType == EgoActivityType.Chain)
+                {
+                    Func<EgoEffect, int, int, bool>? chainFilterFn = null;
+                    if (filterVal.TryRead<LuaFunction>(out LuaFunction luaChainFn))
+                    {
+                        chainFilterFn = (eff, tp, cid) =>
+                        {
+                            try
+                            {
+                                LuaValue[] r = state.CallAsync(luaChainFn, [ToLuaProxy(eff), (double)tp, (double)cid]).AsTask().GetAwaiter().GetResult();
+                                return r.Length > 0 && r[0].ToBoolean();
+                            }
+                            catch
+                            {
+                                return true;
+                            }
+                        };
+                    }
+                    _duel.RegisterCustomChainActivityCounter(counterId, chainFilterFn);
+                    return new(ctx.Return());
+                }
+
                 Func<EgoCard, bool>? filterFn = null;
                 if (filterVal.TryRead<LuaFunction>(out LuaFunction luaFn))
                 {
@@ -1841,6 +1897,122 @@ public sealed partial class EraScriptEgoRuntime
                     ? await _duel.SelectCardsAsync(player, [.. pool], Math.Min(min, pool.Count), Math.Min(max, pool.Count), cancelable: false, null, ct)
                     : [];
                 return ctx.Return(ToLuaProxy(new EgoGroup(chosen)));
+            });
+
+            // 异步格位与表示形式挂起原语：Duel.SpecialSummon / SpecialSummonStep / MoveToField / SelectField / SelectDisableField / SelectFieldZone
+            duelTbl["SpecialSummon"] = new LuaFunction(async (ctx, ct) =>
+            {
+                object? target = ctx.ArgumentCount > 0 ? UnwrapLuaValue(ctx.GetArgument(0)) : null;
+                if (target is null)
+                    return ctx.Return(0.0);
+
+                EgoSummonType sumType;
+                int sumPlayer;
+                int destPlayer;
+                CardPosition allowedPos;
+                uint zone = 0xFFU;
+
+                if (ctx.ArgumentCount >= 4 && ctx.GetArgument(3).Type != LuaValueType.Nil)
+                {
+                    uint st = ReadUInt32Arg(ctx, 1, 0U);
+                    sumType = st == 0 ? EgoSummonType.Special : ((EgoSummonType)st | EgoSummonType.Special);
+                    sumPlayer = ReadInt32Arg(ctx, 2, 0);
+                    destPlayer = ReadInt32Arg(ctx, 3, sumPlayer);
+                    uint rawPos = ReadUInt32Arg(ctx, 6, (uint)CardPosition.FaceUp);
+                    allowedPos = rawPos == 0 ? CardPosition.FaceUp : (CardPosition)rawPos;
+                    zone = ReadUInt32Arg(ctx, 7, 0xFFU);
+                }
+                else
+                {
+                    sumType = EgoSummonType.Special;
+                    sumPlayer = ReadInt32Arg(ctx, 1, 0);
+                    destPlayer = sumPlayer;
+                    uint rawPos = ReadUInt32Arg(ctx, 2, (uint)CardPosition.FaceUpAttack);
+                    allowedPos = rawPos == 0 ? CardPosition.FaceUpAttack : (CardPosition)rawPos;
+                }
+
+                if (target is EgoCard single)
+                {
+                    bool ok = await _duel.SpecialSummonAsync(single, destPlayer, allowedPos, sumType, sumPlayer, zone, ct);
+                    return ctx.Return(ok ? 1.0 : 0.0);
+                }
+
+                if (target is EgoGroup grp)
+                {
+                    List<EgoCard> summoned = [];
+                    foreach (EgoCard c in grp.ToList())
+                    {
+                        if (await _duel.SpecialSummonAsync(c, destPlayer, allowedPos, sumType, sumPlayer, zone, ct))
+                            summoned.Add(c);
+                    }
+                    _duel.LastOperatedGroup = new EgoGroup(summoned);
+                    return ctx.Return((double)summoned.Count);
+                }
+
+                return ctx.Return(0.0);
+            });
+
+            duelTbl["SpecialSummonStep"] = new LuaFunction(async (ctx, ct) =>
+            {
+                if (ctx.ArgumentCount < 1 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return ctx.Return(false);
+                uint st = ReadUInt32Arg(ctx, 1, 0U);
+                EgoSummonType sumType = st == 0 ? EgoSummonType.Special : ((EgoSummonType)st | EgoSummonType.Special);
+                int sumPlayer = ReadInt32Arg(ctx, 2, 0);
+                int destPlayer = ReadInt32Arg(ctx, 3, sumPlayer);
+                uint rawPos = ReadUInt32Arg(ctx, 6, (uint)CardPosition.FaceUp);
+                CardPosition allowedPos = rawPos == 0 ? CardPosition.FaceUp : (CardPosition)rawPos;
+                uint zone = ReadUInt32Arg(ctx, 7, 0xFFU);
+                bool ok = await _duel.SpecialSummonAsync(card, destPlayer, allowedPos, sumType, sumPlayer, zone, ct);
+                return ctx.Return(ok);
+            });
+
+            duelTbl["MoveToField"] = new LuaFunction(async (ctx, ct) =>
+            {
+                if (ctx.ArgumentCount < 5 || UnwrapLuaValue(ctx.GetArgument(0)) is not EgoCard card)
+                    return ctx.Return(false);
+                int movePlayer = ReadInt32Arg(ctx, 1, 0);
+                int targetPlayer = ReadInt32Arg(ctx, 2, movePlayer);
+                CardLocation dest = (CardLocation)ReadUInt32Arg(ctx, 3, (uint)CardLocation.MonsterZone);
+                CardPosition pos = (CardPosition)ReadUInt32Arg(ctx, 4, (uint)CardPosition.FaceUp);
+                bool enabled = ctx.ArgumentCount <= 5 || ctx.GetArgument(5).ToBoolean();
+                uint zone = ReadUInt32Arg(ctx, 6, 0xFFU);
+                bool ok = await _duel.MoveToFieldAsync(card, movePlayer, targetPlayer, dest, pos, enabled, zone, ct);
+                return ctx.Return(ok);
+            });
+
+            duelTbl["SelectField"] = new LuaFunction(async (ctx, ct) =>
+            {
+                int player = ReadInt32Arg(ctx, 0, 0);
+                int count = ReadInt32Arg(ctx, 1, 1);
+                CardLocation selfLoc = (CardLocation)ReadUInt32Arg(ctx, 2, 0U);
+                CardLocation oppLoc = (CardLocation)ReadUInt32Arg(ctx, 3, 0U);
+                uint filter = ReadUInt32Arg(ctx, 4, 0U);
+                uint hintCode = ReadUInt32Arg(ctx, 5, 0U);
+                uint mask = await _duel.SelectFieldZoneMaskAsync(player, count, selfLoc, oppLoc, filter, requireEmpty: false, isDisableField: false, hintCode, ct);
+                return ctx.Return((double)mask);
+            });
+
+            duelTbl["SelectDisableField"] = new LuaFunction(async (ctx, ct) =>
+            {
+                int player = ReadInt32Arg(ctx, 0, 0);
+                int count = ReadInt32Arg(ctx, 1, 1);
+                CardLocation selfLoc = (CardLocation)ReadUInt32Arg(ctx, 2, 0U);
+                CardLocation oppLoc = (CardLocation)ReadUInt32Arg(ctx, 3, 0U);
+                uint filter = ReadUInt32Arg(ctx, 4, 0U);
+                uint mask = await _duel.SelectFieldZoneMaskAsync(player, count, selfLoc, oppLoc, filter, requireEmpty: true, isDisableField: true, 0U, ct);
+                return ctx.Return((double)mask);
+            });
+
+            duelTbl["SelectFieldZone"] = new LuaFunction(async (ctx, ct) =>
+            {
+                int player = ReadInt32Arg(ctx, 0, 0);
+                int count = ReadInt32Arg(ctx, 1, 1);
+                CardLocation selfLoc = (CardLocation)ReadUInt32Arg(ctx, 2, 0U);
+                CardLocation oppLoc = (CardLocation)ReadUInt32Arg(ctx, 3, 0U);
+                uint filter = ReadUInt32Arg(ctx, 4, 0U);
+                uint mask = await _duel.SelectFieldZoneMaskAsync(player, count, selfLoc, oppLoc, filter, requireEmpty: false, isDisableField: false, 0U, ct);
+                return ctx.Return((double)mask);
             });
 
             // 官方语义：Duel.RemoveOverlayCard(player, s, o, min, max, reason)
@@ -2304,16 +2476,17 @@ public sealed partial class EraScriptEgoRuntime
                             return ctx.Return();
                     }
                 }
-                bool cancelable = (ctx.ArgumentCount > 3 && ctx.GetArgument(3).ToBoolean()) ||
-                                  (ctx.ArgumentCount > 4 && ctx.GetArgument(4).ToBoolean());
-                List<EgoCard> pool = [.. grp];
-                if (cg is not null)
-                {
-                    foreach (EgoCard c in cg)
-                        pool.Add(c);
-                }
-                IReadOnlyList<EgoCard> chosen = await _duel.SelectCardsAsync(player, pool, 1, 1, cancelable, null, ct);
-                return chosen.Count > 0 ? ctx.Return(ToLuaProxy(chosen[0])) : ctx.Return(LuaValue.Nil);
+                bool finishable = ctx.ArgumentCount > 3 && ctx.GetArgument(3).ToBoolean();
+                bool cancelable = ctx.ArgumentCount > 4 && ctx.GetArgument(4).ToBoolean();
+                int min = ReadInt32Arg(ctx, 5, 1);
+                int max = ReadInt32Arg(ctx, 6, 1);
+                if (min > max)
+                    return ctx.Return();
+
+                List<EgoCard> selectCards = [.. grp];
+                List<EgoCard> unselectCards = cg is not null ? [.. cg] : [];
+                EgoCard? chosen = await _duel.SelectUnselectCardAsync(player, selectCards, unselectCards, finishable, cancelable, min, max, ct);
+                return chosen is not null ? ctx.Return(ToLuaProxy(chosen)) : ctx.Return(LuaValue.Nil);
             });
 
             // Group.GetSum(g, f, ...)

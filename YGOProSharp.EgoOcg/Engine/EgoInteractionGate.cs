@@ -11,6 +11,7 @@ public sealed record EgoCardsSelectedAnswer(IReadOnlyList<EgoCard> Cards) : EgoI
 public sealed record EgoYesNoAnswer(bool Accepted) : EgoInteractionAnswer;
 public sealed record EgoOptionSelectedAnswer(int SelectedIndex) : EgoInteractionAnswer;
 public sealed record EgoPositionSelectedAnswer(CardPosition Position) : EgoInteractionAnswer;
+public sealed record EgoPlaceSelectedAnswer(IReadOnlyList<EgoSelectedZone> Zones, uint SelectedMask, bool Canceled = false) : EgoInteractionAnswer;
 
 /// <summary>
 /// 无竞态异步协程交互门控：
@@ -123,6 +124,12 @@ internal sealed class EgoInteractionGate
 
     private static EgoInteractionAnswer CreateImmediateFallbackAnswer(EgoPendingPrompt prompt) => prompt switch
     {
+        EgoCardSelectPrompt { UnselectCandidates: { } unselect } cs =>
+            (cs.Candidates.Count - unselect.Count) > 0
+                ? new EgoCardsSelectedAnswer([cs.Candidates[0]])
+                : (cs.Finishable || cs.Cancelable
+                    ? new EgoCardsSelectedAnswer([])
+                    : new EgoCardsSelectedAnswer(cs.Candidates.Take(1).ToArray())),
         EgoCardSelectPrompt cs => new EgoCardsSelectedAnswer(
             cs.Candidates.Take(Math.Clamp(cs.MinCount > 0 ? cs.MinCount : 1, 0, Math.Min(cs.MaxCount, cs.Candidates.Count))).ToArray()),
         EgoYesNoPrompt => new EgoYesNoAnswer(true),
@@ -132,8 +139,43 @@ internal sealed class EgoInteractionGate
             (pp.AllowedPositions & CardPosition.FaceUpDefence) != 0 ? CardPosition.FaceUpDefence :
             (pp.AllowedPositions & CardPosition.FaceDownDefence) != 0 ? CardPosition.FaceDownDefence :
             CardPosition.FaceUpAttack),
+        EgoPlacePrompt place => BuildImmediatePlaceFallback(place),
         _ => new EgoYesNoAnswer(true)
     };
+
+    internal static EgoPlaceSelectedAnswer BuildImmediatePlaceFallback(EgoPlacePrompt place)
+    {
+        uint selectable = ~place.DisabledZoneMask;
+        int required = Math.Max(1, (int)place.Count);
+        List<EgoSelectedZone> zones = [];
+        uint mask = 0U;
+        uint usedWithMirrors = 0U;
+
+        for (int z = 0; z < 32 && zones.Count < required; z++)
+        {
+            int seq = z & 0xF;
+            if (seq == 7)
+                continue;
+            uint bit = 1U << z;
+            if ((selectable & bit) == 0U || (usedWithMirrors & bit) != 0U)
+                continue;
+
+            uint mark = bit;
+            if ((bit & (1U << 5)) != 0U) mark |= 1U << (16 + 6);
+            if ((bit & (1U << 6)) != 0U) mark |= 1U << (16 + 5);
+            if ((bit & (1U << (16 + 5))) != 0U) mark |= 1U << 6;
+            if ((bit & (1U << (16 + 6))) != 0U) mark |= 1U << 5;
+
+            usedWithMirrors |= mark;
+            mask |= bit;
+            int p = (z >> 4) == 0 ? place.Player : (1 - place.Player);
+            CardLocation loc = seq < 7 ? CardLocation.MonsterZone : CardLocation.SpellZone;
+            int realSeq = seq < 7 ? seq : (seq - 8);
+            zones.Add(new EgoSelectedZone(p, loc, realSeq));
+        }
+
+        return new EgoPlaceSelectedAnswer(zones, mask, Canceled: zones.Count == 0 && place.Count == 0);
+    }
 
     public void CancelAll()
     {

@@ -58,3 +58,6 @@ public sealed record EgoTagSwappedEvent(
 public sealed record EgoPromptIssuedEvent(EgoPendingPrompt Prompt) : EgoDuelEvent;
 public sealed record EgoRetryEvent() : EgoDuelEvent;
 public sealed record EgoDuelEndedEvent(int Winner, EgoWinReason Reason) : EgoDuelEvent;
+public sealed record EgoSkillActivatedEvent(int Player, string SkillKey, string SkillName, EgoSkillSpeed Speed, uint WireHintCode) : EgoDuelEvent;
+public sealed record EgoCardStampedEvent(EgoCard Card, EgoCardStamp Stamp) : EgoDuelEvent;
+public sealed record EgoRelicTriggeredEvent(int Player, string RelicKey, string RelicName, uint WireHintCode) : EgoDuelEvent;

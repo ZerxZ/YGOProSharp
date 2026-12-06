@@ -1,4 +1,5 @@
 using System.Globalization;
+using YGOProSharp.EgoOcg.Core;
 
 #if EGOCG_HAS_ERASCRIPT
 using EraScript;
@@ -23,7 +24,7 @@ public sealed record EgoErcLoadResult(
 /// </summary>
 public static class EgoErcLoader
 {
-    public static readonly string[] RegisteredConfigKinds = ["card", "archetype", "deck", "ruleset", "banlist"];
+    public static readonly string[] RegisteredConfigKinds = ["card", "archetype", "deck", "ruleset", "banlist", "skill", "relic"];
 
     public static bool IsAvailable =>
 #if EGOCG_HAS_ERASCRIPT
@@ -58,6 +59,8 @@ public static class EgoErcLoader
         List<EgoDeckManifest> decks = [];
         List<EgoRulesetManifest> rulesets = [];
         List<EgoBanlistManifest> banlists = [];
+        List<EgoSkillManifest> skills = [];
+        List<EgoRelicManifest> relics = [];
 
         foreach (EraEngineConfigRecord rec in engine.Configs)
         {
@@ -83,6 +86,12 @@ public static class EgoErcLoader
                 case "banlist":
                     banlists.Add(ReadBanlist(rec.Key, fields, backend));
                     break;
+                case "skill":
+                    skills.Add(ReadSkill(rec.Key, fields));
+                    break;
+                case "relic":
+                    relics.Add(ReadRelic(rec.Key, fields));
+                    break;
             }
         }
 
@@ -92,7 +101,9 @@ public static class EgoErcLoader
             Cards = cards,
             Decks = decks,
             Rulesets = rulesets,
-            Banlists = banlists
+            Banlists = banlists,
+            Skills = skills,
+            Relics = relics
         };
         return new EgoErcLoadResult(true, bundle, diagnostics);
 #else
@@ -227,6 +238,29 @@ public static class EgoErcLoader
             Limits = limits
         };
     }
+
+    private static EgoSkillManifest ReadSkill(string key, Dictionary<string, object?> f) => new()
+    {
+        Key = key,
+        Name = GetString(f, "name") ?? key,
+        Speed = string.Equals(GetString(f, "speed"), "chain", StringComparison.OrdinalIgnoreCase) ? EgoSkillSpeed.Chain : EgoSkillSpeed.Rule,
+        Character = GetString(f, "character"),
+        Script = GetString(f, "script"),
+        Description = GetString(f, "desc") ?? GetString(f, "description"),
+        MaxUsesPerTurn = GetInt(f, "max_uses_per_turn", 1),
+        MaxUsesPerDuel = GetInt(f, "max_uses_per_duel", 1)
+    };
+
+    private static EgoRelicManifest ReadRelic(string key, Dictionary<string, object?> f) => new()
+    {
+        Key = key,
+        Name = GetString(f, "name") ?? key,
+        Rarity = GetString(f, "rarity") ?? "rare",
+        Trigger = GetString(f, "trigger") ?? "turn_end",
+        EveryN = Math.Max(1, GetInt(f, "every_n", 1)),
+        Script = GetString(f, "script"),
+        Description = GetString(f, "desc") ?? GetString(f, "description")
+    };
 
     private static EgoCardKind ParseCardKind(string? raw) => raw?.Trim().ToLowerInvariant() switch
     {

@@ -34,6 +34,7 @@ internal sealed class EgoEventBus(EgoDuel duel)
         EgoEffect? resolvedEffect = reasonEffect ?? activeLink?.Effect ?? subjectCard?.ReasonEffect;
         int resolvedReasonPlayer = reasonPlayer ?? activeLink?.TriggerPlayer ?? subjectCard?.ReasonPlayer ?? triggerPlayer;
         _pendingEvents.Enqueue(new EgoRuleEvent(code, triggerPlayer, subjectCard, reason, resolvedEffect, resolvedReasonPlayer));
+        duel.NotifyRelicEvent(code, triggerPlayer, subjectCard, reason);
     }
 
     public void Clear() => _pendingEvents.Clear();

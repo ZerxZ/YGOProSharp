@@ -20,6 +20,12 @@ import {
 } from '../diy/ygoCardTaxonomy';
 import { YgoCardVisualPreview } from '../diy/YgoCardVisualPreview';
 import { CardBaseStatsInspector, CardTextAndStringsInspector } from '../diy/YgoCardEditorInspector';
+import { EgoCompositionalBuilder } from '../diy/EgoCompositionalBuilder';
+import {
+  createDefaultComposerDoc,
+  EgoComposerDocumentState,
+  EgoVisualOverlayMeta
+} from '../diy/egoCardComposer';
 import {
   createInstalledPackageResolver,
   createPreviewTokenResolver,
@@ -30,7 +36,7 @@ import {
 } from '../diy/YpkPackageExplorer';
 import { PortalUser } from './portalTypes';
 
-type MakerTab = 'stats' | 'text' | 'script';
+type MakerTab = 'composer' | 'stats' | 'text' | 'script';
 
 export function PortalDiyWorkshop({
   diyPackages,
@@ -42,7 +48,9 @@ export function PortalDiyWorkshop({
   notify: (t: string, k?: 'ok' | 'err') => void;
 }) {
   const [mode, setMode] = useState<'visual' | 'ypk'>('visual');
-  const [makerTab, setMakerTab] = useState<MakerTab>('stats');
+  const [makerTab, setMakerTab] = useState<MakerTab>('composer');
+  const [composerDoc, setComposerDoc] = useState<EgoComposerDocumentState>(() => createDefaultComposerDoc());
+  const [egoOverlay, setEgoOverlay] = useState<EgoVisualOverlayMeta | null>(null);
   const [authorName, setAuthorName] = useState('');
   const [targetPkg, setTargetPkg] = useState('community-diy');
   const [submitting, setSubmitting] = useState(false);
@@ -383,6 +391,7 @@ export function PortalDiyWorkshop({
                 imageUrl={localArtworkDataUrl}
                 canUploadImage={true}
                 onSelectImageFiles={handleSelectLocalArtwork}
+                egoOverlay={makerTab === 'composer' ? egoOverlay : null}
               />
 
               <Button type="submit" variant="primary" fullWidth isPending={submitting}>
@@ -399,21 +408,38 @@ export function PortalDiyWorkshop({
               >
                 <Tabs.ListContainer>
                   <Tabs.List aria-label="卡片属性与脚本分栏" className="w-full">
+                    <Tabs.Tab id="composer" className="flex-1 text-xs">
+                      ✦ 积木组合 / 技能肉鸽
+                      <Tabs.Indicator />
+                    </Tabs.Tab>
                     <Tabs.Tab id="stats" className="flex-1 text-xs">
-                      1. 卡种 / 属性 / 箭头刻度
+                      1. 卡种 / 数值
                       <Tabs.Indicator />
                     </Tabs.Tab>
                     <Tabs.Tab id="text" className="flex-1 text-xs">
-                      2. 效果文本 & 提示串
+                      2. 效果文本
                       <Tabs.Indicator />
                     </Tabs.Tab>
                     <Tabs.Tab id="script" className="flex-1 text-xs">
-                      3. Lua 脚本编写
+                      3. Lua 脚本
                       <Tabs.Indicator />
                     </Tabs.Tab>
                   </Tabs.List>
                 </Tabs.ListContainer>
               </Tabs>
+
+              {makerTab === 'composer' && (
+                <EgoCompositionalBuilder
+                  card={draftCard}
+                  doc={composerDoc}
+                  onChangeCard={setDraftCard}
+                  onChangeDoc={setComposerDoc}
+                  onSyncLuaScript={setLuaScript}
+                  onOverlayChange={setEgoOverlay}
+                  accent="emerald"
+                  notify={notify}
+                />
+              )}
 
               {makerTab === 'stats' && (
                 <CardBaseStatsInspector card={draftCard} onChange={setDraftCard} accent="emerald" />

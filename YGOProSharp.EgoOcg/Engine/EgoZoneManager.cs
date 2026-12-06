@@ -249,6 +249,15 @@ internal sealed class EgoZoneManager(EgoDuel duel)
 
     public void RemoveCardFromCurrentLocation(EgoCard card)
     {
+        if (card.Location == CardLocation.Overlay && card.OverlayTarget is { } host)
+        {
+            host.XyzMaterials.Remove(card);
+            card.OverlayTarget = null;
+            for (int i = 0; i < host.XyzMaterials.Count; i++)
+                host.XyzMaterials[i].Sequence = i;
+            return;
+        }
+
         if ((uint)card.Controller > 1U)
             return;
 
@@ -264,13 +273,6 @@ internal sealed class EgoZoneManager(EgoDuel duel)
         {
             if ((uint)card.Sequence < (uint)field.SpellZones.Length && ReferenceEquals(field.SpellZones[card.Sequence], card))
                 field.SpellZones[card.Sequence] = null;
-            return;
-        }
-
-        if (card.Location == CardLocation.Overlay && card.OverlayTarget is { } host)
-        {
-            host.XyzMaterials.Remove(card);
-            card.OverlayTarget = null;
             return;
         }
 
@@ -748,14 +750,14 @@ internal sealed class EgoZoneManager(EgoDuel duel)
     /// <summary>
     /// 计算指定玩家全场上由所有连接怪兽所指向的可用主怪兽区位掩码（低 5 位 0..4）。
     /// </summary>
-    public uint GetAllLinkedMainMonsterZoneMask(int player)
+    public uint GetAllLinkedMainMonsterZoneMask(int player, ISet<EgoCard>? ignoredCards = null)
     {
         uint mask = 0;
         for (int p = 0; p < 2; p++)
         {
             foreach (EgoCard c in duel.Players[p].EnumerateMonsters().Concat(duel.Players[p].EnumerateSpells()))
             {
-                if (!c.IsFaceUp)
+                if (!c.IsFaceUp || (ignoredCards is not null && ignoredCards.Contains(c)))
                     continue;
                 mask |= GetLinkedZoneMask(c, player) & 0x1FU;
             }
@@ -876,61 +878,45 @@ internal sealed class EgoZoneManager(EgoDuel duel)
     }
 
     /// <summary>
-    /// 按大师规则（MR1-3 / MR4 / MR5）计算从额外卡组特殊召唤时的可用怪兽区数量。
+    /// 按大师规则（MR1-3 / MR4 / MR5）计算从额外卡组特殊召唤时的可用怪兽区数量（含空置 EMZ）。
     /// </summary>
-    public int CountFreeExtraDeckZones(int player, EgoCard? summonerCard = null, ISet<EgoCard>? ignoredCards = null)
+    public int CountFreeExtraDeckZones(int player, EgoCard? summonerCard = null, ISet<EgoCard>? ignoredCards = null) =>
+        duel.GetLocationCountFromExWithMask(player, player, ignoredCards, summonerCard).Count;
+
+    /// <summary>
+    /// 为怪兽召唤/特殊召唤自动选取首个合法可用怪兽区槽位（额外卡组怪兽自动遵循 MR4/MR5 的 EMZ 与连接端规则）。
+    /// </summary>
+    public int FindFirstFreeMonsterZoneForSummon(int targetPlayer, EgoCard card, int sumPlayer = -1, uint zone = 0xFFU)
     {
-        EgoPlayerField self = duel.Players[player];
-        EgoPlayerField opp = duel.Players[1 - player];
-        bool hasEmz = (duel.Flags & EgoDuelFlags.EmZone) != 0;
-        bool fsxToMmz = (duel.Flags & EgoDuelFlags.FsxMmZone) != 0;
+        if ((uint)targetPlayer > 1U || card is null)
+            return -1;
 
-        bool IsFree(EgoPlayerField f, int slot) =>
-            f.MonsterZones[slot] is null || (ignoredCards is not null && ignoredCards.Contains(f.MonsterZones[slot]!));
-
-        if (!hasEmz)
+        if (card.Location == CardLocation.Extra)
         {
-            int count = 0;
-            foreach (int slot in duel.Ruleset.MainMonsterSlots)
+            (_, uint unusableEx) = duel.GetLocationCountFromExWithMask(targetPlayer, sumPlayer, null, card, zone);
+            uint usableEx = ~unusableEx & 0x7FU;
+            if (usableEx == 0)
+                return -1;
+
+            bool fsxToMmz = (duel.Flags & EgoDuelFlags.FsxMmZone) != 0;
+            bool requiresEmzOrLink = !fsxToMmz || card.IsType(CardType.Link) || (card.IsType(CardType.Pendulum) && card.IsFaceUp);
+            ReadOnlySpan<int> prefOrder = requiresEmzOrLink ? [5, 6, 2, 1, 3, 0, 4] : [0, 1, 2, 3, 4, 5, 6];
+            foreach (int slot in prefOrder)
             {
-                if (IsFree(self, slot))
-                    count++;
+                if ((usableEx & (1U << slot)) != 0)
+                    return slot;
             }
-            return count;
+            return -1;
         }
 
-        // MR5 (DUEL_FSX_MMZONE)：融合/同调/超量怪兽不依赖 EMZ 或连接端，可直接入任意主怪兽区
-        bool requiresEmzOrLink = summonerCard is null
-            ? !fsxToMmz
-            : (!fsxToMmz || summonerCard.IsType(CardType.Link) || (summonerCard.IsType(CardType.Pendulum) && summonerCard.IsFaceUp));
-
-        if (!requiresEmzOrLink)
-        {
-            int count = 0;
-            foreach (int slot in duel.Ruleset.MainMonsterSlots)
-            {
-                if (IsFree(self, slot))
-                    count++;
-            }
-            return count;
-        }
-
-        // 检查是否可占用空白 EMZ（通常每方只能占 1 个 EMZ）
-        bool selfOwnsLeftEmz = !IsFree(self, 5);
-        bool selfOwnsRightEmz = !IsFree(self, 6);
-        bool leftEmzFree = IsFree(self, 5) && IsFree(opp, 6);
-        bool rightEmzFree = IsFree(self, 6) && IsFree(opp, 5);
-        int freeSlots = (!selfOwnsLeftEmz && !selfOwnsRightEmz && (leftEmzFree || rightEmzFree)) ? 1 : 0;
-
-        // 加上被连接箭指到的空白主怪兽区
-        uint linkedMask = GetAllLinkedMainMonsterZoneMask(player);
+        (_, uint unusableMain) = duel.GetMZoneCountWithMask(targetPlayer, null, sumPlayer, 1U, zone);
+        uint usableMain = ~unusableMain & 0x1FU;
         foreach (int slot in duel.Ruleset.MainMonsterSlots)
         {
-            if ((linkedMask & (1U << slot)) != 0 && IsFree(self, slot))
-                freeSlots++;
+            if ((usableMain & (1U << slot)) != 0)
+                return slot;
         }
-
-        return freeSlots;
+        return -1;
     }
 
     private static EgoResetFlags ComputeMoveResetFlags(

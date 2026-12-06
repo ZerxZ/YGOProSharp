@@ -117,12 +117,13 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
     public EraScriptEgoRuntime(IEraLuaBackend? backend = null)
     {
         _backend = backend ?? new LuaCSharpBackend(LuaTarget.Lua52);
-        InstallSandboxedLua54StdLibAndBitOps();
         HostTypeCatalog catalog = BuildEgoCatalog(EgoLuaApiTarget.EgoUnified);
         _engine = new EraEngine(_backend, catalog)
             .UseCoreStd()
             .SuppressHints("ERA401");
 
+        // 必须在 EraEngine 初始化之后安装（否则 EraRuntime.InstallMinimalSafePrimitives 会覆盖 getmetatable / type）
+        InstallSandboxedLua54StdLibAndBitOps();
         InstallV2HookInterceptor();
     }
 
@@ -448,6 +449,17 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
 
             object? exportedModule = returns.Length > 0 ? returns[0] : null;
 
+            // 若传统脚本在顶层执行了 `c<id> = {}` 覆盖全局表，同步回 _cardScriptTables 并补齐 Card 元表链
+            if (cardCode != 0 && _backend.GetGlobal($"c{cardCode}") is { } globalCardTbl &&
+                IsBackendTable(globalCardTbl) && !ReferenceEquals(globalCardTbl, scriptTable))
+            {
+                scriptTable = globalCardTbl;
+                _backend.SetTableField(scriptTable, "__index", scriptTable);
+                if (_cardLibTable is not null)
+                    _backend.SetMetatable(scriptTable, _cardLibTable);
+                _cardScriptTables[cardCode] = scriptTable;
+            }
+
             // 捕获 EgoScript v2 `export function setup(card: EgoCardDef)`
             if (explicitCardKey is { IsEmpty: false } v2Key)
             {
@@ -485,6 +497,11 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
         finally
         {
             _activeGetIdContext = null;
+            if (cardCode != 0)
+            {
+                _backend.SetGlobal("self_table", null);
+                _backend.SetGlobal("self_code", null);
+            }
         }
     }
 
@@ -1282,7 +1299,8 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
             luaCSharp.State.Environment["GetID"] = new Lua.LuaFunction((ctx, _) =>
             {
                 (object tbl, uint code) = _activeGetIdContext ?? (_backend.CreateTable(), 0U);
-                return new(ctx.Return((Lua.LuaTable)tbl, (double)code));
+                double offset = code < 100_000_000U ? 1.0 : 100.0;
+                return new(ctx.Return((Lua.LuaTable)tbl, (double)code, offset));
             });
         }
         else
@@ -1299,6 +1317,24 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
         _backend.SetTableField(aux, "TRUE", alwaysTrue);
         _backend.SetGlobal("aux", aux);
         _backend.SetGlobal("Auxiliary", aux);
+
+        const string iterBootstrapLua = """
+            function Auxiliary.Next(g)
+                local first = true
+                return function()
+                    if first then
+                        first = false
+                        return g:GetFirst()
+                    else
+                        return g:GetNext()
+                    end
+                end
+            end
+            if Group and Group.Iter == nil then
+                Group.Iter = Auxiliary.Next
+            end
+            """;
+        _backend.ExecuteLuaAsync(iterBootstrapLua, "<ego_aux_bootstrap>.lua").AsTask().GetAwaiter().GetResult();
     }
 
     private object? DispatchBridgeCall(string library, string method, object?[] rawArgs, object? boundSelf = null)
@@ -1399,8 +1435,23 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
 
     private object GetOrCreateCardScriptTable(uint cardCode)
     {
-        if (cardCode != 0 && _cardScriptTables.TryGetValue(cardCode, out object? existing))
-            return existing;
+        if (cardCode != 0)
+        {
+            if (_backend.GetGlobal($"c{cardCode}") is { } globalTbl && IsBackendTable(globalTbl))
+            {
+                if (!_cardScriptTables.TryGetValue(cardCode, out object? cachedTbl) || !ReferenceEquals(cachedTbl, globalTbl))
+                {
+                    _backend.SetTableField(globalTbl, "__index", globalTbl);
+                    if (_cardLibTable is not null)
+                        _backend.SetMetatable(globalTbl, _cardLibTable);
+                    _cardScriptTables[cardCode] = globalTbl;
+                }
+                return globalTbl;
+            }
+
+            if (_cardScriptTables.TryGetValue(cardCode, out object? existing))
+                return existing;
+        }
 
         object scriptTable = _backend.CreateTable();
         _backend.SetTableField(scriptTable, "__index", scriptTable);

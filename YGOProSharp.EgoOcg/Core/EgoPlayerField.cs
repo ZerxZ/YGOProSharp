@@ -64,6 +64,9 @@ public sealed class EgoPlayerField(int teamId)
     public Dictionary<ulong, int> EffectUsageThisDuel { get; } = [];
     public Dictionary<ulong, int> EffectUsageThisChain { get; } = [];
     public List<EgoFlagEffect> PlayerFlagEffects { get; } = [];
+    public List<EgoSkillInstance> Skills { get; } = [];
+    public List<EgoRelicInstance> Relics { get; } = [];
+    public Dictionary<string, long> RogueRunState { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public int GetMainMonsterCount()
     {
@@ -206,6 +209,10 @@ public sealed class EgoPlayerField(int teamId)
         ChainsActivatedThisTurn = 0;
         BattledCountThisTurn = 0;
         EffectUsageThisTurn.Clear();
+        for (int i = 0; i < Skills.Count; i++)
+            Skills[i].UsesThisTurn = 0;
+        for (int i = 0; i < Relics.Count; i++)
+            Relics[i].TriggersThisTurn = 0;
 
         foreach (EgoCard monster in EnumerateMonsters())
         {

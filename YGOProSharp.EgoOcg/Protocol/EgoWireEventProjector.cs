@@ -144,6 +144,15 @@ public sealed class EgoWireEventProjector(EgoMessageBuffer buffer)
             case EgoDuelEndedEvent e:
                 buffer.WriteWin(e.Winner, e.Reason);
                 break;
+
+            case EgoSkillActivatedEvent e:
+                // 200 = HINT_SKILL（向旧客户端平滑降级为技能发动提示，不破坏标准线协议帧）
+                buffer.WriteHint(200, e.Player, e.WireHintCode);
+                break;
+
+            case EgoRelicTriggeredEvent e:
+                buffer.WriteHint(200, e.Player, e.WireHintCode);
+                break;
         }
     }
 
@@ -182,6 +191,23 @@ public sealed class EgoWireEventProjector(EgoMessageBuffer buffer)
                     GameMessage.SelectCard);
                 break;
 
+            case EgoCardSelectPrompt { UnselectCandidates: { } unselect } selectUnselect:
+            {
+                int selCount = Math.Max(0, selectUnselect.Candidates.Count - unselect.Count);
+                List<EgoCard> selectPart = new(selCount);
+                for (int i = 0; i < selCount; i++)
+                    selectPart.Add(selectUnselect.Candidates[i]);
+                buffer.WriteSelectUnselectCard(
+                    selectUnselect.Player,
+                    selectUnselect.Finishable,
+                    selectUnselect.Cancelable,
+                    selectUnselect.DisplayMin,
+                    selectUnselect.DisplayMax,
+                    selectPart,
+                    unselect);
+                break;
+            }
+
             case EgoCardSelectPrompt selectCard:
                 buffer.WriteSelectCard(
                     selectCard.Player,
@@ -205,6 +231,10 @@ public sealed class EgoWireEventProjector(EgoMessageBuffer buffer)
 
             case EgoPositionPrompt pos:
                 buffer.WriteSelectPosition(pos.Player, pos.Card.Code, pos.AllowedPositions);
+                break;
+
+            case EgoPlacePrompt place:
+                buffer.WriteSelectPlace(place.Player, place.Count, place.DisabledZoneMask, place.IsDisableField);
                 break;
         }
     }

@@ -15,12 +15,16 @@ public sealed record EgoContentLayout
     public string EraDataSubdir { get; init; } = "data";
     public string EraCardsSubdir { get; init; } = "cards";
     public string EraDecksSubdir { get; init; } = "decks";
+    public string EraSkillsSubdir { get; init; } = "skills";
+    public string EraRelicsSubdir { get; init; } = "relics";
     public string EraSharedSubdir { get; init; } = "shared";
     public string LegacyLuaRoot { get; init; } = "script";
 
     public string GetEraDataPath(string baseDir) => Path.Combine(baseDir, EraRoot, EraDataSubdir);
     public string GetEraCardsPath(string baseDir) => Path.Combine(baseDir, EraRoot, EraCardsSubdir);
     public string GetEraDecksPath(string baseDir) => Path.Combine(baseDir, EraRoot, EraDecksSubdir);
+    public string GetEraSkillsPath(string baseDir) => Path.Combine(baseDir, EraRoot, EraSkillsSubdir);
+    public string GetEraRelicsPath(string baseDir) => Path.Combine(baseDir, EraRoot, EraRelicsSubdir);
     public string GetEraSharedPath(string baseDir) => Path.Combine(baseDir, EraRoot, EraSharedSubdir);
     public string GetLegacyLuaPath(string baseDir) => Path.Combine(baseDir, LegacyLuaRoot);
 

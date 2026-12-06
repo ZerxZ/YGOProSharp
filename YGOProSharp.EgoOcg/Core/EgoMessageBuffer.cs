@@ -319,6 +319,14 @@ public sealed class EgoMessageBuffer
     public void WriteSelectPosition(int player, uint code, CardPosition allowedPositions) =>
         WriteWireMessage(new EgoSelectPositionWireMessage((byte)player, code, (byte)allowedPositions));
 
+    public void WriteSelectPlace(int player, byte count, uint disabledZoneMask, bool isDisableField = false) =>
+        WriteMessage(isDisableField ? GameMessage.SelectDisfield : GameMessage.SelectPlace, w =>
+        {
+            w.WriteByte((byte)player);
+            w.WriteByte(count);
+            w.WriteUInt32(disabledZoneMask);
+        });
+
     public void WriteSelectIdleCmd(EgoIdlePrompt prompt) => WriteMessage(GameMessage.SelectIdleCmd, w =>
     {
         w.WriteByte((byte)prompt.Player);
@@ -384,6 +392,42 @@ public sealed class EgoMessageBuffer
             {
                 EgoCard c = candidates[i];
                 w.WriteUInt32(c.Code);
+                w.WriteUInt32(c.GetInfoLocation());
+            }
+        });
+
+    /// <summary>
+    /// 按 <c>playerop.cpp:301</c> 格式写出 <c>MSG_SELECT_UNSELECT_CARD</c>，严格区分待选组与已选反选组。
+    /// </summary>
+    public void WriteSelectUnselectCard(
+        int player,
+        bool finishable,
+        bool cancelable,
+        byte min,
+        byte max,
+        IReadOnlyList<EgoCard> selectCards,
+        IReadOnlyList<EgoCard> unselectCards) =>
+        WriteMessage(GameMessage.SelectUnselect, w =>
+        {
+            int c1 = Math.Min(byte.MaxValue, selectCards.Count);
+            int c2 = Math.Min(byte.MaxValue, unselectCards.Count);
+            w.WriteByte((byte)player);
+            w.WriteBool(finishable);
+            w.WriteBool(cancelable);
+            w.WriteByte(min);
+            w.WriteByte(max);
+            w.WriteByte((byte)c1);
+            for (int i = 0; i < c1; i++)
+            {
+                EgoCard c = selectCards[i];
+                w.WriteUInt32(c.Data.Code != 0 ? c.Data.Code : c.Code);
+                w.WriteUInt32(c.GetInfoLocation());
+            }
+            w.WriteByte((byte)c2);
+            for (int i = 0; i < c2; i++)
+            {
+                EgoCard c = unselectCards[i];
+                w.WriteUInt32(c.Data.Code != 0 ? c.Data.Code : c.Code);
                 w.WriteUInt32(c.GetInfoLocation());
             }
         });

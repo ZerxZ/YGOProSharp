@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { ImagePlus, Maximize2, X } from 'lucide-react';
+import { EgoVisualOverlayMeta } from './egoCardComposer';
 import {
   CARD_BITS,
+  CardFrameVisualTheme,
   countLinkArrows,
   EditableDiyCard,
   formatCardBracketLine,
@@ -17,13 +19,15 @@ export interface YgoCardVisualPreviewProps {
   imageUrl?: string | null;
   canUploadImage?: boolean;
   onSelectImageFiles?: (files: FileList | null) => void;
+  egoOverlay?: EgoVisualOverlayMeta | null;
 }
 
 export function YgoCardVisualPreview({
   card,
   imageUrl,
   canUploadImage = false,
-  onSelectImageFiles
+  onSelectImageFiles,
+  egoOverlay = null
 }: YgoCardVisualPreviewProps) {
   const [dragOver, setDragOver] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -34,12 +38,58 @@ export function YgoCardVisualPreview({
     setImgBroken(false);
   }, [imageUrl]);
 
-  const theme = resolveCardFrameTheme(card.type || 0);
+  const isSkillFrame = egoOverlay?.entityKind === 'skill';
+  const isRelicFrame = egoOverlay?.entityKind === 'relic';
+  const stamps = egoOverlay?.entityKind === 'card' ? egoOverlay.stamps || [] : [];
+
+  const stampAtkDelta = stamps.reduce((sum, s) => sum + (Number(s.attackDelta) || 0), 0);
+  const stampDefDelta = stamps.reduce((sum, s) => sum + (Number(s.defenseDelta) || 0), 0);
+  const stampLvDelta = stamps.reduce((sum, s) => sum + (Number(s.levelDelta) || 0), 0);
+
+  const baseTheme = resolveCardFrameTheme(card.type || 0);
+  const theme: CardFrameVisualTheme = isSkillFrame
+    ? {
+        kindLabel: '专属技能',
+        dotColor: 'bg-cyan-400',
+        cardOuterBg: 'bg-gradient-to-b from-[#0b5c87] via-[#13386e] to-[#081938]',
+        cardInnerBorder: 'border-cyan-300/60',
+        titleBarCls: 'bg-sky-950/60 border-cyan-300/50 text-cyan-50',
+        textBoxBg: 'bg-[#dff2fb]/95 text-slate-900 border-cyan-700/70',
+        isDarkTitle: false,
+        isXyz: false,
+        isLink: false,
+        isPendulum: false,
+        isSpell: true,
+        isTrap: false
+      }
+    : isRelicFrame
+      ? {
+          kindLabel: '肉鸽圣遗物',
+          dotColor: 'bg-amber-400',
+          cardOuterBg: 'bg-gradient-to-b from-[#8f5b14] via-[#5c3609] to-[#291504]',
+          cardInnerBorder: 'border-amber-300/65',
+          titleBarCls: 'bg-amber-950/55 border-amber-300/55 text-amber-100',
+          textBoxBg: 'bg-[#fbf1dc]/95 text-slate-900 border-amber-700/70',
+          isDarkTitle: false,
+          isXyz: false,
+          isLink: false,
+          isPendulum: false,
+          isSpell: true,
+          isTrap: false
+        }
+      : baseTheme;
+
   const attr = YGO_ATTRIBUTES.find((a) => a.value === card.attribute);
-  const bracketLine = formatCardBracketLine(card);
+  const bracketLine = isSkillFrame
+    ? `【技能卡 ⚡${egoOverlay?.skillSpeed === 'chain' ? '入连锁' : '规则四速'}】`
+    : isRelicFrame
+      ? `【肉鸽圣遗物 ✦ ${(egoOverlay?.relicRarity || 'epic').toUpperCase()}】`
+      : formatCardBracketLine(card);
   const isNormalMonster = (card.type & CARD_BITS.NORMAL) !== 0 && !theme.isSpell && !theme.isTrap;
-  const levelCount = Math.max(0, Math.min(13, Number(card.level) || 0));
+  const levelCount = Math.max(0, Math.min(13, (Number(card.level) || 0) + stampLvDelta));
   const linkRating = Math.max(1, countLinkArrows(card.linkMarker) || levelCount || 1);
+  const effectiveAtk = card.attack === -2 ? -2 : Math.max(0, (Number(card.attack) || 0) + stampAtkDelta);
+  const effectiveDef = card.defense === -2 ? -2 : Math.max(0, (Number(card.defense) || 0) + stampDefDelta);
   const { pendulumEffect, monsterEffect } = theme.isPendulum
     ? splitPendulumAndMonsterDesc(card.desc)
     : { pendulumEffect: '', monsterEffect: card.desc || '' };
@@ -74,15 +124,29 @@ export function YgoCardVisualPreview({
               </div>
               <div
                 className={`w-6 h-6 rounded-full border bg-gradient-to-br flex items-center justify-center text-[11px] font-black shadow shrink-0 ${
-                  theme.isSpell
-                    ? 'from-teal-300 via-emerald-600 to-teal-950 text-white border-teal-100'
-                    : theme.isTrap
-                      ? 'from-pink-300 via-rose-600 to-purple-950 text-white border-pink-100'
-                      : attr?.orbCls || 'from-slate-500 to-slate-800 text-white border-slate-300'
+                  isSkillFrame
+                    ? 'from-cyan-300 via-sky-600 to-indigo-950 text-white border-cyan-100'
+                    : isRelicFrame
+                      ? 'from-amber-200 via-amber-500 to-amber-950 text-slate-950 border-amber-100'
+                      : theme.isSpell
+                        ? 'from-teal-300 via-emerald-600 to-teal-950 text-white border-teal-100'
+                        : theme.isTrap
+                          ? 'from-pink-300 via-rose-600 to-purple-950 text-white border-pink-100'
+                          : attr?.orbCls || 'from-slate-500 to-slate-800 text-white border-slate-300'
                 }`}
-                title={theme.isSpell ? '魔法' : theme.isTrap ? '陷阱' : attr?.label || '未选属性'}
+                title={
+                  isSkillFrame
+                    ? '专属技能'
+                    : isRelicFrame
+                      ? '肉鸽圣遗物'
+                      : theme.isSpell
+                        ? '魔法'
+                        : theme.isTrap
+                          ? '陷阱'
+                          : attr?.label || '未选属性'
+                }
               >
-                {theme.isSpell ? '魔' : theme.isTrap ? '陷' : attr?.kanji || '?'}
+                {isSkillFrame ? '技' : isRelicFrame ? '遗' : theme.isSpell ? '魔' : theme.isTrap ? '陷' : attr?.kanji || '?'}
               </div>
             </div>
 
@@ -228,6 +292,26 @@ export function YgoCardVisualPreview({
                     }}
                   />
                 )}
+
+                {/* Ego 专属叠层角标：技能角色徽章 / 肉鸽单卡刻印徽章 */}
+                {isSkillFrame && egoOverlay?.character && (
+                  <div className="pointer-events-none absolute top-2 left-2 px-2 py-0.5 rounded-full bg-cyan-950/90 border border-cyan-300/70 text-[10px] font-bold text-cyan-100 shadow">
+                    ✦ {egoOverlay.character}
+                  </div>
+                )}
+
+                {stamps.length > 0 && (
+                  <div className="pointer-events-none absolute bottom-1.5 inset-x-1.5 flex flex-wrap gap-1 z-10">
+                    {stamps.map((st) => (
+                      <span
+                        key={st.id}
+                        className="px-1.5 py-0.5 rounded bg-gradient-to-r from-amber-500/90 to-orange-600/90 border border-amber-200/80 text-[9.5px] font-extrabold text-white shadow-[0_2px_8px_rgba(245,158,11,0.65)]"
+                      >
+                        {st.badge || `🔥 ${st.name}`}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </label>
             </div>
 
@@ -267,11 +351,15 @@ export function YgoCardVisualPreview({
 
               {!theme.isSpell && !theme.isTrap && (
                 <div className="mt-1.5 pt-1 border-t border-slate-900/25 flex items-center justify-end gap-3 font-mono text-[11px] font-black tracking-tight text-slate-950">
-                  <span>ATK/{formatStatDisplay(card.attack)}</span>
+                  <span className={stampAtkDelta !== 0 ? 'text-emerald-800 underline decoration-amber-500' : ''}>
+                    ATK/{formatStatDisplay(effectiveAtk)}
+                  </span>
                   {theme.isLink ? (
                     <span className="tracking-wider">LINK-{linkRating}</span>
                   ) : (
-                    <span>DEF/{formatStatDisplay(card.defense)}</span>
+                    <span className={stampDefDelta !== 0 ? 'text-emerald-800 underline decoration-amber-500' : ''}>
+                      DEF/{formatStatDisplay(effectiveDef)}
+                    </span>
                   )}
                 </div>
               )}

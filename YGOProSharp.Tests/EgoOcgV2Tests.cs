@@ -738,15 +738,25 @@ public sealed class EgoOcgV2Tests
         int p0Hand = session.QueryFieldCount(0, CardLocation.Hand);
         int p1Hand = session.QueryFieldCount(1, CardLocation.Hand);
 
-        // Turn 1: P0 通召 + 结束回合
+        // Turn 1: P0 通召 + 选格 + 结束回合（与 EDO / YGO 原生核一致触发 MSG_SELECT_PLACE）
         session.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Summon, 0));
         _ = session.StepDirect();
+        if (session.Duel.CurrentPrompt is EgoPlacePrompt p0Place)
+        {
+            session.SetResponse(EgoResponseDecoder.EncodePlaceSelection(p0Place.PickDefaultZones()));
+            _ = session.StepDirect();
+        }
         session.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.ToEndPhase));
         _ = session.StepDirect();
 
-        // Turn 2: P1 通召 + 进战阶 + 撞向 P0 2000 怪
+        // Turn 2: P1 通召 + 选格 + 进战阶 + 撞向 P0 2000 怪
         session.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Summon, 0));
         _ = session.StepDirect();
+        if (session.Duel.CurrentPrompt is EgoPlacePrompt p1Place)
+        {
+            session.SetResponse(EgoResponseDecoder.EncodePlaceSelection(p1Place.PickDefaultZones()));
+            _ = session.StepDirect();
+        }
         session.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.ToBattlePhase));
         _ = session.StepDirect();
         session.SetResponse(EgoResponseDecoder.EncodeBattleCommand(EgoBattleCommand.Attack, 0));

@@ -53,6 +53,10 @@ public static class EgoCardLuaGenerator
                 string limitCode = eff.CountLimitCode != 0
                     ? eff.CountLimitCode.ToString()
                     : (edoStyle ? "id" : blueprint.CardCode.ToString());
+                if ((eff.CountLimitFlag & EgoEffectCountFlag.Duel) != 0)
+                    limitCode += edoStyle ? ",EFFECT_COUNT_CODE_DUEL" : "+EFFECT_COUNT_CODE_DUEL";
+                else if ((eff.CountLimitFlag & EgoEffectCountFlag.Oath) != 0)
+                    limitCode += edoStyle ? ",EFFECT_COUNT_CODE_OATH" : "+EFFECT_COUNT_CODE_OATH";
                 sb.Append('\t').Append(varName).Append(":SetCountLimit(").Append(eff.CountLimit).Append(',').Append(limitCode).AppendLine(")");
             }
 

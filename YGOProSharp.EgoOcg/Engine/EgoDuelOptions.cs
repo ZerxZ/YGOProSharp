@@ -54,6 +54,11 @@ public sealed class EgoDuelOptions
     public bool AllowDebugApi { get; init; }
 
     /// <summary>
+    /// 当存在多个合法放置区域时是否挂起下发 <c>MSG_SELECT_PLACE</c> 询问玩家（<see cref="EgoDuelSession"/> 联机/客户端会话默认开启，裸 <see cref="EgoDuel"/> 单元测试默认关闭以保持单步确定性）。
+    /// </summary>
+    public bool? PromptZoneSelection { get; init; }
+
+    /// <summary>
     /// 单次同步脚本加载与初始化钩子（<c>initial_effect</c> / <c>setup</c>）的执行超时上限，用于阻断死循环 DoS（设为 <see cref="TimeSpan.Zero"/> 表示不限）。
     /// </summary>
     public TimeSpan ScriptExecutionTimeout { get; init; } = TimeSpan.FromSeconds(2);

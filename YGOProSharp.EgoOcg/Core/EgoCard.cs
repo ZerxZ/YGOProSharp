@@ -53,6 +53,7 @@ public sealed class EgoCard
     public EgoCardData Data { get; }
     internal EgoDuel? Duel { get; set; }
     public bool IsDeleted { get; internal set; }
+    public List<EgoCardStamp> AppliedStamps { get; } = [];
 
     public int Owner { get; set; }
     public int Controller { get; set; }
@@ -924,6 +925,14 @@ public sealed class EgoCard
 
     public uint GetInfoLocation()
     {
+        if (OverlayTarget is { } host)
+        {
+            return (uint)(host.Controller & 0xFF)
+                 | ((uint)((byte)(host.Location | CardLocation.Overlay)) << 8)
+                 | ((uint)(host.Sequence & 0xFF) << 16)
+                 | ((uint)(Sequence & 0xFF) << 24);
+        }
+
         return (uint)(Controller & 0xFF)
              | ((uint)((byte)Location) << 8)
              | ((uint)(Sequence & 0xFF) << 16)
@@ -1250,11 +1259,11 @@ public sealed class EgoCard
         }
 
         if ((actualFlag & (uint)Query.Code) != 0)
-            WriteUInt32(destination, ref offset, GetCode());
+            WriteUInt32(destination, ref offset, Data.Code != 0 ? Data.Code : OriginalCode);
         if ((actualFlag & (uint)Query.Position) != 0)
             WriteUInt32(destination, ref offset, GetInfoLocation());
         if ((actualFlag & (uint)Query.Alias) != 0)
-            WriteUInt32(destination, ref offset, Data.Alias);
+            WriteUInt32(destination, ref offset, GetCode());
         if ((actualFlag & (uint)Query.Type) != 0)
             WriteUInt32(destination, ref offset, GetTypeFlags());
         if ((actualFlag & (uint)Query.Level) != 0)
@@ -1294,7 +1303,10 @@ public sealed class EgoCard
         {
             WriteInt32(destination, ref offset, XyzMaterials.Count);
             for (int i = 0; i < XyzMaterials.Count; i++)
-                WriteUInt32(destination, ref offset, XyzMaterials[i].Code);
+            {
+                EgoCard xm = XyzMaterials[i];
+                WriteUInt32(destination, ref offset, xm.Data.Code != 0 ? xm.Data.Code : xm.OriginalCode);
+            }
         }
         if ((actualFlag & (uint)Query.Counters) != 0)
         {

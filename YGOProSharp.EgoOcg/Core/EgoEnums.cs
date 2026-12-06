@@ -496,6 +496,8 @@ public enum EgoEffectCode : uint
     [EgoLuaConstant("EVENT_BECOME_TARGET")] EventBecomeTarget = 1028,
     [EgoLuaConstant("EVENT_DESTROYED")] EventDestroyed = 1029,
     [EgoLuaConstant("EVENT_MOVE")] EventMove = 1030,
+    [EgoLuaConstant("EVENT_LEAVE_GRAVE")] EventLeaveGrave = 1031,
+    [EgoLuaConstant("EVENT_LEAVE_DECK")] EventLeaveDeck = 1032,
     [EgoLuaConstant("EVENT_ADJUST")] EventAdjust = 1040,
     [EgoLuaConstant("EVENT_BREAK_EFFECT")] EventBreakEffect = 1050,
     [EgoLuaConstant("EVENT_SUMMON_SUCCESS")] EventSummonSuccess = 1100,
@@ -733,7 +735,8 @@ public enum EgoIdleCommand : ushort
     SpellTrapSet = 4,
     Activate = 5,
     ToBattlePhase = 6,
-    ToEndPhase = 7
+    ToEndPhase = 7,
+    ActivateSkill = 8
 }
 
 /// <summary>

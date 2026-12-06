@@ -181,47 +181,43 @@ internal sealed class EgoChainResolver(EgoDuel duel)
             handler.IsType(CardType.Pendulum) &&
             handler.Location == CardLocation.Hand;
 
-        if (isPendulumScaleActivation)
+        bool isSpellTrapFromHand = !isPendulumScaleActivation &&
+            (effect.Type & EgoEffectType.Activate) != 0 &&
+            (handler.IsSpell || handler.IsTrap) &&
+            handler.Location == CardLocation.Hand;
+
+        bool isFieldSpellFromHand = isSpellTrapFromHand && handler.IsType(CardType.Field);
+
+        uint? handPlaceDisabledMask = null;
+        if ((isPendulumScaleActivation || (isSpellTrapFromHand && !isFieldSpellFromHand)) &&
+            duel.ShouldPromptZoneSelection &&
+            !duel.Interactions.HasActiveCoroutine)
         {
-            int pSlot = duel.Zones.FindFirstFreePendulumZone(triggerPlayer);
-            if (pSlot < 0)
+            uint mask = duel.BuildSpellPlaceDisabledMask(
+                triggerPlayer,
+                triggerPlayer,
+                isFieldSpell: false,
+                isPendulumZone: isPendulumScaleActivation);
+            int avail = System.Numerics.BitOperations.PopCount(~mask & ~duel.GetStructuralInvalidPlaceMask());
+            if (avail == 0)
             {
                 duel.RejectAndRetry(fallbackPrompt);
                 return;
             }
-
-            // 灵摆怪兽从手牌作为刻度发动：移入空闲灵摆区（MR4/MR5 为 0/4 槽，MR3 为 6/7 槽）且结算后保留在场
-            duel.Zones.MoveCard(handler, triggerPlayer, CardLocation.PendulumZone, pSlot, CardPosition.FaceUp, EgoReason.Rule);
-            handler.Status |= EgoCardStatus.ActFromHand;
-            movedFromHand = true;
-            triggerController = handler.Controller;
-            triggerLocation = handler.Location;
-            triggerSequence = handler.Sequence;
-            triggerPosition = handler.Position;
+            if (avail > 1)
+                handPlaceDisabledMask = mask;
         }
-        else if ((effect.Type & EgoEffectType.Activate) != 0 && (handler.IsSpell || handler.IsTrap))
+
+        bool ApplyActivationPlacement(int? explicitSlot)
         {
-            if (handler.Location == CardLocation.Hand)
+            if (isPendulumScaleActivation)
             {
-                bool isField = handler.IsType(CardType.Field);
-                int slot = duel.Zones.FindFirstFreeSpellZone(triggerPlayer, isField);
-                if (slot < 0)
-                {
-                    duel.RejectAndRetry(fallbackPrompt);
-                    return;
-                }
+                int pSlot = explicitSlot is { } es && es >= 0 ? es : duel.Zones.FindFirstFreePendulumZone(triggerPlayer);
+                if (pSlot < 0)
+                    return false;
 
-                if (isField)
-                {
-                    if (duel.Players[triggerPlayer].SpellZones[slot] is { } existingField)
-                        duel.SendToGrave(existingField, EgoReason.Rule);
-                    if (duel.Ruleset.HasOneFaceupField &&
-                        duel.Players[1 - triggerPlayer].SpellZones[slot] is { IsFaceUp: true } oppField)
-                        duel.SendToGrave(oppField, EgoReason.Rule);
-                }
-
-                // 对齐 ygopro-core processor.cpp:4054：魔陷卡发动时永远为 POS_FACEUP (0x5) 竖置，绝非 FaceUpAttack
-                duel.Zones.MoveCard(handler, triggerPlayer, CardLocation.SpellZone, slot, CardPosition.FaceUp, EgoReason.Rule);
+                // 灵摆怪兽从手牌作为刻度发动：移入空闲灵摆区（MR4/MR5 为 0/4 槽，MR3 为 6/7 槽）且结算后保留在场
+                duel.Zones.MoveCard(handler, triggerPlayer, CardLocation.PendulumZone, pSlot, CardPosition.FaceUp, EgoReason.Rule);
                 handler.Status |= EgoCardStatus.ActFromHand;
                 movedFromHand = true;
                 triggerController = handler.Controller;
@@ -229,26 +225,56 @@ internal sealed class EgoChainResolver(EgoDuel duel)
                 triggerSequence = handler.Sequence;
                 triggerPosition = handler.Position;
             }
-            else if (handler.Location == CardLocation.SpellZone && handler.IsFaceDown)
+            else if ((effect.Type & EgoEffectType.Activate) != 0 && (handler.IsSpell || handler.IsTrap))
             {
-                if (handler.IsType(CardType.Field) && duel.Ruleset.HasOneFaceupField &&
-                    duel.Players[1 - triggerPlayer].SpellZones[duel.Ruleset.FieldSpellSlot] is { IsFaceUp: true } oppField)
+                if (handler.Location == CardLocation.Hand)
                 {
-                    duel.SendToGrave(oppField, EgoReason.Rule);
-                }
-                CardPosition prev = handler.Position;
-                handler.Position = CardPosition.FaceUp;
-                flippedFaceUp = true;
-                duel.EmitEvent(new EgoPositionChangedEvent(handler, prev, handler.Position));
-                triggerPosition = handler.Position;
-            }
+                    int slot = !isFieldSpellFromHand && explicitSlot is { } es && es >= 0
+                        ? es
+                        : duel.Zones.FindFirstFreeSpellZone(triggerPlayer, isFieldSpellFromHand);
+                    if (slot < 0)
+                        return false;
 
-            if (!handler.IsType(CardType.Continuous) && !handler.IsType(CardType.Field) && !handler.IsType(CardType.Equip) && !handler.IsType(CardType.Pendulum))
-            {
-                _pendingSpellTrapToGrave.Add(handler);
-                addedPendingToGrave = true;
-                handler.Status |= EgoCardStatus.LeaveConfirmed;
+                    if (isFieldSpellFromHand)
+                    {
+                        if (duel.Players[triggerPlayer].SpellZones[slot] is { } existingField)
+                            duel.SendToGrave(existingField, EgoReason.Rule);
+                        if (duel.Ruleset.HasOneFaceupField &&
+                            duel.Players[1 - triggerPlayer].SpellZones[slot] is { IsFaceUp: true } oppField)
+                            duel.SendToGrave(oppField, EgoReason.Rule);
+                    }
+
+                    // 对齐 ygopro-core processor.cpp:4054：魔陷卡发动时永远为 POS_FACEUP (0x5) 竖置，绝非 FaceUpAttack
+                    duel.Zones.MoveCard(handler, triggerPlayer, CardLocation.SpellZone, slot, CardPosition.FaceUp, EgoReason.Rule);
+                    handler.Status |= EgoCardStatus.ActFromHand;
+                    movedFromHand = true;
+                    triggerController = handler.Controller;
+                    triggerLocation = handler.Location;
+                    triggerSequence = handler.Sequence;
+                    triggerPosition = handler.Position;
+                }
+                else if (handler.Location == CardLocation.SpellZone && handler.IsFaceDown)
+                {
+                    if (handler.IsType(CardType.Field) && duel.Ruleset.HasOneFaceupField &&
+                        duel.Players[1 - triggerPlayer].SpellZones[duel.Ruleset.FieldSpellSlot] is { IsFaceUp: true } oppField)
+                    {
+                        duel.SendToGrave(oppField, EgoReason.Rule);
+                    }
+                    CardPosition prev = handler.Position;
+                    handler.Position = CardPosition.FaceUp;
+                    flippedFaceUp = true;
+                    duel.EmitEvent(new EgoPositionChangedEvent(handler, prev, handler.Position));
+                    triggerPosition = handler.Position;
+                }
+
+                if (!handler.IsType(CardType.Continuous) && !handler.IsType(CardType.Field) && !handler.IsType(CardType.Equip) && !handler.IsType(CardType.Pendulum))
+                {
+                    _pendingSpellTrapToGrave.Add(handler);
+                    addedPendingToGrave = true;
+                    handler.Status |= EgoCardStatus.LeaveConfirmed;
+                }
             }
+            return true;
         }
 
         EgoEffectContext ctx = new()
@@ -266,10 +292,11 @@ internal sealed class EgoChainResolver(EgoDuel duel)
             ChainLinkNumber = _currentChain.Count + 1
         };
 
-        EgoChainLink pendingLink = new()
+        uint assignedChainId = _nextChainId++;
+        EgoChainLink BuildPendingLink() => new()
         {
             ChainNumber = _currentChain.Count + 1,
-            ChainId = _nextChainId++,
+            ChainId = assignedChainId,
             Effect = effect,
             Context = ctx,
             Handler = handler,
@@ -302,14 +329,41 @@ internal sealed class EgoChainResolver(EgoDuel duel)
             }
         }
 
-        CurrentBuildingLink = pendingLink;
-
-        if (effect.AsyncCost is not null || effect.AsyncTarget is not null)
+        if (handPlaceDisabledMask is not null || effect.AsyncCost is not null || effect.AsyncTarget is not null)
         {
+            if (handPlaceDisabledMask is null)
+            {
+                if (!ApplyActivationPlacement(null))
+                {
+                    duel.RejectAndRetry(fallbackPrompt);
+                    return;
+                }
+                CurrentBuildingLink = BuildPendingLink();
+            }
+
             bool activationPassed = true;
+            EgoChainLink? builtLink = CurrentBuildingLink;
             EgoPendingPrompt? suspended = duel.Interactions.StartAndPump(
                 async ct =>
                 {
+                    if (handPlaceDisabledMask is { } placeMask)
+                    {
+                        EgoPlaceSelectedAnswer placeAns = await duel.SelectPlaceAsync(
+                            triggerPlayer,
+                            count: 1,
+                            placeMask,
+                            isDisableField: false,
+                            hintCardCode: handler.Data.Code,
+                            ct);
+                        if (placeAns.Canceled || placeAns.Zones.Count == 0 || !ApplyActivationPlacement(placeAns.Zones[0].Sequence))
+                        {
+                            activationPassed = false;
+                            return;
+                        }
+                        builtLink = BuildPendingLink();
+                        CurrentBuildingLink = builtLink;
+                    }
+
                     if (effect.AsyncCost is not null && !await effect.AsyncCost(ctx, ct))
                     {
                         activationPassed = false;
@@ -333,8 +387,8 @@ internal sealed class EgoChainResolver(EgoDuel duel)
                 onCompleted: () =>
                 {
                     CurrentBuildingLink = null;
-                    if (activationPassed && !duel.IsEnded)
-                        CommitChainLinkAndOfferResponse(pendingLink, continuation);
+                    if (activationPassed && builtLink is not null && !duel.IsEnded)
+                        CommitChainLinkAndOfferResponse(builtLink, continuation);
                     else if (!activationPassed && !duel.IsEnded)
                         RollbackIfAborted();
                 });
@@ -344,6 +398,15 @@ internal sealed class EgoChainResolver(EgoDuel duel)
             return;
         }
 
+        if (!ApplyActivationPlacement(null))
+        {
+            duel.RejectAndRetry(fallbackPrompt);
+            return;
+        }
+
+        EgoChainLink syncLink = BuildPendingLink();
+        CurrentBuildingLink = syncLink;
+
         if ((effect.Cost is not null && !effect.Cost(ctx)) ||
             (effect.Target is not null && !effect.Target(ctx)))
         {
@@ -352,7 +415,7 @@ internal sealed class EgoChainResolver(EgoDuel duel)
         }
 
         CurrentBuildingLink = null;
-        CommitChainLinkAndOfferResponse(pendingLink, continuation);
+        CommitChainLinkAndOfferResponse(syncLink, continuation);
     }
 
     public void StartChainWindow(int firstResponder, EgoChainContinuation continuation)
@@ -396,9 +459,16 @@ internal sealed class EgoChainResolver(EgoDuel duel)
         if ((uint)idx >= (uint)_currentChain.Count)
             return false;
         EgoChainLink link = _currentChain[idx];
+        bool wasAlreadyNegated = link.IsNegated;
         link.IsNegated = true;
         link.DisableReason = CurrentSolvingLink?.Effect;
         link.DisablePlayer = CurrentSolvingLink?.TriggerPlayer ?? duel.TurnPlayer;
+        if (!wasAlreadyNegated && (uint)link.TriggerPlayer <= 1U)
+        {
+            if (duel.Players[link.TriggerPlayer].ChainsActivatedThisTurn > 0)
+                duel.Players[link.TriggerPlayer].ChainsActivatedThisTurn--;
+            duel.RecordChainActivity(link.TriggerPlayer, link.Effect, link.ChainNumber, cancel: true);
+        }
         // 对齐 OCG/EDOPro Oath 规则：仅带 EFFECT_COUNT_CODE_OATH（“1回合只能发动1次”）在发动无效时返还次数
         if ((link.Effect.EffectiveCountFlag & EgoEffectCountFlag.Oath) != 0)
             RestoreEffectCountLimit(link.TriggerPlayer, link.Effect, 1);
@@ -530,7 +600,7 @@ internal sealed class EgoChainResolver(EgoDuel duel)
         if ((uint)link.TriggerPlayer <= 1U)
         {
             duel.Players[link.TriggerPlayer].ChainsActivatedThisTurn++;
-            duel.RecordCardActivity(link.TriggerPlayer, (int)EgoActivityType.Chain, link.Handler);
+            duel.RecordChainActivity(link.TriggerPlayer, link.Effect, link.ChainNumber, cancel: false);
         }
         link.Handler.Status |= EgoCardStatus.Chaining;
         _currentChain.Add(link);

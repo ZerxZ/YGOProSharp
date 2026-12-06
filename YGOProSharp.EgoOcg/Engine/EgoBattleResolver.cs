@@ -267,20 +267,33 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
         _battleDamage[1] = 0;
         if (outcome.DamageToDefender > 0)
         {
-            int dmgPlayer = attacker.HasActiveEffect(EgoEffectCode.ReflectBattleDamage)
-                ? attacker.Controller
-                : 1 - attacker.Controller;
+            int defSide0 = 1 - attacker.Controller;
+            bool reflect = attacker.HasActiveEffect(EgoEffectCode.ReflectBattleDamage) ||
+                           (target?.HasActiveEffect(EgoEffectCode.ReflectBattleDamage) ?? false) ||
+                           duel.IsPlayerAffectedByEffect(defSide0, EgoEffectCode.ReflectBattleDamage);
+            int dmgPlayer = reflect ? attacker.Controller : defSide0;
             if (!attacker.HasActiveEffect(EgoEffectCode.NoBattleDamage) &&
-                (target is null || !target.HasActiveEffect(EgoEffectCode.AvoidBattleDamage)))
-                _battleDamage[dmgPlayer] = outcome.DamageToDefender;
+                !duel.IsPlayerAffectedByEffect(attacker.Controller, EgoEffectCode.NoBattleDamage) &&
+                (target is null || !target.HasActiveEffect(EgoEffectCode.AvoidBattleDamage)) &&
+                !duel.IsPlayerAffectedByEffect(dmgPlayer, EgoEffectCode.AvoidBattleDamage))
+            {
+                _battleDamage[dmgPlayer] = ApplyBattleDamageModifiers(dmgPlayer, attacker, outcome.DamageToDefender);
+            }
         }
         if (outcome.DamageToAttacker > 0)
         {
-            int dmgPlayer = (target?.HasActiveEffect(EgoEffectCode.ReflectBattleDamage) ?? false)
-                ? 1 - attacker.Controller
-                : attacker.Controller;
-            if (!attacker.HasActiveEffect(EgoEffectCode.AvoidBattleDamage))
-                _battleDamage[dmgPlayer] = outcome.DamageToAttacker;
+            int atkSide0 = attacker.Controller;
+            bool reflect = (target?.HasActiveEffect(EgoEffectCode.ReflectBattleDamage) ?? false) ||
+                           attacker.HasActiveEffect(EgoEffectCode.ReflectBattleDamage) ||
+                           duel.IsPlayerAffectedByEffect(atkSide0, EgoEffectCode.ReflectBattleDamage);
+            int dmgPlayer = reflect ? 1 - atkSide0 : atkSide0;
+            if (!(target?.HasActiveEffect(EgoEffectCode.NoBattleDamage) ?? false) &&
+                !duel.IsPlayerAffectedByEffect(1 - atkSide0, EgoEffectCode.NoBattleDamage) &&
+                !attacker.HasActiveEffect(EgoEffectCode.AvoidBattleDamage) &&
+                !duel.IsPlayerAffectedByEffect(dmgPlayer, EgoEffectCode.AvoidBattleDamage))
+            {
+                _battleDamage[dmgPlayer] = ApplyBattleDamageModifiers(dmgPlayer, target, outcome.DamageToAttacker);
+            }
         }
 
         duel.EmitEvent(new EgoBattleCalculatedEvent(
@@ -393,5 +406,54 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
         if (atkA < defD)
             return new EgoBattleOutcome(false, false, defD - atkA, 0);
         return default;
+    }
+
+    private int ApplyBattleDamageModifiers(int damagedPlayer, EgoCard? inflicter, int baseDamage)
+    {
+        if (baseDamage <= 0)
+            return 0;
+
+        const int DoubleDamageSentinel = unchecked((int)0x80000001U);
+        const int HalfDamageSentinel = unchecked((int)0x80000000U);
+
+        bool doubleDam = false;
+        bool halfDam = false;
+        int fixedDam = -1;
+
+        void InspectEffect(EgoEffect eff)
+        {
+            int val = eff.EvaluateIntValue(inflicter);
+            if (val == 0)
+                fixedDam = 0;
+            else if (val > 0 && fixedDam != 0)
+                fixedDam = val;
+            else if (val == DoubleDamageSentinel)
+                doubleDam = true;
+            else if (val == HalfDamageSentinel)
+                halfDam = true;
+        }
+
+        if (inflicter is not null)
+        {
+            foreach (EgoEffect eff in inflicter.GetActiveEffects(EgoEffectCode.ChangeBattleDamage))
+                InspectEffect(eff);
+        }
+
+        foreach (EgoEffect eff in duel.EnumeratePlayerEffects(damagedPlayer, EgoEffectCode.ChangeBattleDamage))
+            InspectEffect(eff);
+
+        if (fixedDam == 0)
+            return 0;
+
+        int result = baseDamage;
+        if (doubleDam && !halfDam)
+            result *= 2;
+        else if (halfDam && !doubleDam)
+            result /= 2;
+
+        if (fixedDam > 0 && result > 0)
+            result = fixedDam;
+
+        return result;
     }
 }

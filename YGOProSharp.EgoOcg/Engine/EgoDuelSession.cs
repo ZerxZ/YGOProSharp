@@ -41,6 +41,7 @@ public sealed class EgoDuelSession : IDuelSession
             ScriptRegistry = options.ScriptRegistry,
             LuaRuntime = options.LuaRuntime,
             AllowDebugApi = options.AllowDebugApi,
+            PromptZoneSelection = options.PromptZoneSelection ?? true,
             ScriptExecutionTimeout = options.ScriptExecutionTimeout,
             LogHandler = (msg, type) =>
             {

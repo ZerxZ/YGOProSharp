@@ -47,6 +47,12 @@ import {
 } from '../diy/ygoCardTaxonomy';
 import { YgoCardVisualPreview } from '../diy/YgoCardVisualPreview';
 import { CardBaseStatsInspector, CardTextAndStringsInspector } from '../diy/YgoCardEditorInspector';
+import { EgoCompositionalBuilder } from '../diy/EgoCompositionalBuilder';
+import {
+  createDefaultComposerDoc,
+  EgoComposerDocumentState,
+  EgoVisualOverlayMeta
+} from '../diy/egoCardComposer';
 import {
   createInstalledPackageResolver,
   createPreviewTokenResolver,
@@ -59,7 +65,7 @@ import {
 } from '../diy/YpkPackageExplorer';
 
 type StudioWorkspace = 'workbench' | 'proposals' | 'pool_catalog';
-type InspectorTab = 'stats' | 'text' | 'script';
+type InspectorTab = 'composer' | 'stats' | 'text' | 'script';
 type ExplorerFilter = 'all' | 'monster' | 'spell' | 'trap' | 'no_script' | 'no_image';
 type MobileIdePane = 'explorer' | 'preview' | 'editor';
 
@@ -94,7 +100,9 @@ function parseProposalDiff(diffJson: string): any | null {
 
 export function StudioView({ user, notify }: { user: AuthUser; notify: (t: string, k?: 'ok' | 'err') => void }) {
   const [workspace, setWorkspace] = useState<StudioWorkspace>('workbench');
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('stats');
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('composer');
+  const [composerDoc, setComposerDoc] = useState<EgoComposerDocumentState>(() => createDefaultComposerDoc());
+  const [egoOverlay, setEgoOverlay] = useState<EgoVisualOverlayMeta | null>(null);
   const [mobilePane, setMobilePane] = useState<MobileIdePane>('editor');
 
   const [packages, setPackages] = useState<any[]>([]);
@@ -1143,6 +1151,7 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
                   imageUrl={currentArtworkUrl}
                   canUploadImage={Boolean(selectedPkgId && hasPerm(user, 'diy:edit'))}
                   onSelectImageFiles={uploadCardArtwork}
+                  egoOverlay={inspectorTab === 'composer' ? egoOverlay : null}
                 />
 
                 {hasPerm(user, 'diy:edit') && (
@@ -1209,21 +1218,38 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
               >
                 <Tabs.ListContainer>
                   <Tabs.List aria-label="单卡属性与脚本检视器" className="w-full">
+                    <Tabs.Tab id="composer" className="flex-1 text-xs">
+                      ✦ 积木组合 / 技能肉鸽
+                      <Tabs.Indicator />
+                    </Tabs.Tab>
                     <Tabs.Tab id="stats" className="flex-1 text-xs">
                       1. 卡面与数值
                       <Tabs.Indicator />
                     </Tabs.Tab>
                     <Tabs.Tab id="text" className="flex-1 text-xs">
-                      2. 效果与提示串
+                      2. 效果文本
                       <Tabs.Indicator />
                     </Tabs.Tab>
                     <Tabs.Tab id="script" className="flex-1 text-xs">
-                      3. Lua 脚本 & 沙盒
+                      3. Lua & 沙盒
                       <Tabs.Indicator />
                     </Tabs.Tab>
                   </Tabs.List>
                 </Tabs.ListContainer>
               </Tabs>
+
+              {inspectorTab === 'composer' && (
+                <EgoCompositionalBuilder
+                  card={editingCard}
+                  doc={composerDoc}
+                  onChangeCard={setEditingCard}
+                  onChangeDoc={setComposerDoc}
+                  onSyncLuaScript={setLuaScript}
+                  onOverlayChange={setEgoOverlay}
+                  accent="indigo"
+                  notify={notify}
+                />
+              )}
 
               {inspectorTab === 'stats' && (
                 <CardBaseStatsInspector

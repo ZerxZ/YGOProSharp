@@ -90,7 +90,7 @@ public sealed class EgoOcgGameplayRegressionTests
         AssertTrue(duel.SpecialSummon(linkMon, 0, CardPosition.FaceUpDefence));
         AssertEqual((int)CardPosition.FaceUpAttack, (int)linkMon.Position);
 
-        // 3. 验证 QUERY_ALIAS 写出真实 Alias（非异画为 0，异画为基卡卡密）
+        // 3. 验证 QUERY_ALIAS 写出真实 get_code()（对齐 card.cpp:186：异画为基卡卡密，普通未改名卡为自身卡密）
         EgoCard altCard = duel.AddCard(altArtCode, 0, 0, CardLocation.Grave);
         AssertEqual((int)CardPosition.FaceUp, (int)altCard.Position);
 
@@ -101,7 +101,7 @@ public sealed class EgoOcgGameplayRegressionTests
 
         int writtenNonAlias = linkMon.WriteQueryInfos(qBuf, (uint)Query.Alias);
         AssertEqual(12, writtenNonAlias);
-        AssertEqual(0U, BinaryPrimitives.ReadUInt32LittleEndian(qBuf.Slice(8, 4)));
+        AssertEqual(linkMonsterCode, BinaryPrimitives.ReadUInt32LittleEndian(qBuf.Slice(8, 4)));
 
         // 4. 正常对局流程中盖放陷阱与发动魔法：验证魔陷永远竖置（0xA / 0x5），手牌为 0xA，墓地为 0x5
         duel.Start();
@@ -586,6 +586,10 @@ public sealed class EgoOcgGameplayRegressionTests
 
                 case EgoPositionPrompt:
                     session.SetResponse((int)CardPosition.FaceUpAttack);
+                    break;
+
+                case EgoPlacePrompt pl:
+                    session.SetResponse(EgoResponseDecoder.EncodePlaceSelection(pl.PickDefaultZones()));
                     break;
             }
 
@@ -1194,6 +1198,374 @@ public sealed class EgoOcgGameplayRegressionTests
         AssertEqual(0, qMon.GetBaseDefense());
         AssertEqual(2100, qMon.GetAttack());
         AssertEqual(2100, qMon.GetDefense());
+    }
+
+    [Fact]
+    public void EgoOcgFixesOverlayMovePacketPlayerAvoidBattleDamageQueryAliasExtraProcAndSelectPlace()
+    {
+        const uint matCode = 99630001U;
+        const uint xyzCode = 99630002U;
+        const uint coreDragonCode = 99630003U;
+        const uint cyberDragonCode = 70095154U;
+        const uint contactFus1Code = 99630004U;
+        const uint contactFus2Code = 100630005U;
+        const uint actSpellCode = 99630006U;
+        const uint trapCode = 99630007U;
+
+        Dictionary<uint, EgoCardData> db = new()
+        {
+            [matCode] = EgoCardData.CreateSimpleMonster(matCode, 1800, 1000, 4, CardAttribute.Light, EgoRace.Machine),
+            [xyzCode] = new EgoCardData
+            {
+                Code = xyzCode,
+                Type = (uint)(CardType.Monster | CardType.Xyz | CardType.Effect),
+                Level = 4,
+                Attack = 2500,
+                Defense = 2000,
+                Attribute = (uint)CardAttribute.Light,
+                Race = EgoRace.Machine
+            },
+            [coreDragonCode] = EgoCardData.CreateSimpleMonster(coreDragonCode, 400, 1500, 2, CardAttribute.Light, EgoRace.Machine),
+            [contactFus1Code] = new EgoCardData
+            {
+                Code = contactFus1Code,
+                Type = (uint)(CardType.Monster | CardType.Fusion | CardType.Effect),
+                Level = 8,
+                Attack = 2800,
+                Defense = 2100,
+                Attribute = (uint)CardAttribute.Dark,
+                Race = EgoRace.Machine
+            },
+            [contactFus2Code] = new EgoCardData
+            {
+                Code = contactFus2Code,
+                Type = (uint)(CardType.Monster | CardType.Fusion | CardType.Effect),
+                Level = 8,
+                Attack = 3000,
+                Defense = 2500,
+                Attribute = (uint)CardAttribute.Dark,
+                Race = EgoRace.Machine
+            },
+            [actSpellCode] = EgoCardData.CreateSimpleSpell(actSpellCode),
+            [trapCode] = EgoCardData.CreateSimpleTrap(trapCode)
+        };
+
+        EgoScriptRegistry reg = new();
+        reg.RegisterScript(coreDragonCode, new InlineCardScript((d, c) =>
+        {
+            EgoEffect chg = d.CreateEffect(c);
+            chg.Type = EgoEffectType.Single;
+            chg.Code = EgoEffectCode.ChangeCode;
+            chg.Property = EgoEffectFlag.SingleRange;
+            chg.Range = CardLocation.MonsterZone | CardLocation.Grave;
+            chg.IntValue = (int)cyberDragonCode;
+            c.RegisterEffect(chg);
+        }));
+        reg.RegisterScript(contactFus1Code, new InlineCardScript((d, c) =>
+        {
+            EgoEffect proc = d.CreateEffect(c);
+            proc.Type = EgoEffectType.Field;
+            proc.Code = EgoEffectCode.SpSummonProc;
+            proc.Property = EgoEffectFlag.Uncopyable;
+            proc.Range = CardLocation.Extra;
+            proc.Condition = static ctx => ctx.Duel.GetLocationCountFromEx(ctx.TriggerPlayer, ctx.Handler) > 0;
+            c.RegisterEffect(proc);
+        }));
+        reg.RegisterScript(actSpellCode, new InlineCardScript((d, c) =>
+        {
+            EgoEffect act = d.CreateEffect(c);
+            act.Type = EgoEffectType.Activate;
+            act.Code = EgoEffectCode.FreeChain;
+            act.Operation = static ctx => ctx.Duel.Recover(ctx.TriggerPlayer, 300, EgoReason.Effect);
+            c.RegisterEffect(act);
+        }));
+
+        // 1 & 2 & 3 & 4a: 验证 Overlay MSG_MOVE 与叠放坐标、玩家级 AvoidBattleDamage、改名卡 Query.Code/Alias、以及满主怪兽区下的额外规则特召
+        using (EgoDuel duel = new(new EgoDuelOptions
+        {
+            Flags = EgoDuelFlags.ModeMr5 | EgoDuelFlags.PseudoShuffle,
+            Team0StartHand = 0,
+            Team1StartHand = 0,
+            CardReader = code => db.TryGetValue(code, out EgoCardData? d) ? d : null,
+            ScriptRegistry = reg
+        }))
+        {
+            for (int i = 0; i < 5; i++)
+            {
+                duel.AddCard(matCode, 0, 0, CardLocation.Deck);
+                duel.AddCard(matCode, 1, 1, CardLocation.Deck);
+            }
+
+            EgoCard m0 = duel.AddCard(matCode, 0, 0, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
+            EgoCard m1 = duel.AddCard(coreDragonCode, 0, 0, CardLocation.MonsterZone, 1, CardPosition.FaceUpAttack);
+            EgoCard xyz = duel.AddCard(xyzCode, 0, 0, CardLocation.MonsterZone, 2, CardPosition.FaceUpAttack);
+            _ = duel.AddCard(matCode, 0, 0, CardLocation.MonsterZone, 3, CardPosition.FaceUpAttack);
+            _ = duel.AddCard(matCode, 0, 0, CardLocation.MonsterZone, 4, CardPosition.FaceUpAttack);
+            EgoCard fus = duel.AddCard(contactFus1Code, 0, 0, CardLocation.Extra);
+
+            // (Defect 3) 改名卡 Query.Code 保持原卡密，Query.Alias 输出当前生效卡密
+            Span<byte> qBuf = stackalloc byte[64];
+            int qLen = m1.WriteQueryInfos(qBuf, (uint)(Query.Code | Query.Alias));
+            AssertEqual(16, qLen);
+            AssertEqual(coreDragonCode, BinaryPrimitives.ReadUInt32LittleEndian(qBuf.Slice(8, 4)));
+            AssertEqual(cyberDragonCode, BinaryPrimitives.ReadUInt32LittleEndian(qBuf.Slice(12, 4)));
+
+            // (Defect 4a) 5 个主怪兽区全满但 EMZ 空闲时，MR5 下额外卡组可用格位数为 1，且 Idle 可见额外规则特召
+            AssertEqual(0, duel.GetLocationCount(0, CardLocation.MonsterZone));
+            AssertEqual(1, duel.GetLocationCountFromEx(0, fus));
+
+            duel.Start();
+            // 先进入先攻 Main1，验证满主怪兽区时 Extra Deck SpSummonProc 仍在可特召列表中并可特召至 EMZ
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step());
+            EgoIdlePrompt idle1 = (EgoIdlePrompt)duel.CurrentPrompt!;
+            AssertTrue(idle1.SpSummonable.Contains(fus));
+
+            duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.SpecialSummon, 0));
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step());
+            AssertEqual((int)CardLocation.MonsterZone, (int)fus.Location);
+            AssertTrue(fus.Sequence is 5 or 6);
+
+            // (Defect 1) Overlay 发出 MSG_MOVE 到 MonsterZone|Overlay 并正确清理原主怪兽格
+            _ = duel.Messages.DrainFrames();
+            duel.Overlay(xyz, [m0]);
+            AssertTrue(duel.Players[0].MonsterZones[0] is null);
+            AssertEqual((int)CardLocation.Overlay, (int)m0.Location);
+            AssertTrue(ReferenceEquals(xyz, m0.OverlayTarget));
+            uint matInfoLoc = m0.GetInfoLocation();
+            AssertEqual((byte)(CardLocation.MonsterZone | CardLocation.Overlay), (byte)((matInfoLoc >> 8) & 0xFF));
+            AssertEqual((byte)2, (byte)((matInfoLoc >> 16) & 0xFF));
+            AssertEqual((byte)0, (byte)((matInfoLoc >> 24) & 0xFF));
+            IReadOnlyList<EgoMessageFrame> ovFrames = duel.Messages.DrainFrames();
+            EgoMessageFrame moveFrame = ovFrames.First(static f => f.MessageType == GameMessage.Move);
+            uint wireCurInfo = BinaryPrimitives.ReadUInt32LittleEndian(moveFrame.RawMessage.AsSpan(9, 4));
+            AssertEqual(matInfoLoc, wireCurInfo);
+
+            // 推到 Turn 2 Battle Phase 验证玩家级 AvoidBattleDamage（Defect 2）
+            duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.ToEndPhase, 0));
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step()); // P1 Main1
+
+            // 给玩家 0 注册玩家级 EFFECT_AVOID_BATTLE_DAMAGE = 1
+            EgoEffect avoid = duel.CreateEffect(xyz);
+            avoid.Type = EgoEffectType.Field;
+            avoid.Code = EgoEffectCode.AvoidBattleDamage;
+            avoid.Property = EgoEffectFlag.PlayerTarget;
+            avoid.TargetRangeSelf = 1;
+            avoid.TargetRangeOpp = 0;
+            avoid.IntValue = 1;
+            duel.RegisterFieldEffect(avoid, 0);
+            // 清空 P0 场上怪兽以便 P1 直接攻击测试玩家级免战伤
+            foreach (EgoCard fc in duel.Players[0].EnumerateMonsters().ToList())
+                duel.SendToGrave(fc, EgoReason.Rule);
+
+            EgoCard p1Attacker = duel.AddCard(matCode, 1, 1, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
+            duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.ToBattlePhase, 0));
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step()); // P1 BattleCmd
+            AssertTrue(((EgoBattlePrompt)duel.CurrentPrompt!).Attackable.Any(a => ReferenceEquals(a.Card, p1Attacker)));
+            duel.SetResponse(EgoResponseDecoder.EncodeBattleCommand(EgoBattleCommand.Attack, 0));
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step());
+            AssertEqual(8000, duel.Players[0].LifePoints);
+        }
+
+        // 4b: 验证 EraScript 运行时下 GetID() 三返回值、多张融合怪兽独立 getmetatable(c).material、以及 ACTIVITY_CHAIN 传参 Effect
+        if (EraScriptEgoRuntimeFactory.IsAvailable)
+        {
+            List<string> luaErrors = [];
+            EgoScriptRegistry luaReg = new();
+            luaReg.RegisterLegacyLuaCardSource(contactFus1Code, """
+                local s, id, o = GetID()
+                assert(id == 99630004 and o == 1, "GetID official offset failed")
+                function s.initial_effect(c)
+                    local mt = getmetatable(c)
+                    if mt.material == nil then
+                        mt.material = { [70095154] = true }
+                    end
+                    Duel.AddCustomActivityCounter(id, ACTIVITY_CHAIN, s.chainfilter)
+                end
+                function s.chainfilter(re, tp, cid)
+                    return not re:IsActiveType(TYPE_SPELL)
+                end
+                """);
+            luaReg.RegisterLegacyLuaCardSource(contactFus2Code, """
+                local s, id, o = GetID()
+                assert(id == 100630005 and o == 100, "GetID custom offset failed")
+                function s.initial_effect(c)
+                    local mt = getmetatable(c)
+                    if mt.material == nil then
+                        mt.material = { [99630001] = true }
+                    end
+                end
+                """);
+            luaReg.RegisterLegacyLuaCardSource(actSpellCode, """
+                local s, id = GetID()
+                function s.initial_effect(c)
+                    local e1 = Effect.CreateEffect(c)
+                    e1:SetType(EFFECT_TYPE_ACTIVATE)
+                    e1:SetCode(EVENT_FREE_CHAIN)
+                    e1:SetOperation(function(e, tp) Duel.Recover(tp, 100, REASON_EFFECT) end)
+                    c:RegisterEffect(e1)
+                end
+                """);
+
+            using EgoDuel luaDuel = new(new EgoDuelOptions
+            {
+                Flags = EgoDuelFlags.ModeMr5 | EgoDuelFlags.PseudoShuffle,
+                AllowDebugApi = true,
+                Team0StartHand = 1,
+                Team1StartHand = 0,
+                CardReader = code => db.TryGetValue(code, out EgoCardData? d) ? d : null,
+                ScriptRegistry = luaReg,
+                LuaRuntime = EraScriptEgoRuntimeFactory.TryCreate(),
+                LogHandler = (msg, kind) => { if (kind == EgoLogType.Error) luaErrors.Add(msg); }
+            });
+
+            // 牌堆列表末尾最先起手抽出，确保 actSpellCode 在先攻起手手牌中
+            luaDuel.AddCard(matCode, 0, 0, CardLocation.Deck);
+            luaDuel.AddCard(actSpellCode, 0, 0, CardLocation.Deck);
+            luaDuel.AddCard(matCode, 1, 1, CardLocation.Deck);
+            _ = luaDuel.AddCard(contactFus1Code, 0, 0, CardLocation.Extra);
+            _ = luaDuel.AddCard(contactFus2Code, 0, 0, CardLocation.Extra);
+
+            luaDuel.Start();
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)luaDuel.Step());
+            AssertEqual(0, luaErrors.Count);
+
+            // 验证两张不同融合怪兽各自通过 getmetatable(c) 写入的 c.material 互不污染且均可直接从 Card 代理读取
+            string verifyMeta = """
+                local ex = Duel.GetFieldGroup(0, LOCATION_EXTRA, 0)
+                local found1, found2 = false, false
+                for tc in ex:Iter() do
+                    if tc:GetOriginalCode() == 99630004 then
+                        assert(tc.material ~= nil and tc.material[70095154] == true and tc.material[99630001] == nil, "fus1 material polluted")
+                        found1 = true
+                    elseif tc:GetOriginalCode() == 100630005 then
+                        assert(tc.material ~= nil and tc.material[99630001] == true and tc.material[70095154] == nil, "fus2 material missing")
+                        found2 = true
+                    end
+                end
+                assert(found1 and found2, "Extra deck fusion monsters not found")
+                assert(Duel.GetCustomActivityCount(99630004, 0, ACTIVITY_CHAIN) == 0, "Initial custom chain activity should be 0")
+                """;
+            AssertTrue(luaDuel.LoadLegacyLuaSource("c99630098_check.lua", Encoding.UTF8.GetBytes(verifyMeta)));
+            AssertEqual(0, luaErrors.Count);
+
+            // 发动魔法卡，验证 ACTIVITY_CHAIN 过滤器收到 Effect 参数并计数 +1
+            luaDuel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Activate, 0));
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)luaDuel.Step());
+            AssertEqual(0, luaErrors.Count);
+
+            string verifyChainCount = """
+                assert(Duel.GetCustomActivityCount(99630004, 0, ACTIVITY_CHAIN) == 1, "Spell chain activation was not counted by ACTIVITY_CHAIN filter")
+                """;
+            AssertTrue(luaDuel.LoadLegacyLuaSource("c99630099_check.lua", Encoding.UTF8.GetBytes(verifyChainCount)));
+            AssertEqual(0, luaErrors.Count);
+        }
+
+        // 5: 验证开启 PromptZoneSelection 时，通召、盖卡（含右键取消）与手牌发动魔法均挂起 MSG_SELECT_PLACE 并落入指定格位
+        using (EgoDuel placeDuel = new(new EgoDuelOptions
+        {
+            Flags = EgoDuelFlags.ModeMr5 | EgoDuelFlags.PseudoShuffle,
+            PromptZoneSelection = true,
+            Team0StartHand = 3,
+            Team1StartHand = 0,
+            CardReader = code => db.TryGetValue(code, out EgoCardData? d) ? d : null,
+            ScriptRegistry = reg
+        }))
+        {
+            placeDuel.AddCard(matCode, 0, 0, CardLocation.Deck);
+            placeDuel.AddCard(matCode, 0, 0, CardLocation.Deck);
+            placeDuel.AddCard(trapCode, 0, 0, CardLocation.Deck);
+            placeDuel.AddCard(actSpellCode, 0, 0, CardLocation.Deck);
+            placeDuel.AddCard(matCode, 0, 0, CardLocation.Deck);
+            placeDuel.AddCard(matCode, 1, 1, CardLocation.Deck);
+            placeDuel.AddCard(matCode, 1, 1, CardLocation.Deck);
+
+            placeDuel.Start();
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)placeDuel.Step());
+
+            // 5a. 通召选择主怪兽区第 3 格（0-based Sequence = 3）
+            _ = placeDuel.Messages.DrainFrames();
+            placeDuel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Summon, 0));
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)placeDuel.Step());
+            AssertTrue(placeDuel.CurrentPrompt is EgoPlacePrompt { Count: 1 });
+            IReadOnlyList<EgoMessageFrame> summonPromptFrames = placeDuel.Messages.DrainFrames();
+            AssertTrue(summonPromptFrames.Any(static f => f.MessageType == GameMessage.Hint));
+            AssertTrue(summonPromptFrames.Any(static f => f.MessageType == GameMessage.SelectPlace));
+
+            placeDuel.SetResponse(EgoResponseDecoder.EncodePlaceSelection(new EgoSelectedZone(0, CardLocation.MonsterZone, 3)));
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)placeDuel.Step());
+            AssertTrue(placeDuel.Players[0].MonsterZones[3] is { Code: matCode });
+
+            // 5b. 盖放魔陷：先测试 count == 0 取消回退手牌，再选择魔陷区第 4 格
+            int trapSetIdx = ((EgoIdlePrompt)placeDuel.CurrentPrompt!).SpellTrapSetable.ToList().FindIndex(static c => c.Code == trapCode);
+            AssertTrue(trapSetIdx >= 0);
+            placeDuel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.SpellTrapSet, trapSetIdx));
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)placeDuel.Step());
+            AssertTrue(placeDuel.CurrentPrompt is EgoPlacePrompt { Count: 0 });
+            placeDuel.SetResponse([0, 0, 0xFF]);
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)placeDuel.Step());
+            AssertTrue(placeDuel.CurrentPrompt is EgoIdlePrompt);
+            AssertEqual(0, placeDuel.Players[0].EnumerateSpells().Count());
+
+            placeDuel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.SpellTrapSet, trapSetIdx));
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)placeDuel.Step());
+            placeDuel.SetResponse(EgoResponseDecoder.EncodePlaceSelection(new EgoSelectedZone(0, CardLocation.SpellZone, 4)));
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)placeDuel.Step());
+            AssertTrue(placeDuel.Players[0].SpellZones[4] is { Code: trapCode });
+
+            // 5c. 从手牌发动通常魔法选择魔陷区第 2 格
+            int observedSpellSeq = -1;
+            placeDuel.EventEmitted += ev =>
+            {
+                if (ev is EgoCardMovedEvent mv && mv.Card.Code == actSpellCode && mv.Card.Location == CardLocation.SpellZone)
+                    observedSpellSeq = mv.Card.Sequence;
+            };
+            placeDuel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Activate, 0));
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)placeDuel.Step());
+            AssertTrue(placeDuel.CurrentPrompt is EgoPlacePrompt { Count: 1 });
+            placeDuel.SetResponse(EgoResponseDecoder.EncodePlaceSelection(new EgoSelectedZone(0, CardLocation.SpellZone, 2)));
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)placeDuel.Step());
+            AssertEqual(2, observedSpellSeq);
+            AssertEqual(8300, placeDuel.Players[0].LifePoints);
+
+            // 5d. 验证 SelectUnselectCardAsync 发出标准 MSG_SELECT_UNSELECT_CARD（区分待选组与已选组，避免 Link/SelectSubGroup 乒乓反选）
+            EgoCard monOnField = placeDuel.Players[0].MonsterZones[3]!;
+            EgoCard trapOnField = placeDuel.Players[0].SpellZones[4]!;
+            EgoCard? unselectFirst = null;
+            EgoCard? unselectSecond = trapOnField;
+            EgoEffect ig = placeDuel.CreateEffect(monOnField);
+            ig.Type = EgoEffectType.Ignition;
+            ig.Range = CardLocation.MonsterZone;
+            ig.AsyncOperation = async (ctx, ct) =>
+            {
+                unselectFirst = await ctx.Duel.SelectUnselectCardAsync(0, [monOnField], [trapOnField], finishable: false, cancelable: false, min: 1, max: 2, ct);
+                unselectSecond = await ctx.Duel.SelectUnselectCardAsync(0, [], [monOnField, trapOnField], finishable: true, cancelable: false, min: 1, max: 2, ct);
+            };
+            monOnField.RegisterEffect(ig);
+
+            // 重新刷新 Idle 提示以看见新注册的起动效果（通过进到 Main2 或直接切到下回合/发动）
+            placeDuel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.ToEndPhase, 0));
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)placeDuel.Step()); // P1 Main1
+            placeDuel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.ToEndPhase, 0));
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)placeDuel.Step()); // P0 Main1
+
+            _ = placeDuel.Messages.DrainFrames();
+            placeDuel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Activate, 0));
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)placeDuel.Step());
+            AssertTrue(placeDuel.CurrentPrompt is EgoCardSelectPrompt { Finishable: false, UnselectCandidates.Count: 1 });
+            IReadOnlyList<EgoMessageFrame> unselectFrames = placeDuel.Messages.DrainFrames();
+            EgoMessageFrame unselectFrame = unselectFrames.First(static f => f.MessageType == GameMessage.SelectUnselect);
+            AssertEqual((byte)1, unselectFrame.RawMessage[6]); // count1 = 1 (selectCards)
+            AssertEqual((byte)1, unselectFrame.RawMessage[15]); // count2 = 1 (unselectCards)
+
+            // 第 1 步选第 0 张（monOnField），第 2 步 finishable=true 发送 -1 完成选择
+            placeDuel.SetResponse(EgoResponseDecoder.EncodeCardSelection(0));
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)placeDuel.Step());
+            AssertTrue(placeDuel.CurrentPrompt is EgoCardSelectPrompt { Finishable: true, UnselectCandidates.Count: 2 });
+            placeDuel.SetResponse(-1);
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)placeDuel.Step());
+            AssertTrue(ReferenceEquals(monOnField, unselectFirst));
+            AssertTrue(unselectSecond is null);
+        }
     }
 
     private sealed class InlineCardScript(Action<EgoDuel, EgoCard> init) : IEgoCardScript
