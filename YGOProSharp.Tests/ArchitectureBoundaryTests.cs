@@ -262,6 +262,8 @@ public sealed class ArchitectureBoundaryTests
             Path.Combine(root, "YGOProSharp.EgoOcg"),
             Path.Combine(root, "YGOProSharp.Protocol"),
             Path.Combine(root, "YGOProSharp.NativeApi"),
+            Path.Combine(root, "YGOProSharp.NativeApi.Edo"),
+            Path.Combine(root, "YGOProSharp.NativeApi.Kcg"),
             Path.Combine(root, "YGOProSharp.Server"),
             Path.Combine(root, "YGOProSharp.WindBot")
         ];

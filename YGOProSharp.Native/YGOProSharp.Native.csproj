@@ -21,6 +21,7 @@
 
     <PropertyGroup>
         <YGOProSharpNativeCurrentRid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</YGOProSharpNativeCurrentRid>
+        <YGOProSharpNativeCurrentRid Condition="'$(YGOProSharpNativeCurrentRid)' == '' and '$(NETCoreSdkRuntimeIdentifier)' != ''">$(NETCoreSdkRuntimeIdentifier)</YGOProSharpNativeCurrentRid>
         <YGOProSharpNativeCurrentRid Condition="'$(YGOProSharpNativeCurrentRid)' == '' and '$(OS)' == 'Windows_NT'">win-x64</YGOProSharpNativeCurrentRid>
     </PropertyGroup>
 
@@ -33,7 +34,7 @@
         <Company>ZerxZ</Company>
 
         <Description>Native runtime package for YGOProSharp, including ocgcore built from Fluorohydride/ygopro-core.</Description>
-        <Copyright>Copyright (c) 2026 ZerxZ.</Copyright>
+        <Copyright>Copyright (c) 2026 ZerxZ. Licensed under AGPL-3.0-or-later.</Copyright>
 
         <PackageProjectUrl>https://github.com/ZerxZ/YGOProSharp</PackageProjectUrl>
         <RepositoryUrl>https://github.com/ZerxZ/YGOProSharp</RepositoryUrl>
@@ -42,7 +43,7 @@
         <PackageTags>YGOPro;YGOProSharp;OCGCore;ygopro-core;native;Android;android-arm64;WebAssembly;WASM;browser-wasm</PackageTags>
 
         <PackageReadmeFile>README.md</PackageReadmeFile>
-        <PackageLicenseFile>LICENSE</PackageLicenseFile>
+        <PackageLicenseExpression>AGPL-3.0-or-later</PackageLicenseExpression>
 
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
         <NoWarn>1591</NoWarn>
@@ -71,36 +72,37 @@
     </ItemGroup>
 
     <ItemGroup>
-        <None Include="..\LICENSE" Pack="true" PackagePath="\" />
-        <None Include="README.md" Pack="true" Visible="true" PackagePath="\" />
+        <None Include="../LICENSE" Pack="true" PackagePath="" />
+        <None Include="../COPYING" Pack="true" PackagePath="" />
+        <None Include="README.md" Pack="true" Visible="true" PackagePath="" />
 
-        <None Include="msbuild\YGOProSharp.Native.targets"
+        <None Include="msbuild/YGOProSharp.Native.targets"
               Pack="true"
-              PackagePath="build\YGOProSharp.Native.targets" />
-        <None Include="msbuild\YGOProSharp.Native.targets"
+              PackagePath="build/YGOProSharp.Native.targets" />
+        <None Include="msbuild/YGOProSharp.Native.targets"
               Pack="true"
-              PackagePath="buildTransitive\YGOProSharp.Native.targets" />
+              PackagePath="buildTransitive/YGOProSharp.Native.targets" />
 
         <None Include="logo.png"
               Condition="Exists('logo.png')"
               Pack="true"
               Visible="false"
-              PackagePath="\" />
+              PackagePath="" />
 
-        <None Include="lib\**\*.*"
+        <None Include="lib/**/*"
               Pack="true"
-              PackagePath="runtimes\%(RecursiveDir)native\%(Filename)%(Extension)"
-              Link="runtimes\%(RecursiveDir)native\%(Filename)%(Extension)"
-              TargetPath="runtimes\%(RecursiveDir)native\%(Filename)%(Extension)"
+              PackagePath="runtimes/%(RecursiveDir)native/%(Filename)%(Extension)"
+              Link="runtimes/%(RecursiveDir)native/%(Filename)%(Extension)"
+              TargetPath="runtimes/%(RecursiveDir)native/%(Filename)%(Extension)"
               CopyToOutputDirectory="PreserveNewest"
               CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>
 
     <Target Name="_YGOProSharpStageCurrentRidNativeRoot"
             BeforeTargets="AssignTargetPaths"
-            Condition="'$(YGOProSharpNativeCurrentRid)' != '' and Exists('lib\$(YGOProSharpNativeCurrentRid)')">
+            Condition="'$(YGOProSharpNativeCurrentRid)' != '' and Exists('$(MSBuildThisFileDirectory)lib/$(YGOProSharpNativeCurrentRid)')">
         <ItemGroup>
-            <_YGOProSharpCurrentRidLib Include="lib\$(YGOProSharpNativeCurrentRid)\*.dll;lib\$(YGOProSharpNativeCurrentRid)\*.so;lib\$(YGOProSharpNativeCurrentRid)\*.dylib" />
+            <_YGOProSharpCurrentRidLib Include="$(MSBuildThisFileDirectory)lib/$(YGOProSharpNativeCurrentRid)/*.dll;$(MSBuildThisFileDirectory)lib/$(YGOProSharpNativeCurrentRid)/*.so;$(MSBuildThisFileDirectory)lib/$(YGOProSharpNativeCurrentRid)/*.dylib" />
             <ContentWithTargetPath Include="@(_YGOProSharpCurrentRidLib)"
                                    TargetPath="%(_YGOProSharpCurrentRidLib.Filename)%(_YGOProSharpCurrentRidLib.Extension)"
                                    CopyToOutputDirectory="PreserveNewest"

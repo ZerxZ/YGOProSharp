@@ -15,7 +15,7 @@ Cli -> WindBot -> Core + Protocol + Abstractions
 - **`YGOProSharp.Generators`**：Roslyn 增量源生成器（Web 声明式路由映射、WindBot 执行器目录、EgoOcg Lua 绑定/常量目录与线协议编解码）。
 - **`YGOProSharp.Core`**：卡片、卡组编解码与静态画像、禁限表、受管 DIY 包与热重载资源提供器。仅在 `SqliteCardDatabaseManager` 内访问只读 `cards.cdb`，不依赖协议或原生层。
 - **`YGOProSharp.Protocol`**：CTOS/STOC 帧边界（`PacketFramer` / `PacketReader`）与 TCP / WebSocket / 内存（`InMemoryNetworkTransport`）双端传输。
-- **`YGOProSharp.NativeApi` / `YGOProSharp.NativeApi.Edo` / `YGOProSharp.EgoOcg`**：三种可热切换的 `IDuelFactory` 实现（YGOPro 原生 `ocgcore`、EDOPro 原生 `ocgcore_edo`、以及基于 `NLua` Lua 5.4 协程沙箱的纯 C# `EgoOcg`）。
+- **`YGOProSharp.NativeApi` / `YGOProSharp.NativeApi.Edo` / `YGOProSharp.NativeApi.Kcg` / `YGOProSharp.EgoOcg`**：并存的决斗内核运行时封装（YGOPro 原生 `ocgcore`、EDOPro 原生 `ocgcore_edo`、KCG 原生 `ocgcore_kcg`、以及基于 `NLua` Lua 5.4 协程沙箱的纯 C# `EgoOcg`）。
 - **`YGOProSharp.Server`**：管理 1v1 / Match / 2v2 Tag 房间生命周期、`Player` CTOS 分发、`GameAnalyser` 消息转译（严格执行双视角暗牌遮罩）、Replay 与 Addon，不反向依赖 `Persistence` / `Web` / `Mcp`。
 - **`YGOProSharp.Persistence`**：唯一承载运营数据库（SQLite WAL / PostgreSQL）与多级缓存（`HybridCache` + Redis）的基础设施层，物理隔离于只读 `cards.cdb`。
 - **`YGOProSharp.AgentBridge` & `YGOProSharp.Mcp`**：纯粹通过 `Protocol` 内存或网络流接入服务端房间，严禁直接读取 `Server` 内部状态，天然保障 1v1 / 2v2 战争迷雾与公平性。

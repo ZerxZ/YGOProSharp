@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Text;
 using YGOProSharp.NativeApi.Edo;
+using YGOProSharp.NativeApi.Kcg;
 
 namespace YGOProSharp.Tests;
 
@@ -198,6 +199,156 @@ public sealed class EdoNativeApiTests
         AssertEqual(0, logsB.Count);
     }
 
+    [Fact]
+    public void KcgNativeAbiLayoutWasmWrapperAndNuGetPackagePathsMatchSpec()
+    {
+        AssertEqual(12, KcgNativeAbiLayout.PlayerSize);
+        AssertEqual(24, KcgNativeAbiLayout.NewCardInfoSize);
+        AssertEqual(20, KcgNativeAbiLayout.QueryInfoSize);
+        AssertEqual(IntPtr.Size == 8 ? 64 : 56, KcgNativeAbiLayout.CardDataSize);
+        // KCG OCG_DuelOptions 新增 void* payload5，64 位下为 144 字节（EDO 为 136 字节），wasm32 下对齐后为 104 字节
+        AssertEqual(IntPtr.Size == 8 ? 144 : 104, KcgNativeAbiLayout.DuelOptionsSize);
+
+        string repoRoot = FindRepoRoot();
+        AssertTrue(File.Exists(Path.Combine(repoRoot, "COPYING")));
+        string licenseText = File.ReadAllText(Path.Combine(repoRoot, "LICENSE"));
+        AssertTrue(licenseText.Contains("SPDX-License-Identifier: AGPL-3.0-or-later", StringComparison.Ordinal));
+        AssertTrue(licenseText.Contains("knight00/ocgcore-KCG", StringComparison.Ordinal));
+
+        // 校验全仓所有 .csproj 的 PackagePath 均不使用反斜杠，杜绝 Linux ubuntu-latest CI 打包出损坏路径的 .nupkg
+        foreach (string csproj in EnumerateRepositoryCsprojFiles(repoRoot))
+        {
+            foreach (string line in File.ReadLines(csproj))
+            {
+                int idx = line.IndexOf("PackagePath=\"", StringComparison.Ordinal);
+                if (idx < 0)
+                    continue;
+                int start = idx + "PackagePath=\"".Length;
+                int end = line.IndexOf('"', start);
+                if (end > start)
+                {
+                    string pkgPath = line.Substring(start, end - start);
+                    AssertFalse(pkgPath.Contains('\\'));
+                }
+            }
+        }
+
+        string nativeKcgDir = Path.Combine(repoRoot, "YGOProSharp.Native.Kcg");
+        string wasmDir = Path.Combine(nativeKcgDir, "wasm");
+        string csprojXml = File.ReadAllText(Path.Combine(nativeKcgDir, "YGOProSharp.Native.Kcg.csproj"));
+        string xmakeLua = File.ReadAllText(Path.Combine(nativeKcgDir, "xmake.lua"));
+        string targetsXml = File.ReadAllText(Path.Combine(nativeKcgDir, "msbuild", "YGOProSharp.Native.Kcg.targets"));
+        string entryCpp = File.ReadAllText(Path.Combine(wasmDir, "ocgcore_kcg_wasm_entry.cpp"));
+        string wrapperMjs = File.ReadAllText(Path.Combine(wasmDir, "index.mjs"));
+
+        AssertTrue(csprojXml.Contains("buildTransitive/YGOProSharp.Native.Kcg.targets", StringComparison.Ordinal));
+        AssertTrue(xmakeLua.Contains("target(\"ocgcore_kcg\")", StringComparison.Ordinal));
+        AssertTrue(xmakeLua.Contains("target(\"ocgcore_kcg-wasm\")", StringComparison.Ordinal));
+        AssertTrue(targetsXml.Contains("libocgcore_kcg.a", StringComparison.Ordinal));
+        AssertTrue(entryCpp.Contains("sizeof(OCG_CardData) == 56", StringComparison.Ordinal));
+        AssertTrue(entryCpp.Contains("sizeof(OCG_DuelOptions) == 104", StringComparison.Ordinal));
+        AssertTrue(wrapperMjs.Contains("createKcgOcgCoreRuntime", StringComparison.Ordinal));
+        AssertTrue(wrapperMjs.Contains("_OCG_KcgCreateCardsData", StringComparison.Ordinal));
+
+        AssertThrows<ArgumentException>(() => KcgDuelSession.Create(new KcgDuelOptions
+        {
+            Seed = [1, 2, 3],
+            CardReader = static _ => null,
+            ScriptReader = static _ => null
+        }));
+    }
+
+    [Fact]
+    public void KcgNativeLiveDuelSupportsNegativeLevelOtHadesAndGetRandomGroup()
+    {
+        if (!TryLocateLocalNativeBinary("ocgcore_kcg"))
+            return;
+
+        (int major, int minor) = KcgDuelSession.GetVersion();
+        AssertTrue(major >= 11);
+        AssertTrue(minor >= 0);
+
+        KcgCardData kcgCard = new()
+        {
+            Code = 89631139,
+            SetCodes = [0x00DD, 0x1234],
+            Type = KcgCardType.Monster | KcgCardType.Effect,
+            Level = -8,
+            Attribute = KcgAttribute.Hades,
+            Race = KcgRace.Yokai | KcgRace.Dragon,
+            Attack = 3000,
+            Defense = 2500,
+            Ot = 0x05
+        };
+
+        List<string> logs = new();
+        bool initialEffectVerified = false;
+
+        using KcgDuelSession duel = KcgDuelSession.Create(new KcgDuelOptions
+        {
+            Seed = [0x123456789ABCDEF0UL, 0x0FEDCBA987654321UL, 0x13579BDF2468ACE0UL, 0x0ECA8642FDB97531UL],
+            Flags = KcgDuelFlags.ModeMr5 | KcgDuelFlags.TagNoSwap,
+            Team1 = new KcgPlayerOptions(8000, 5, 1),
+            Team2 = new KcgPlayerOptions(8000, 5, 1),
+            RandomCardPool = [kcgCard],
+            CardReader = code => code == kcgCard.Code ? kcgCard : null,
+            ScriptReader = name =>
+            {
+                if (name == "c89631139.lua")
+                {
+                    initialEffectVerified = true;
+                    return Encoding.UTF8.GetBytes(
+                        "function c89631139.initial_effect(c)\n" +
+                        "  if c:GetOriginalLevel() ~= -8 then error('expected negative level -8, got ' .. tostring(c:GetOriginalLevel())) end\n" +
+                        "  if c:GetOriginalAttribute() ~= 0x80 then error('expected ATTRIBUTE_HADES 0x80, got ' .. tostring(c:GetOriginalAttribute())) end\n" +
+                        "  if Duel.GetMasterRule() ~= 5 then error('expected KCG Duel.GetMasterRule() == 5') end\n" +
+                        "  local e1 = Effect.CreateEffect(c)\n" +
+                        "  e1:SetType(0x0800 + 0x0002)\n" + // EFFECT_TYPE_FIELD | EFFECT_TYPE_CONTINUOUS
+                        "  e1:SetCode(1040)\n" +            // EVENT_ADJUST
+                        "  e1:SetRange(0x04)\n" +           // LOCATION_MZONE
+                        "  e1:SetOperation(function(e, tp, eg, ep, ev, re, r, rp)\n" +
+                        "    if not KCG_RANDOM_GROUP_OK then\n" +
+                        "      local picked = Duel.GetRandomGroup(0, 1, 0x1, 0x80, 0, 0x05)\n" +
+                        "      if picked ~= 89631139 then error('Duel.GetRandomGroup expected 89631139, got ' .. tostring(picked)) end\n" +
+                        "      KCG_RANDOM_GROUP_OK = true\n" +
+                        "    end\n" +
+                        "  end)\n" +
+                        "  c:RegisterEffect(e1)\n" +
+                        "end\n");
+                }
+                return null;
+            },
+            LogHandler = (msg, type) => logs.Add($"{type}:{msg}")
+        });
+
+        for (byte team = 0; team < 2; team++)
+        {
+            for (int i = 0; i < 40; i++)
+                duel.AddCard(89631139, team, team, KcgLocation.Deck);
+        }
+        duel.AddCard(89631139, 0, 0, KcgLocation.MZone, 0, KcgPosition.FaceupAttack);
+
+        AssertTrue(initialEffectVerified);
+        AssertEqual(40U, duel.QueryCount(0, KcgLocation.Deck));
+
+        duel.Start();
+        int totalFrames = 0;
+        for (int i = 0; i < 32; i++)
+        {
+            KcgDuelStatus status = duel.Process();
+            totalFrames += duel.GetMessageFrames().Count;
+            if (status != KcgDuelStatus.Continue)
+                break;
+        }
+
+        AssertTrue(totalFrames > 0);
+        AssertEqual(5U, duel.QueryCount(0, KcgLocation.Hand));
+        AssertEqual(5U, duel.QueryCount(1, KcgLocation.Hand));
+        AssertTrue(duel.QueryField().Length > 0);
+        AssertTrue(duel.LoadScript("kcg_assert_pool.lua", "if not KCG_RANDOM_GROUP_OK then error('KCG Duel.GetRandomGroup operation did not run') end\n"));
+        AssertEqual(0, logs.Count);
+    }
+
     private static int PumpUntilWaiting(EdoDuelSession session)
     {
         int totalFrames = 0;
@@ -211,13 +362,15 @@ public sealed class EdoNativeApiTests
         return totalFrames;
     }
 
-    private static bool TryLocateLocalEdoBinary()
+    private static bool TryLocateLocalEdoBinary() => TryLocateLocalNativeBinary("ocgcore_edo");
+
+    private static bool TryLocateLocalNativeBinary(string baseLibName)
     {
         string fileName = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
-            ? "ocgcore_edo.dll"
+            ? $"{baseLibName}.dll"
             : RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
-                ? "libocgcore_edo.dylib"
-                : "libocgcore_edo.so";
+                ? $"lib{baseLibName}.dylib"
+                : $"lib{baseLibName}.so";
 
         if (File.Exists(Path.Combine(AppContext.BaseDirectory, fileName)))
             return true;

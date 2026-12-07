@@ -3,8 +3,12 @@ name: Build YGOProSharp Native (EDOPro ocgcore_edo)
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 env:
   NATIVE_DIR: YGOProSharp.Native.Edo
+  NATIVE_API_PROJECT: YGOProSharp.NativeApi.Edo/YGOProSharp.NativeApi.Edo.csproj
   CONFIGURATION: Release
 
 jobs:
@@ -174,13 +178,16 @@ jobs:
           if-no-files-found: error
 
   pack-edo:
-    name: Pack EDO NuGet and WebAssembly (Artifacts Only — AGPL-3.0-or-later)
+    name: Pack EDO NuGet, Binaries, Android AAR and WebAssembly
     runs-on: ubuntu-latest
     needs: build-native-edo
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
 
       - name: Download EDO native artifacts
         uses: actions/download-artifact@v4
@@ -204,6 +211,7 @@ jobs:
             fi
           done
 
+          rm -f "${NATIVE_DIR}/lib"/*/*.pdb
           find "${NATIVE_DIR}/lib" -maxdepth 4 -type f | sort
           find "${NATIVE_DIR}/wasm/dist" -maxdepth 2 -type f | sort
 
@@ -217,12 +225,31 @@ jobs:
         with:
           xmake-version: latest
 
-      - name: Pack NuGet (YGOProSharp.Native.Edo)
+      - name: Pack NuGet and stage flat DLL/SO/DYLIB bundle
         shell: bash
         run: |
           dotnet pack "${NATIVE_DIR}/YGOProSharp.Native.Edo.csproj" \
             -c "${CONFIGURATION}" \
             -o artifacts/nuget-edo
+          dotnet pack "${NATIVE_API_PROJECT}" \
+            -c "${CONFIGURATION}" \
+            -o artifacts/nuget-edo
+
+          mkdir -p artifacts/binaries-edo-stage/native artifacts/binaries-edo-stage/managed/net10.0 artifacts/binaries-edo
+          cp -R "${NATIVE_DIR}/lib"/* artifacts/binaries-edo-stage/native/
+          cp YGOProSharp.NativeApi.Edo/bin/${CONFIGURATION}/net10.0/YGOProSharp.*.dll artifacts/binaries-edo-stage/managed/net10.0/
+          cp LICENSE COPYING artifacts/binaries-edo-stage/
+          (cd artifacts/binaries-edo-stage && zip -r ../binaries-edo/ocgcore-edo-binaries.zip .)
+          ls -lh artifacts/nuget-edo artifacts/binaries-edo
+
+      - name: Pack Android AAR and jniLibs bundle
+        shell: bash
+        run: |
+          xmake pack-android \
+            -P "${NATIVE_DIR}" \
+            --skip-build \
+            -o "$(pwd)/artifacts/android-edo"
+          ls -lh artifacts/android-edo
 
       - name: Pack WebAssembly bundle (ocgcore-edo-wasm.zip)
         shell: bash
@@ -233,11 +260,25 @@ jobs:
             -o "$(pwd)/artifacts/wasm-edo"
           ls -lh artifacts/wasm-edo
 
-      - name: Upload EDO NuGet package
+      - name: Upload EDO NuGet packages
         uses: actions/upload-artifact@v4
         with:
           name: YGOProSharp.Native.Edo-nuget
           path: artifacts/nuget-edo/*.nupkg
+          if-no-files-found: error
+
+      - name: Upload EDO flat native & managed binaries bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: YGOProSharp.Native.Edo-binaries
+          path: artifacts/binaries-edo/*
+          if-no-files-found: error
+
+      - name: Upload EDO Android AAR and jniLibs
+        uses: actions/upload-artifact@v4
+        with:
+          name: YGOProSharp.Native.Edo-android
+          path: artifacts/android-edo/*
           if-no-files-found: error
 
       - name: Upload EDO WebAssembly bundle
@@ -246,3 +287,25 @@ jobs:
           name: YGOProSharp.Native.Edo-wasm
           path: artifacts/wasm-edo/*
           if-no-files-found: error
+
+      - name: Commit EDO native artifacts
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add "${NATIVE_DIR}/lib"
+          if git diff --cached --quiet; then
+            echo "No EDO native artifact changes to commit."
+            exit 0
+          fi
+
+          git commit -m "Update ocgcore_edo native runtime artifacts [skip ci]"
+          for attempt in 1 2 3; do
+            if git pull --rebase origin "${GITHUB_REF_NAME}" && git push origin "HEAD:${GITHUB_REF_NAME}"; then
+              exit 0
+            fi
+            sleep 3
+          done
+          exit 1

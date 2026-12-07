@@ -4,8 +4,8 @@
 
 托管 C# FFI 封装位于 `YGOProSharp.NativeApi.Edo`（基于 `[LibraryImport("ocgcore_edo")]` 与 `[UnmanagedCallersOnly]`），支持每局独立回调、Xoshiro256 种子、64 位种族与规则位（含 Rush Duel / Speed Duel / GOAT / MR1~MR5）以及 `Duel.LoadScript("任意字符串.lua")`。
 
-> [!WARNING]
-> **AGPL-3.0-or-later 许可隔离说明**：上游 `edo9300/ygopro-core` 采用 **GNU AGPL-3.0-or-later** 许可。为保持主仓库其余 MIT 模块清晰隔离，本仓库**不提交** `edo9300/ygopro-core` C++ 源码或预编译产物（`YGOProSharp.Native.Edo/ygopro-core/` 与 `YGOProSharp.Native.Edo/lib/` 均已加入 `.gitignore`），仅在本地或 CI 按需拉取构建；如果你打包、链接或对外部署编译后的 `ocgcore_edo` 二进制，请务必遵守 AGPL-3.0-or-later 许可条款。
+> [!NOTE]
+> **许可证说明**：本仓库与上游 `edo9300/ygopro-core` 统一采用 **GNU AGPL-3.0-or-later** 许可（详见根目录 [LICENSE](../LICENSE) 与 [COPYING](../COPYING)）。预编译的多平台运行时二进制存放于 `YGOProSharp.Native.Edo/lib/<rid>/`，可由 GitHub Actions 工作流自动编译并回写提交。
 
 ## 原生构建
 

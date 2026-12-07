@@ -15,8 +15,8 @@ YGOProSharp 是一个实验性的 C# / .NET 工程整理项目，用于 **AI cod
 - `YGOProSharp.Protocol`：YGO 客户端协议、CTOS/STOC、packet framing、socket/WebSocket/内存传输 client/server。不能引用 Core、Server、NativeApi 或 SQLite。
 - `YGOProSharp.Server`：服务端配置、房间（含 1v1 / Match / 2v2 Tag Duel）、玩家、Game 状态机、随机卡组注入、猝死规则（ED）、Replay、Addon。可以组合 Core、Protocol、NativeApi，不反向依赖 Web / MCP / Persistence。
 - `YGOProSharp.Generators`：编译期增量源生成器（Web 声明式路由、WindBot 执行器目录、EgoOcg Lua 绑定与线协议编解码）。
-- `YGOProSharp.Native` / `YGOProSharp.Native.Edo`：只放 `ocgcore` / `ocgcore_edo` runtime assets、LuaLS API 声明和 native 构建相关内容，不提供托管业务 API。
-- `YGOProSharp.NativeApi` / `YGOProSharp.NativeApi.Edo`：唯一直接封装 `ocgapi.h` raw binding、native handle、unsafe buffer 和 callback pinning 的项目。
+- `YGOProSharp.Native` / `YGOProSharp.Native.Edo` / `YGOProSharp.Native.Kcg`：只放 `ocgcore` / `ocgcore_edo` / `ocgcore_kcg` runtime assets、LuaLS API 声明和 native 构建相关内容，不提供托管业务 API。
+- `YGOProSharp.NativeApi` / `YGOProSharp.NativeApi.Edo` / `YGOProSharp.NativeApi.Kcg`：唯一直接封装 `ocgapi.h` raw binding、native handle、unsafe buffer 和 callback pinning 的项目。
 - `YGOProSharp.EgoOcg`：纯托管 OCG 决斗内核，统一基于 `NLua`（Lua 5.4 协程沙箱）执行隔离 `ego/` 资产与传统 `script/*.lua`，不依赖 `Core` / `Protocol` / `Server` / `Persistence`。
 - `YGOProSharp.Cli`：命令行 host 和组合根，负责配置日志、创建 runtime、加固脚本沙箱、按启动顺序装配 Server / WindBot / 控制面。
 - `YGOProSharp.WindBot`：独立协议 Bot 客户端（含 C# 与泛用 Lua 执行器），只复用 Core / Protocol / Abstractions，不引用 Server / NativeApi。

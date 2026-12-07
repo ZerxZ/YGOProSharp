@@ -8,6 +8,7 @@ permissions:
 
 env:
   NATIVE_DIR: YGOProSharp.Native
+  NATIVE_API_PROJECT: YGOProSharp.NativeApi/YGOProSharp.NativeApi.csproj
   CONFIGURATION: Release
 
 jobs:
@@ -177,7 +178,7 @@ jobs:
           if-no-files-found: error
 
   pack:
-    name: Pack NuGet, Android AAR and WebAssembly
+    name: Pack NuGet, Binaries, Android AAR and WebAssembly
     runs-on: ubuntu-latest
     needs: build-native
 
@@ -191,23 +192,25 @@ jobs:
       - name: Download native artifacts
         uses: actions/download-artifact@v4
         with:
-          path: ${{ env.NATIVE_DIR }}/lib
+          path: artifacts/raw
 
-      - name: Stage WebAssembly ESM artifacts outside NuGet lib root
+      - name: Stage downloaded native libraries and WASM ESM dist
         shell: bash
         run: |
-          if [ ! -d "${NATIVE_DIR}/lib/wasm-esm" ]; then
-            echo "Expected wasm-esm artifact under ${NATIVE_DIR}/lib/wasm-esm" >&2
-            exit 1
-          fi
-          rm -rf "${NATIVE_DIR}/wasm/dist"
-          mkdir -p "${NATIVE_DIR}/wasm/dist"
-          mv "${NATIVE_DIR}/lib/wasm-esm"/* "${NATIVE_DIR}/wasm/dist/"
-          rmdir "${NATIVE_DIR}/lib/wasm-esm"
+          rm -rf "${NATIVE_DIR}/lib" "${NATIVE_DIR}/wasm/dist"
+          mkdir -p "${NATIVE_DIR}/lib" "${NATIVE_DIR}/wasm/dist"
 
-      - name: Show downloaded native files
-        shell: bash
-        run: |
+          for dir in artifacts/raw/*; do
+            name="$(basename "${dir}")"
+            if [ "${name}" = "wasm-esm" ]; then
+              cp -R "${dir}"/* "${NATIVE_DIR}/wasm/dist/"
+            else
+              mkdir -p "${NATIVE_DIR}/lib/${name}"
+              cp -R "${dir}"/* "${NATIVE_DIR}/lib/${name}/"
+            fi
+          done
+
+          rm -f "${NATIVE_DIR}/lib"/*/*.pdb
           find "${NATIVE_DIR}/lib" -maxdepth 4 -type f | sort
           find "${NATIVE_DIR}/wasm/dist" -maxdepth 2 -type f | sort
 
@@ -221,12 +224,22 @@ jobs:
         with:
           xmake-version: latest
 
-      - name: Pack NuGet
+      - name: Pack NuGet and stage flat DLL/SO/DYLIB bundle
         shell: bash
         run: |
           dotnet pack "${NATIVE_DIR}/YGOProSharp.Native.csproj" \
             -c "${CONFIGURATION}" \
             -o artifacts/nuget
+          dotnet pack "${NATIVE_API_PROJECT}" \
+            -c "${CONFIGURATION}" \
+            -o artifacts/nuget
+
+          mkdir -p artifacts/binaries-stage/native artifacts/binaries-stage/managed/net10.0 artifacts/binaries
+          cp -R "${NATIVE_DIR}/lib"/* artifacts/binaries-stage/native/
+          cp YGOProSharp.NativeApi/bin/${CONFIGURATION}/net10.0/YGOProSharp.*.dll artifacts/binaries-stage/managed/net10.0/
+          cp LICENSE COPYING artifacts/binaries-stage/
+          (cd artifacts/binaries-stage && zip -r ../binaries/ocgcore-binaries.zip .)
+          ls -lh artifacts/nuget artifacts/binaries
 
       - name: Pack Android AAR and jniLibs bundle
         shell: bash
@@ -246,11 +259,18 @@ jobs:
             -o "$(pwd)/artifacts/wasm"
           ls -lh artifacts/wasm
 
-      - name: Upload NuGet package
+      - name: Upload NuGet packages
         uses: actions/upload-artifact@v4
         with:
           name: YGOProSharp.Native-nuget
           path: artifacts/nuget/*.nupkg
+          if-no-files-found: error
+
+      - name: Upload flat native & managed binaries bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: YGOProSharp.Native-binaries
+          path: artifacts/binaries/*
           if-no-files-found: error
 
       - name: Upload Android AAR and jniLibs
@@ -280,5 +300,11 @@ jobs:
             exit 0
           fi
 
-          git commit -m "Update native runtime artifacts [skip ci]"
-          git push origin "HEAD:${GITHUB_REF_NAME}"
+          git commit -m "Update ocgcore native runtime artifacts [skip ci]"
+          for attempt in 1 2 3; do
+            if git pull --rebase origin "${GITHUB_REF_NAME}" && git push origin "HEAD:${GITHUB_REF_NAME}"; then
+              exit 0
+            fi
+            sleep 3
+          done
+          exit 1

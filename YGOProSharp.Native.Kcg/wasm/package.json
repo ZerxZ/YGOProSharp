@@ -1,0 +1,26 @@
+{
+  "name": "@ygoprosharp/ocgcore-kcg-wasm",
+  "version": "0.1.0",
+  "description": "WebAssembly (ESM) wrapper for knight00/ocgcore-KCG (KCG OCGCore v11, AGPL-3.0-or-later).",
+  "type": "module",
+  "license": "AGPL-3.0-or-later",
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs"
+    },
+    "./raw": "./dist/ocgcore_kcg.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "index.d.ts",
+    "dist/ocgcore_kcg.mjs",
+    "dist/ocgcore_kcg.wasm",
+    "include"
+  ],
+  "scripts": {
+    "test:smoke": "node ./smoke-test.mjs"
+  }
+}

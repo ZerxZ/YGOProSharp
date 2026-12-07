@@ -21,6 +21,7 @@
 
     <PropertyGroup>
         <YGOProSharpEdoNativeCurrentRid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</YGOProSharpEdoNativeCurrentRid>
+        <YGOProSharpEdoNativeCurrentRid Condition="'$(YGOProSharpEdoNativeCurrentRid)' == '' and '$(NETCoreSdkRuntimeIdentifier)' != ''">$(NETCoreSdkRuntimeIdentifier)</YGOProSharpEdoNativeCurrentRid>
         <YGOProSharpEdoNativeCurrentRid Condition="'$(YGOProSharpEdoNativeCurrentRid)' == '' and '$(OS)' == 'Windows_NT'">win-x64</YGOProSharpEdoNativeCurrentRid>
     </PropertyGroup>
 
@@ -60,30 +61,31 @@
     </ItemGroup>
 
     <ItemGroup>
-        <None Include="..\LICENSE" Pack="true" PackagePath="\" />
-        <None Include="README.md" Pack="true" Visible="true" PackagePath="\" />
+        <None Include="../LICENSE" Pack="true" PackagePath="" />
+        <None Include="../COPYING" Pack="true" PackagePath="" />
+        <None Include="README.md" Pack="true" Visible="true" PackagePath="" />
 
-        <None Include="msbuild\YGOProSharp.Native.Edo.targets"
+        <None Include="msbuild/YGOProSharp.Native.Edo.targets"
               Pack="true"
-              PackagePath="build\YGOProSharp.Native.Edo.targets" />
-        <None Include="msbuild\YGOProSharp.Native.Edo.targets"
+              PackagePath="build/YGOProSharp.Native.Edo.targets" />
+        <None Include="msbuild/YGOProSharp.Native.Edo.targets"
               Pack="true"
-              PackagePath="buildTransitive\YGOProSharp.Native.Edo.targets" />
+              PackagePath="buildTransitive/YGOProSharp.Native.Edo.targets" />
 
-        <None Include="lib\**\*.*"
+        <None Include="lib/**/*"
               Pack="true"
-              PackagePath="runtimes\%(RecursiveDir)native\%(Filename)%(Extension)"
-              Link="runtimes\%(RecursiveDir)native\%(Filename)%(Extension)"
-              TargetPath="runtimes\%(RecursiveDir)native\%(Filename)%(Extension)"
+              PackagePath="runtimes/%(RecursiveDir)native/%(Filename)%(Extension)"
+              Link="runtimes/%(RecursiveDir)native/%(Filename)%(Extension)"
+              TargetPath="runtimes/%(RecursiveDir)native/%(Filename)%(Extension)"
               CopyToOutputDirectory="PreserveNewest"
               CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>
 
     <Target Name="_YGOProSharpEdoStageCurrentRidNativeRoot"
             BeforeTargets="AssignTargetPaths"
-            Condition="'$(YGOProSharpEdoNativeCurrentRid)' != '' and Exists('lib\$(YGOProSharpEdoNativeCurrentRid)')">
+            Condition="'$(YGOProSharpEdoNativeCurrentRid)' != '' and Exists('$(MSBuildThisFileDirectory)lib/$(YGOProSharpEdoNativeCurrentRid)')">
         <ItemGroup>
-            <_YGOProSharpEdoCurrentRidLib Include="lib\$(YGOProSharpEdoNativeCurrentRid)\*.dll;lib\$(YGOProSharpEdoNativeCurrentRid)\*.so;lib\$(YGOProSharpEdoNativeCurrentRid)\*.dylib" />
+            <_YGOProSharpEdoCurrentRidLib Include="$(MSBuildThisFileDirectory)lib/$(YGOProSharpEdoNativeCurrentRid)/*.dll;$(MSBuildThisFileDirectory)lib/$(YGOProSharpEdoNativeCurrentRid)/*.so;$(MSBuildThisFileDirectory)lib/$(YGOProSharpEdoNativeCurrentRid)/*.dylib" />
             <ContentWithTargetPath Include="@(_YGOProSharpEdoCurrentRidLib)"
                                    TargetPath="%(_YGOProSharpEdoCurrentRidLib.Filename)%(_YGOProSharpEdoCurrentRidLib.Extension)"
                                    CopyToOutputDirectory="PreserveNewest"

@@ -1,0 +1,117 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <RootNamespace>YGOProSharp.Native.Kcg</RootNamespace>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+
+        <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+        <IncludeBuildOutput>false</IncludeBuildOutput>
+        <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+        <SkipCompilerExecution>true</SkipCompilerExecution>
+        <CopyBuildOutputToOutputDirectory>false</CopyBuildOutputToOutputDirectory>
+        <CopyOutputSymbolsToOutputDirectory>false</CopyOutputSymbolsToOutputDirectory>
+        <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+
+        <Configurations>Debug;Release;Prerelease</Configurations>
+        <Platforms>AnyCPU</Platforms>
+        <LangVersion>14.0</LangVersion>
+        <TargetFramework>net10.0</TargetFramework>
+    </PropertyGroup>
+
+    <PropertyGroup>
+        <YGOProSharpKcgNativeCurrentRid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</YGOProSharpKcgNativeCurrentRid>
+        <YGOProSharpKcgNativeCurrentRid Condition="'$(YGOProSharpKcgNativeCurrentRid)' == '' and '$(NETCoreSdkRuntimeIdentifier)' != ''">$(NETCoreSdkRuntimeIdentifier)</YGOProSharpKcgNativeCurrentRid>
+        <YGOProSharpKcgNativeCurrentRid Condition="'$(YGOProSharpKcgNativeCurrentRid)' == '' and '$(OS)' == 'Windows_NT'">win-x64</YGOProSharpKcgNativeCurrentRid>
+    </PropertyGroup>
+
+    <PropertyGroup Label="NuGet">
+        <PackageId>YGOProSharp.Native.Kcg</PackageId>
+        <VersionPrefix>0.1.0</VersionPrefix>
+
+        <Title>YGOProSharp KCG Native library (ocgcore_kcg)</Title>
+        <Authors>ZerxZ</Authors>
+        <Company>ZerxZ</Company>
+
+        <Description>Native runtime package for knight00/ocgcore-KCG (ocgcore_kcg, AGPL-3.0-or-later), side-by-side compatible with YGOProSharp.Native and YGOProSharp.Native.Edo.</Description>
+        <Copyright>Copyright (c) 2026 ZerxZ. Upstream knight00/ocgcore-KCG is licensed under AGPL-3.0-or-later.</Copyright>
+
+        <PackageProjectUrl>https://github.com/ZerxZ/YGOProSharp</PackageProjectUrl>
+        <RepositoryUrl>https://github.com/ZerxZ/YGOProSharp</RepositoryUrl>
+        <RepositoryType>git</RepositoryType>
+
+        <PackageTags>YGOPro;EDOPro;KCG;YGOProSharp;OCGCore;ocgcore-KCG;native;Android;WebAssembly;WASM;browser-wasm</PackageTags>
+
+        <PackageReadmeFile>README.md</PackageReadmeFile>
+        <PackageLicenseExpression>AGPL-3.0-or-later</PackageLicenseExpression>
+
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
+        <NoWarn>1591</NoWarn>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <Content Remove="lib\**" />
+        <None Remove="lib\**" />
+        <None Remove="build\**" />
+        <None Remove=".deps\**" />
+        <None Remove="ocgcore-KCG\**" />
+        <None Remove="shim\**" />
+        <None Remove="plugins\**" />
+        <None Remove="msbuild\**" />
+        <None Remove="wasm\**" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <None Include="../LICENSE" Pack="true" PackagePath="" />
+        <None Include="../COPYING" Pack="true" PackagePath="" />
+        <None Include="README.md" Pack="true" Visible="true" PackagePath="" />
+
+        <None Include="msbuild/YGOProSharp.Native.Kcg.targets"
+              Pack="true"
+              PackagePath="build/YGOProSharp.Native.Kcg.targets" />
+        <None Include="msbuild/YGOProSharp.Native.Kcg.targets"
+              Pack="true"
+              PackagePath="buildTransitive/YGOProSharp.Native.Kcg.targets" />
+
+        <None Include="lib/**/*"
+              Pack="true"
+              PackagePath="runtimes/%(RecursiveDir)native/%(Filename)%(Extension)"
+              Link="runtimes/%(RecursiveDir)native/%(Filename)%(Extension)"
+              TargetPath="runtimes/%(RecursiveDir)native/%(Filename)%(Extension)"
+              CopyToOutputDirectory="PreserveNewest"
+              CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+
+    <Target Name="_YGOProSharpKcgStageCurrentRidNativeRoot"
+            BeforeTargets="AssignTargetPaths"
+            Condition="'$(YGOProSharpKcgNativeCurrentRid)' != '' and Exists('$(MSBuildThisFileDirectory)lib/$(YGOProSharpKcgNativeCurrentRid)')">
+        <ItemGroup>
+            <_YGOProSharpKcgCurrentRidLib Include="$(MSBuildThisFileDirectory)lib/$(YGOProSharpKcgNativeCurrentRid)/*.dll;$(MSBuildThisFileDirectory)lib/$(YGOProSharpKcgNativeCurrentRid)/*.so;$(MSBuildThisFileDirectory)lib/$(YGOProSharpKcgNativeCurrentRid)/*.dylib" />
+            <ContentWithTargetPath Include="@(_YGOProSharpKcgCurrentRidLib)"
+                                   TargetPath="%(_YGOProSharpKcgCurrentRidLib.Filename)%(_YGOProSharpKcgCurrentRidLib.Extension)"
+                                   CopyToOutputDirectory="PreserveNewest"
+                                   CopyToPublishDirectory="PreserveNewest" />
+        </ItemGroup>
+    </Target>
+
+    <ItemGroup>
+        <Compile Remove="build\**" />
+        <Compile Remove=".deps\**" />
+        <Compile Remove="ocgcore-KCG\**" />
+        <Compile Remove="shim\**" />
+        <Compile Remove="plugins\**" />
+        <Compile Remove="msbuild\**" />
+        <Compile Remove="wasm\**" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <EmbeddedResource Remove="build\**" />
+        <EmbeddedResource Remove=".deps\**" />
+        <EmbeddedResource Remove="ocgcore-KCG\**" />
+        <EmbeddedResource Remove="shim\**" />
+        <EmbeddedResource Remove="plugins\**" />
+        <EmbeddedResource Remove="msbuild\**" />
+        <EmbeddedResource Remove="wasm\**" />
+    </ItemGroup>
+
+</Project>

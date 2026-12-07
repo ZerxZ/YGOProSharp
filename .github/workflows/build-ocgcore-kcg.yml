@@ -1,0 +1,311 @@
+name: Build YGOProSharp Native (KCG ocgcore_kcg)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  NATIVE_DIR: YGOProSharp.Native.Kcg
+  NATIVE_API_PROJECT: YGOProSharp.NativeApi.Kcg/YGOProSharp.NativeApi.Kcg.csproj
+  CONFIGURATION: Release
+
+jobs:
+  build-native-kcg:
+    name: Build ocgcore_kcg for ${{ matrix.rid }}
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Windows
+          - os: windows-2025
+            rid: win-x64
+            xmake_plat: windows
+            xmake_arch: x64
+
+          - os: windows-11-arm
+            rid: win-arm64
+            xmake_plat: windows
+            xmake_arch: arm64
+
+          # Linux
+          - os: ubuntu-latest
+            rid: linux-x64
+            xmake_plat: linux
+            xmake_arch: x64
+
+          - os: ubuntu-24.04-arm
+            rid: linux-arm64
+            xmake_plat: linux
+            xmake_arch: arm64
+
+          # macOS
+          - os: macos-15-intel
+            rid: osx-x64
+            xmake_plat: macosx
+            xmake_arch: x86_64
+
+          - os: macos-latest
+            rid: osx-arm64
+            xmake_plat: macosx
+            xmake_arch: arm64
+
+          # Android (64-bit NDK cross-compile)
+          - os: ubuntu-latest
+            rid: android-arm64
+            xmake_plat: android
+            xmake_arch: arm64-v8a
+
+          - os: ubuntu-latest
+            rid: android-x64
+            xmake_plat: android
+            xmake_arch: x86_64
+
+          # WebAssembly (Browser/Node ESM + .NET browser-wasm static archive)
+          - os: ubuntu-latest
+            rid: browser-wasm
+            xmake_plat: wasm
+            xmake_arch: wasm32
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+          actions-cache-folder: .xmake-cache
+          package-cache: true
+          package-cache-key: native-kcg-packages-${{ runner.os }}-${{ matrix.rid }}-${{ hashFiles('YGOProSharp.Native.Kcg/xmake.lua') }}
+          build-cache: true
+          build-cache-key: native-kcg-build-${{ runner.os }}-${{ matrix.rid }}-${{ hashFiles('YGOProSharp.Native.Kcg/xmake.lua') }}
+          project-path: ${{ env.NATIVE_DIR }}
+
+      - name: Setup Emscripten SDK
+        if: matrix.xmake_plat == 'wasm'
+        uses: emscripten-core/setup-emsdk@v16
+        with:
+          version: '3.1.56'
+          actions-cache-folder: emsdk-cache
+
+      - name: Setup Node.js for WebAssembly smoke test
+        if: matrix.xmake_plat == 'wasm'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Cache native downloads
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.NATIVE_DIR }}/.deps
+          key: native-kcg-downloads-${{ runner.os }}-${{ hashFiles('YGOProSharp.Native.Kcg/xmake.lua') }}
+
+      - name: Configure xmake
+        working-directory: ${{ env.NATIVE_DIR }}
+        shell: bash
+        run: |
+          EXTRA_ARGS=()
+          if [ "${{ matrix.xmake_plat }}" = "android" ]; then
+            NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-$ANDROID_NDK_ROOT}}"
+            if [ -z "${NDK_DIR}" ] && [ -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk" ]; then
+              NDK_DIR="$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk"/* | sort -V | tail -n 1)"
+            fi
+            if [ -z "${NDK_DIR}" ] || [ ! -d "${NDK_DIR}" ]; then
+              echo "Android NDK not found on runner." >&2
+              exit 1
+            fi
+            echo "Using Android NDK: ${NDK_DIR}"
+            EXTRA_ARGS+=("--ndk=${NDK_DIR}" "--ndk_sdkver=21")
+          elif [ "${{ matrix.xmake_plat }}" = "wasm" ]; then
+            if [ -n "${EMSDK:-}" ] && [ -d "${EMSDK}" ]; then
+              echo "Using Emscripten SDK: ${EMSDK}"
+              EXTRA_ARGS+=("--emsdk=${EMSDK}")
+            fi
+          fi
+
+          xmake f -c \
+            -p ${{ matrix.xmake_plat }} \
+            -a ${{ matrix.xmake_arch }} \
+            -m release \
+            --policies=build.ccache:y \
+            "${EXTRA_ARGS[@]}" \
+            -y
+
+      - name: Build ocgcore_kcg
+        working-directory: ${{ env.NATIVE_DIR }}
+        shell: bash
+        run: |
+          if [ "${{ matrix.xmake_plat }}" = "wasm" ]; then
+            xmake build -v ocgcore_kcg ocgcore_kcg-wasm
+          else
+            xmake build -v ocgcore_kcg
+          fi
+
+      - name: Smoke test ocgcore_kcg-wasm (Node.js)
+        if: matrix.xmake_plat == 'wasm'
+        working-directory: ${{ env.NATIVE_DIR }}
+        shell: bash
+        run: |
+          node --version
+          node wasm/smoke-test.mjs
+
+      - name: Show native output
+        working-directory: ${{ env.NATIVE_DIR }}
+        shell: bash
+        run: |
+          ls -R lib/${{ matrix.rid }}
+          if [ "${{ matrix.xmake_plat }}" = "wasm" ]; then
+            ls -lh wasm/dist
+          fi
+
+      - name: Upload native artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kcg-${{ matrix.rid }}
+          path: ${{ env.NATIVE_DIR }}/lib/${{ matrix.rid }}/
+          if-no-files-found: error
+
+      - name: Upload WebAssembly ESM dist artifact
+        if: matrix.xmake_plat == 'wasm'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kcg-wasm-esm
+          path: ${{ env.NATIVE_DIR }}/wasm/dist/
+          if-no-files-found: error
+
+  pack-kcg:
+    name: Pack KCG NuGet, Binaries, Android AAR and WebAssembly
+    runs-on: ubuntu-latest
+    needs: build-native-kcg
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+
+      - name: Download KCG native artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts/kcg-raw
+
+      - name: Stage downloaded KCG native libraries and WASM ESM dist
+        shell: bash
+        run: |
+          rm -rf "${NATIVE_DIR}/lib" "${NATIVE_DIR}/wasm/dist"
+          mkdir -p "${NATIVE_DIR}/lib" "${NATIVE_DIR}/wasm/dist"
+
+          for dir in artifacts/kcg-raw/kcg-*; do
+            name="$(basename "${dir}")"
+            if [ "${name}" = "kcg-wasm-esm" ]; then
+              cp -R "${dir}"/* "${NATIVE_DIR}/wasm/dist/"
+            else
+              rid="${name#kcg-}"
+              mkdir -p "${NATIVE_DIR}/lib/${rid}"
+              cp -R "${dir}"/* "${NATIVE_DIR}/lib/${rid}/"
+            fi
+          done
+
+          rm -f "${NATIVE_DIR}/lib"/*/*.pdb
+          find "${NATIVE_DIR}/lib" -maxdepth 4 -type f | sort
+          find "${NATIVE_DIR}/wasm/dist" -maxdepth 2 -type f | sort
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Setup xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+
+      - name: Pack NuGet and stage flat DLL/SO/DYLIB bundle
+        shell: bash
+        run: |
+          dotnet pack "${NATIVE_DIR}/YGOProSharp.Native.Kcg.csproj" \
+            -c "${CONFIGURATION}" \
+            -o artifacts/nuget-kcg
+          dotnet pack "${NATIVE_API_PROJECT}" \
+            -c "${CONFIGURATION}" \
+            -o artifacts/nuget-kcg
+
+          mkdir -p artifacts/binaries-kcg-stage/native artifacts/binaries-kcg-stage/managed/net10.0 artifacts/binaries-kcg
+          cp -R "${NATIVE_DIR}/lib"/* artifacts/binaries-kcg-stage/native/
+          cp YGOProSharp.NativeApi.Kcg/bin/${CONFIGURATION}/net10.0/YGOProSharp.*.dll artifacts/binaries-kcg-stage/managed/net10.0/
+          cp LICENSE COPYING artifacts/binaries-kcg-stage/
+          (cd artifacts/binaries-kcg-stage && zip -r ../binaries-kcg/ocgcore-kcg-binaries.zip .)
+          ls -lh artifacts/nuget-kcg artifacts/binaries-kcg
+
+      - name: Pack Android AAR and jniLibs bundle
+        shell: bash
+        run: |
+          xmake pack-android \
+            -P "${NATIVE_DIR}" \
+            --skip-build \
+            -o "$(pwd)/artifacts/android-kcg"
+          ls -lh artifacts/android-kcg
+
+      - name: Pack WebAssembly bundle (ocgcore-kcg-wasm.zip)
+        shell: bash
+        run: |
+          xmake pack-wasm \
+            -P "${NATIVE_DIR}" \
+            --skip-build \
+            -o "$(pwd)/artifacts/wasm-kcg"
+          ls -lh artifacts/wasm-kcg
+
+      - name: Upload KCG NuGet packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: YGOProSharp.Native.Kcg-nuget
+          path: artifacts/nuget-kcg/*.nupkg
+          if-no-files-found: error
+
+      - name: Upload KCG flat native & managed binaries bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: YGOProSharp.Native.Kcg-binaries
+          path: artifacts/binaries-kcg/*
+          if-no-files-found: error
+
+      - name: Upload KCG Android AAR and jniLibs
+        uses: actions/upload-artifact@v4
+        with:
+          name: YGOProSharp.Native.Kcg-android
+          path: artifacts/android-kcg/*
+          if-no-files-found: error
+
+      - name: Upload KCG WebAssembly bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: YGOProSharp.Native.Kcg-wasm
+          path: artifacts/wasm-kcg/*
+          if-no-files-found: error
+
+      - name: Commit KCG native artifacts
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add "${NATIVE_DIR}/lib"
+          if git diff --cached --quiet; then
+            echo "No KCG native artifact changes to commit."
+            exit 0
+          fi
+
+          git commit -m "Update ocgcore_kcg native runtime artifacts [skip ci]"
+          for attempt in 1 2 3; do
+            if git pull --rebase origin "${GITHUB_REF_NAME}" && git push origin "HEAD:${GITHUB_REF_NAME}"; then
+              exit 0
+            fi
+            sleep 3
+          done
+          exit 1

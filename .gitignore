@@ -56,12 +56,17 @@ YGOProSharp.Native/.deps/
 YGOProSharp.Native/lua_src/
 YGOProSharp.Native/ygopro-core/
 
-# Optional EDOPro native module (AGPL-3.0-or-later: never commit upstream source or compiled binaries)
+# EDOPro native module build intermediates & upstream clone
 YGOProSharp.Native.Edo/.xmake/
 YGOProSharp.Native.Edo/build/
 YGOProSharp.Native.Edo/.deps/
 YGOProSharp.Native.Edo/ygopro-core/
-YGOProSharp.Native.Edo/lib/
+
+# KCG native module build intermediates & upstream clone
+YGOProSharp.Native.Kcg/.xmake/
+YGOProSharp.Native.Kcg/build/
+YGOProSharp.Native.Kcg/.deps/
+YGOProSharp.Native.Kcg/ocgcore-KCG/
 
 # Optional old local dependency dirs
 lua_src/
@@ -74,10 +79,14 @@ ygopro-core/
 # =========================
 # Keep native package assets
 # =========================
-# Do NOT ignore YGOProSharp.Native/lib,
-# because these files are packed into NuGet runtimes/*/native.
+# Do NOT ignore YGOProSharp.Native*/lib,
+# because these files are committed by CI and packed into NuGet runtimes/*/native.
 !YGOProSharp.Native/lib/
 !YGOProSharp.Native/lib/**
+!YGOProSharp.Native.Edo/lib/
+!YGOProSharp.Native.Edo/lib/**
+!YGOProSharp.Native.Kcg/lib/
+!YGOProSharp.Native.Kcg/lib/**
 
 # =========================
 # OS files

@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+        <LangVersion>14.0</LangVersion>
+        <TargetFramework>net10.0</TargetFramework>
+        <PackageId>YGOProSharp.NativeApi.Kcg</PackageId>
+        <VersionPrefix>0.1.0</VersionPrefix>
+        <Authors>ZerxZ</Authors>
+        <Description>Managed C# P/Invoke and isolated multi-duel session wrapper for knight00/ocgcore-KCG (ocgcore_kcg).</Description>
+        <PackageLicenseExpression>AGPL-3.0-or-later</PackageLicenseExpression>
+        <RepositoryUrl>https://github.com/ZerxZ/YGOProSharp</RepositoryUrl>
+        <RepositoryType>git</RepositoryType>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <None Include="../LICENSE" Pack="true" PackagePath="" />
+        <None Include="../COPYING" Pack="true" PackagePath="" />
+        <ProjectReference Include="..\YGOProSharp.Abstractions\YGOProSharp.Abstractions.csproj" />
+        <ProjectReference Include="..\YGOProSharp.Native.Kcg\YGOProSharp.Native.Kcg.csproj"
+                          ReferenceOutputAssembly="false" />
+    </ItemGroup>
+
+</Project>

@@ -244,7 +244,8 @@ internal static class TestHarness
     {
         return Directory.EnumerateDirectories(root, "YGOProSharp.*", SearchOption.TopDirectoryOnly)
             .Where(static dir => !Path.GetFileName(dir).EndsWith(".Native", StringComparison.OrdinalIgnoreCase) &&
-                                 !Path.GetFileName(dir).EndsWith(".Native.Edo", StringComparison.OrdinalIgnoreCase));
+                                 !Path.GetFileName(dir).EndsWith(".Native.Edo", StringComparison.OrdinalIgnoreCase) &&
+                                 !Path.GetFileName(dir).EndsWith(".Native.Kcg", StringComparison.OrdinalIgnoreCase));
     }
 
     internal static IEnumerable<string> EnumerateRepositoryCSharpFiles(string root)

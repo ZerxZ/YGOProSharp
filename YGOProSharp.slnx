@@ -8,8 +8,10 @@
   <Project Path="YGOProSharp.Mcp/YGOProSharp.Mcp.csproj" />
   <Project Path="YGOProSharp.Native/YGOProSharp.Native.csproj" />
   <Project Path="YGOProSharp.Native.Edo/YGOProSharp.Native.Edo.csproj" />
+  <Project Path="YGOProSharp.Native.Kcg/YGOProSharp.Native.Kcg.csproj" />
   <Project Path="YGOProSharp.NativeApi/YGOProSharp.NativeApi.csproj" />
   <Project Path="YGOProSharp.NativeApi.Edo/YGOProSharp.NativeApi.Edo.csproj" />
+  <Project Path="YGOProSharp.NativeApi.Kcg/YGOProSharp.NativeApi.Kcg.csproj" />
   <Project Path="YGOProSharp.Persistence/YGOProSharp.Persistence.csproj" />
   <Project Path="YGOProSharp.Protocol/YGOProSharp.Protocol.csproj" />
   <Project Path="YGOProSharp.Server/YGOProSharp.Server.csproj" />

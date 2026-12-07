@@ -5,9 +5,17 @@
         <Nullable>enable</Nullable>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
         <TargetFramework>net10.0</TargetFramework>
+        <VersionPrefix>0.1.0</VersionPrefix>
+        <Authors>ZerxZ</Authors>
+        <Description>Cross-project contracts, OCG DTOs, and logging abstractions for YGOProSharp.</Description>
+        <PackageLicenseExpression>AGPL-3.0-or-later</PackageLicenseExpression>
+        <RepositoryUrl>https://github.com/ZerxZ/YGOProSharp</RepositoryUrl>
+        <RepositoryType>git</RepositoryType>
     </PropertyGroup>
 
     <ItemGroup>
+      <None Include="../LICENSE" Pack="true" PackagePath="" />
+      <None Include="../COPYING" Pack="true" PackagePath="" />
       <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.0" />
     </ItemGroup>
 

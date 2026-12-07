@@ -6,13 +6,21 @@
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
         <LangVersion>14.0</LangVersion>
         <TargetFramework>net10.0</TargetFramework>
+        <PackageId>YGOProSharp.NativeApi.Edo</PackageId>
+        <VersionPrefix>0.1.0</VersionPrefix>
+        <Authors>ZerxZ</Authors>
+        <Description>Managed C# P/Invoke and isolated multi-duel session wrapper for edo9300/ygopro-core (ocgcore_edo).</Description>
+        <PackageLicenseExpression>AGPL-3.0-or-later</PackageLicenseExpression>
+        <RepositoryUrl>https://github.com/ZerxZ/YGOProSharp</RepositoryUrl>
+        <RepositoryType>git</RepositoryType>
     </PropertyGroup>
 
     <ItemGroup>
+        <None Include="../LICENSE" Pack="true" PackagePath="" />
+        <None Include="../COPYING" Pack="true" PackagePath="" />
         <ProjectReference Include="..\YGOProSharp.Abstractions\YGOProSharp.Abstractions.csproj" />
         <ProjectReference Include="..\YGOProSharp.Native.Edo\YGOProSharp.Native.Edo.csproj"
-                          ReferenceOutputAssembly="false"
-                          PrivateAssets="all" />
+                          ReferenceOutputAssembly="false" />
     </ItemGroup>
 
 </Project>

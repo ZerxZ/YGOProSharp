@@ -6,7 +6,7 @@ YGOProSharp 是一个实验性的 C# / .NET 工程整理项目，目标是把 YG
 
 ## 来源与参考
 
-- [Fluorohydride/ygopro-core](https://github.com/Fluorohydride/ygopro-core)：`ocgcore` 原生决斗核心。
+- [Fluorohydride/ygopro-core](https://github.com/Fluorohydride/ygopro-core) / [edo9300/ygopro-core](https://github.com/edo9300/ygopro-core) / [knight00/ocgcore-KCG](https://github.com/knight00/ocgcore-KCG)：`ocgcore`、`ocgcore_edo` 与 `ocgcore_kcg` 原生决斗核心。
 - [IceYGO/ygosharp](https://github.com/IceYGO/ygosharp)：C# 服务端结构、协议与实现思路参考。
 - [IceYGO/windbot](https://github.com/IceYGO/windbot) / [sherry_chaos/MDPro3](https://code.moenext.com/sherry_chaos/MDPro3)：WindBot 客户端逻辑参考。
 
@@ -19,9 +19,11 @@ YGOProSharp/
 ├── YGOProSharp.Abstractions/  # 跨项目契约、OCG DTO、脚本接口、AppLog
 ├── YGOProSharp.Generators/    # 编译期增量源生成器（Web 路由、EgoOcg Lua 绑定与线协议）
 ├── YGOProSharp.Native/        # YGOPro ocgcore 原生二进制与 LuaLS 声明
-├── YGOProSharp.Native.Edo/    # EDOPro ocgcore_edo 原生二进制与隔离构建
+├── YGOProSharp.Native.Edo/    # EDOPro ocgcore_edo 原生二进制与构建
+├── YGOProSharp.Native.Kcg/    # KCG ocgcore_kcg 原生二进制与构建（knight00/ocgcore-KCG）
 ├── YGOProSharp.NativeApi/     # YGOPro ocgapi.h 托管封装
 ├── YGOProSharp.NativeApi.Edo/ # EDOPro ocgapi 托管封装
+├── YGOProSharp.NativeApi.Kcg/ # KCG ocgapi 托管封装（支持负数等级、ot、Hades 属性与随机卡池）
 ├── YGOProSharp.EgoOcg/        # 纯 C# OCG 决斗内核（基于 NLua Lua 5.4 协程沙箱 + 隔离 ego/ 扩展）
 ├── YGOProSharp.Core/          # 卡片、卡组、禁限表、DIY 包管理、热重载资源 provider
 ├── YGOProSharp.Protocol/      # CTOS/STOC、packet framing、TCP/WebSocket/内存传输
@@ -71,4 +73,4 @@ docker compose --profile prod up -d    # PostgreSQL 17 + Redis 7
 
 ## License
 
-本仓库以 MIT License 发布。第三方来源与许可证声明见 [LICENSE](LICENSE)。
+本仓库采用与 EDOPro (`edo9300/ygopro-core`) 一致的 **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** 发布。许可证全文见 [COPYING](COPYING)，版权与第三方来源声明见 [LICENSE](LICENSE)。
