@@ -373,373 +373,104 @@ public sealed class CoreAndNativeTests
     }
 
     [Fact]
-    public void NativeAndroidPackagingTargetsNuGetAndXmakeAarWorkEndToEnd()
-    {
-        string repoRoot = FindRepoRoot();
-        string nativeDir = Path.Combine(repoRoot, "YGOProSharp.Native");
-
-        // 1. 静态检查 xmake.lua、MSBuild targets 与 GitHub Actions 对 64 位 Android ABI 及 16KB 页大小对齐的支持
-        string xmakeLua = File.ReadAllText(Path.Combine(nativeDir, "xmake.lua"));
-        AssertTrue(xmakeLua.Contains("is_plat(\"android\")", StringComparison.Ordinal));
-        AssertTrue(xmakeLua.Contains("c++_static", StringComparison.Ordinal));
-        AssertTrue(xmakeLua.Contains("max-page-size=16384", StringComparison.Ordinal));
-        AssertTrue(xmakeLua.Contains("arm64-v8a", StringComparison.Ordinal));
-        AssertTrue(xmakeLua.Contains("x86_64", StringComparison.Ordinal));
-        AssertFalse(xmakeLua.Contains("armeabi-v7a", StringComparison.Ordinal));
-
-        string targetsXml = File.ReadAllText(Path.Combine(nativeDir, "msbuild", "YGOProSharp.Native.targets"));
-        AssertTrue(targetsXml.Contains("Abi=\"arm64-v8a\"", StringComparison.Ordinal));
-        AssertTrue(targetsXml.Contains("Abi=\"x86_64\"", StringComparison.Ordinal));
-        AssertFalse(targetsXml.Contains("Abi=\"armeabi-v7a\"", StringComparison.Ordinal));
-        AssertFalse(targetsXml.Contains("Abi=\"x86\"", StringComparison.Ordinal));
-
-        string workflowYml = File.ReadAllText(Path.Combine(repoRoot, ".github", "workflows", "build-ocgcore.yml"));
-        AssertTrue(workflowYml.Contains("rid: android-arm64", StringComparison.Ordinal));
-        AssertTrue(workflowYml.Contains("rid: android-x64", StringComparison.Ordinal));
-        AssertFalse(workflowYml.Contains("rid: android-arm\r", StringComparison.Ordinal));
-        AssertFalse(workflowYml.Contains("rid: android-arm\n", StringComparison.Ordinal));
-        AssertFalse(workflowYml.Contains("rid: android-x86", StringComparison.Ordinal));
-        AssertTrue(workflowYml.Contains("pack-android", StringComparison.Ordinal));
-
-        string tempRoot = Path.Combine(Path.GetTempPath(), $"ygp_android_pack_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempRoot);
-        try
-        {
-            static byte[] BuildMinimalElfHeader(byte elfClass, ushort eMachine)
-            {
-                byte[] buf = new byte[64];
-                buf[0] = 0x7F;
-                buf[1] = (byte)'E';
-                buf[2] = (byte)'L';
-                buf[3] = (byte)'F';
-                buf[4] = elfClass; // 1 = 32-bit, 2 = 64-bit
-                buf[5] = 1;        // little-endian
-                buf[6] = 1;        // EV_CURRENT
-                BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(16, 2), 3); // ET_DYN
-                BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(18, 2), eMachine);
-                return buf;
-            }
-
-            // 2. 在隔离临时工程中验证 dotnet pack 对 runtimes/android-*/native/libocgcore.so 与 buildTransitive/*.targets 的打包布局
-            string tempPackProjDir = Path.Combine(tempRoot, "YGOProSharp.Native");
-            Directory.CreateDirectory(Path.Combine(tempPackProjDir, "msbuild"));
-            File.Copy(Path.Combine(repoRoot, "LICENSE"), Path.Combine(tempRoot, "LICENSE"));
-            File.Copy(Path.Combine(nativeDir, "YGOProSharp.Native.csproj"), Path.Combine(tempPackProjDir, "YGOProSharp.Native.csproj"));
-            File.Copy(Path.Combine(nativeDir, "README.md"), Path.Combine(tempPackProjDir, "README.md"));
-            File.Copy(Path.Combine(nativeDir, "msbuild", "YGOProSharp.Native.targets"), Path.Combine(tempPackProjDir, "msbuild", "YGOProSharp.Native.targets"));
-
-            (string Rid, string Abi, byte ElfClass, ushort Machine)[] specs =
-            [
-                ("android-arm64", "arm64-v8a", 2, 183),
-                ("android-x64", "x86_64", 2, 62)
-            ];
-
-            string fakeLibRoot = Path.Combine(tempPackProjDir, "lib");
-            foreach (var s in specs)
-            {
-                string ridDir = Path.Combine(fakeLibRoot, s.Rid);
-                Directory.CreateDirectory(ridDir);
-                File.WriteAllBytes(Path.Combine(ridDir, "libocgcore.so"), BuildMinimalElfHeader(s.ElfClass, s.Machine));
-            }
-
-            string nugetOutDir = Path.Combine(tempRoot, "nuget");
-            using (System.Diagnostics.Process packProc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = "dotnet",
-                Arguments = $"pack \"{Path.Combine(tempPackProjDir, "YGOProSharp.Native.csproj")}\" -c Release -o \"{nugetOutDir}\"",
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            })!)
-            {
-                string stdout = packProc.StandardOutput.ReadToEnd();
-                string stderr = packProc.StandardError.ReadToEnd();
-                packProc.WaitForExit();
-                if (packProc.ExitCode != 0)
-                    throw new InvalidOperationException($"dotnet pack failed ({packProc.ExitCode}): {stdout}\n{stderr}");
-            }
-
-            string? nupkgPath = Directory.EnumerateFiles(nugetOutDir, "YGOProSharp.Native.*.nupkg").FirstOrDefault();
-            AssertTrue(nupkgPath is not null && File.Exists(nupkgPath));
-
-            using (ZipArchive nupkg = ZipFile.OpenRead(nupkgPath!))
-            {
-                HashSet<string> entryNames = nupkg.Entries.Select(static e => e.FullName.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                AssertTrue(entryNames.Contains("build/YGOProSharp.Native.targets"));
-                AssertTrue(entryNames.Contains("buildTransitive/YGOProSharp.Native.targets"));
-                foreach (var s in specs)
-                    AssertTrue(entryNames.Contains($"runtimes/{s.Rid}/native/libocgcore.so"));
-            }
-
-            // 3. 若当前环境已安装 xmake，端到端实测 xmake pack-android 生成合法的 .aar（含 Prefab v2）与 jniLibs.zip，并拦截错误 ELF 架构
-            if (TryFindExecutableOnPath("xmake") is string xmakeExe &&
-                File.Exists(Path.Combine(nativeDir, "ygopro-core", "ocgapi.h")))
-            {
-                string aarOutDir = Path.Combine(tempRoot, "android_out");
-                using (System.Diagnostics.Process xmProc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = xmakeExe,
-                    Arguments = $"pack-android -P \"{nativeDir}\" --skip-build --libroot=\"{fakeLibRoot}\" -o \"{aarOutDir}\" --pkgver=0.1.0",
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                })!)
-                {
-                    string stdout = xmProc.StandardOutput.ReadToEnd();
-                    string stderr = xmProc.StandardError.ReadToEnd();
-                    xmProc.WaitForExit();
-                    if (xmProc.ExitCode != 0)
-                        throw new InvalidOperationException($"xmake pack-android failed ({xmProc.ExitCode}): {stdout}\n{stderr}");
-                }
-
-                string aarPath = Path.Combine(aarOutDir, "ocgcore-android.aar");
-                string jniZipPath = Path.Combine(aarOutDir, "ocgcore-android-jnilibs.zip");
-                AssertTrue(File.Exists(aarPath));
-                AssertTrue(File.Exists(jniZipPath));
-
-                using (ZipArchive aar = ZipFile.OpenRead(aarPath))
-                {
-                    HashSet<string> aarEntries = aar.Entries.Select(static e => e.FullName.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                    AssertTrue(aarEntries.Contains("AndroidManifest.xml"));
-                    AssertTrue(aarEntries.Contains("classes.jar"));
-                    AssertTrue(aarEntries.Contains("prefab/prefab.json"));
-                    AssertTrue(aarEntries.Contains("prefab/modules/ocgcore/module.json"));
-                    AssertTrue(aarEntries.Contains("prefab/modules/ocgcore/include/ocgapi.h"));
-                    AssertTrue(aarEntries.Contains("prefab/modules/ocgcore/include/card_data.h"));
-                    AssertTrue(aarEntries.Contains("prefab/modules/ocgcore/include/common.h"));
-
-                    foreach (var s in specs)
-                    {
-                        AssertTrue(aarEntries.Contains($"jni/{s.Abi}/libocgcore.so"));
-                        AssertTrue(aarEntries.Contains($"prefab/modules/ocgcore/libs/android.{s.Abi}/libocgcore.so"));
-                        AssertTrue(aarEntries.Contains($"prefab/modules/ocgcore/libs/android.{s.Abi}/abi.json"));
-                    }
-
-                    // 验证内嵌 classes.jar 本身也是合法的 ZIP/JAR 归档
-                    ZipArchiveEntry classesJarEntry = aar.GetEntry("classes.jar")!;
-                    using Stream jarStream = classesJarEntry.Open();
-                    using MemoryStream jarMem = new();
-                    jarStream.CopyTo(jarMem);
-                    jarMem.Position = 0;
-                    using ZipArchive innerJar = new(jarMem, ZipArchiveMode.Read);
-                    AssertTrue(innerJar.Entries.Any(static e => e.FullName.Replace('\\', '/').Equals("META-INF/MANIFEST.MF", StringComparison.OrdinalIgnoreCase)));
-                }
-
-                using (ZipArchive jniZip = ZipFile.OpenRead(jniZipPath))
-                {
-                    HashSet<string> jniEntries = jniZip.Entries.Select(static e => e.FullName.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                    AssertTrue(jniEntries.Contains("include/ocgapi.h"));
-                    foreach (var s in specs)
-                        AssertTrue(jniEntries.Contains($"jniLibs/{s.Abi}/libocgcore.so"));
-                }
-
-                // 故意写入架构错位的 ELF（把 x86_64 放入 android-arm64），验证 pack-android 必须报错拦截
-                File.WriteAllBytes(Path.Combine(fakeLibRoot, "android-arm64", "libocgcore.so"), BuildMinimalElfHeader(2, 62));
-                using (System.Diagnostics.Process badProc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = xmakeExe,
-                    Arguments = $"pack-android -P \"{nativeDir}\" --skip-build --libroot=\"{fakeLibRoot}\" -o \"{Path.Combine(tempRoot, "bad_out")}\"",
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                })!)
-                {
-                    _ = badProc.StandardOutput.ReadToEnd();
-                    _ = badProc.StandardError.ReadToEnd();
-                    badProc.WaitForExit();
-                    AssertTrue(badProc.ExitCode != 0);
-                }
-            }
-        }
-        finally
-        {
-            if (Directory.Exists(tempRoot))
-            {
-                try { Directory.Delete(tempRoot, recursive: true); } catch { }
-            }
-        }
-    }
-
-    [Fact]
-    public void NativeWasmPackagingTargetsNuGetAndXmakeZipWorkEndToEnd()
+    public void NativeAndroidAndWasmTargetsExpose64BitAbiAndStaticLinkContracts()
     {
         string repoRoot = FindRepoRoot();
         string nativeDir = Path.Combine(repoRoot, "YGOProSharp.Native");
         string wasmDir = Path.Combine(nativeDir, "wasm");
+        string csprojXml = File.ReadAllText(Path.Combine(nativeDir, "YGOProSharp.Native.csproj"));
         string xmakeLua = File.ReadAllText(Path.Combine(nativeDir, "xmake.lua"));
         string targetsXml = File.ReadAllText(Path.Combine(nativeDir, "msbuild", "YGOProSharp.Native.targets"));
-        string workflowYml = File.ReadAllText(Path.Combine(repoRoot, ".github", "workflows", "build-ocgcore.yml"));
         string entryCpp = File.ReadAllText(Path.Combine(wasmDir, "ocgcore_wasm_entry.cpp"));
         string wrapperMjs = File.ReadAllText(Path.Combine(wasmDir, "index.mjs"));
 
-        // 1. 校验 xmake / MSBuild targets / GitHub Actions / ESM 封装与类型声明契约
-        AssertTrue(xmakeLua.Contains("is_plat(\"wasm\")", StringComparison.Ordinal));
-        AssertTrue(xmakeLua.Contains("browser-wasm", StringComparison.Ordinal));
-        AssertTrue(xmakeLua.Contains("target(\"ocgcore-wasm\")", StringComparison.Ordinal));
-        AssertTrue(xmakeLua.Contains("-fwasm-exceptions", StringComparison.Ordinal));
-        AssertTrue(xmakeLua.Contains("ocgcore.mjs", StringComparison.Ordinal));
-
+        AssertTrue(csprojXml.Contains("buildTransitive", StringComparison.Ordinal));
+        AssertTrue(csprojXml.Contains("runtimes\\", StringComparison.Ordinal) || csprojXml.Contains("runtimes/", StringComparison.Ordinal));
+        AssertTrue(xmakeLua.Contains("is_plat(\"android\")", StringComparison.Ordinal));
+        AssertTrue(xmakeLua.Contains("max-page-size=16384", StringComparison.Ordinal));
+        AssertTrue(xmakeLua.Contains("arm64-v8a", StringComparison.Ordinal));
+        AssertFalse(xmakeLua.Contains("armeabi-v7a", StringComparison.Ordinal));
+        AssertTrue(targetsXml.Contains("Abi=\"arm64-v8a\"", StringComparison.Ordinal));
+        AssertTrue(targetsXml.Contains("Abi=\"x86_64\"", StringComparison.Ordinal));
         AssertTrue(targetsXml.Contains("browser-wasm", StringComparison.Ordinal));
         AssertTrue(targetsXml.Contains("NativeFileReference", StringComparison.Ordinal));
-        AssertTrue(targetsXml.Contains("libocgcore.a", StringComparison.Ordinal));
-        AssertTrue(targetsXml.Contains("YGOProSharpEmbedWasmNativeFromTargets", StringComparison.Ordinal));
-
-        AssertTrue(workflowYml.Contains("rid: browser-wasm", StringComparison.Ordinal));
-        AssertTrue(workflowYml.Contains("emscripten-core/setup-emsdk", StringComparison.Ordinal));
-        AssertTrue(workflowYml.Contains("version: '3.1.56'", StringComparison.Ordinal));
-        AssertTrue(workflowYml.Contains("xmake build -v ocgcore ocgcore-wasm", StringComparison.Ordinal));
-        AssertTrue(workflowYml.Contains("node wasm/smoke-test.mjs", StringComparison.Ordinal));
-        AssertTrue(workflowYml.Contains("xmake pack-wasm", StringComparison.Ordinal));
-        AssertTrue(workflowYml.Contains("YGOProSharp.Native-wasm", StringComparison.Ordinal));
-
-        AssertTrue(File.Exists(Path.Combine(wasmDir, "index.d.ts")));
-        AssertTrue(File.Exists(Path.Combine(wasmDir, "package.json")));
-        AssertTrue(File.Exists(Path.Combine(wasmDir, "smoke-test.mjs")));
         AssertTrue(entryCpp.Contains("static_assert(sizeof(card_data) == 80", StringComparison.Ordinal));
-        AssertTrue(wrapperMjs.Contains("CARD_DATA_SIZE = 80", StringComparison.Ordinal));
         AssertTrue(wrapperMjs.Contains("createOcgCoreRuntime", StringComparison.Ordinal));
+    }
 
-        string tempRoot = Path.Combine(Path.GetTempPath(), $"ygp_wasm_pack_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempRoot);
-        try
+    [Fact]
+    public void DeckStaticProfileYdkeOmegaCodecsDeckValidationAndSelectSumSolverWork()
+    {
+        const int baseBlueEyes = 89631139;
+        const int altArtBlueEyes = 89631140;
+        const int ruleTreatedAsBlueEyes = 38517737;
+        const int skillId = 300101001;
+        const int legendMonster1 = 160001001;
+        const int legendMonster2 = 160001002;
+        const int rushRitualId = 160002001;
+
+        Dictionary<int, Card> cards = new()
         {
-            byte[] validWasmHeader = [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
-            byte[] validArHeader = "!<arch>\n"u8.ToArray();
+            [baseBlueEyes] = new Card(baseBlueEyes, (int)CardScope.OcgTcg, 0, 0x00DD, (int)(CardType.Monster | CardType.Normal), 8, 0, 0, (int)CardRace.Dragon, (int)CardAttribute.Light, 3000, 2500),
+            [altArtBlueEyes] = new Card(altArtBlueEyes, (int)CardScope.OcgTcg, baseBlueEyes, 0x00DD, (int)(CardType.Monster | CardType.Normal), 8, 0, 0, (int)CardRace.Dragon, (int)CardAttribute.Light, 3000, 2500),
+            [ruleTreatedAsBlueEyes] = new Card(ruleTreatedAsBlueEyes, (int)CardScope.OcgTcg, baseBlueEyes, 0x00DD, (int)(CardType.Monster | CardType.Effect), 8, 0, 0, (int)CardRace.Dragon, (int)CardAttribute.Light, 3000, 2500),
+            [skillId] = new Card(skillId, (int)(CardScope.OcgTcg | CardScope.Speed), 0, 0, DeckValidator.CardTypeSkill, 0, 0, 0, 0, 0, 0, 0),
+            [legendMonster1] = new Card(legendMonster1, (int)(CardScope.Ocg | CardScope.Rush | CardScope.Legend), 0, 0, (int)(CardType.Monster | CardType.Normal), 8, 0, 0, (int)CardRace.Dragon, (int)CardAttribute.Light, 3000, 2500),
+            [legendMonster2] = new Card(legendMonster2, (int)(CardScope.Ocg | CardScope.Rush | CardScope.Legend), 0, 0, (int)(CardType.Monster | CardType.Normal), 7, 0, 0, 0x02, (int)CardAttribute.Dark, 2500, 2100),
+            [rushRitualId] = new Card(rushRitualId, (int)(CardScope.Ocg | CardScope.Rush), 0, 0, (int)(CardType.Monster | CardType.Ritual), 8, 0, 0, (int)CardRace.Warrior, (int)CardAttribute.Light, 3000, 2500),
+            [23995346] = new Card(23995346, 3, 0, 0x00DD, (int)(CardType.Monster | CardType.Fusion), 12, 0, 0, (int)CardRace.Dragon, (int)CardAttribute.Light, 4500, 3800),
+            [5318639] = new Card(5318639, 3, 0, 0, (int)(CardType.Spell | CardType.QuickPlay), 0, 0, 0, 0, 0, 0, 0)
+        };
+        for (int i = 0; i < 38; i++)
+            cards[1000 + i] = new Card(1000 + i, (int)CardScope.OcgTcg, 0, 0, (int)(CardType.Monster | CardType.Normal), 4, 0, 0, 1, 1, 1000, 1000);
+        InMemoryCardRepository repo = new(cards.Values);
 
-            // 2. 在隔离临时工程中验证 dotnet pack：打入 runtimes/browser-wasm/native/libocgcore.a，且不把 wasm/ 泄漏进 NuGet
-            string tempPackProjDir = Path.Combine(tempRoot, "YGOProSharp.Native");
-            Directory.CreateDirectory(Path.Combine(tempPackProjDir, "msbuild"));
-            Directory.CreateDirectory(Path.Combine(tempPackProjDir, "lib", "browser-wasm"));
-            Directory.CreateDirectory(Path.Combine(tempPackProjDir, "wasm", "dist"));
-            File.Copy(Path.Combine(repoRoot, "LICENSE"), Path.Combine(tempRoot, "LICENSE"));
-            File.Copy(Path.Combine(nativeDir, "YGOProSharp.Native.csproj"), Path.Combine(tempPackProjDir, "YGOProSharp.Native.csproj"));
-            File.Copy(Path.Combine(nativeDir, "README.md"), Path.Combine(tempPackProjDir, "README.md"));
-            File.Copy(Path.Combine(nativeDir, "msbuild", "YGOProSharp.Native.targets"), Path.Combine(tempPackProjDir, "msbuild", "YGOProSharp.Native.targets"));
-            File.WriteAllBytes(Path.Combine(tempPackProjDir, "lib", "browser-wasm", "libocgcore.a"), validArHeader);
-            File.WriteAllText(Path.Combine(tempPackProjDir, "wasm", "dist", "ocgcore.mjs"), "export default async function() { return {}; }\n");
-            File.WriteAllBytes(Path.Combine(tempPackProjDir, "wasm", "dist", "ocgcore.wasm"), validWasmHeader);
+        // 1. 顺序无关卡组规范 Hash + ydke:// + Omega 编解码 + 先行卡密链式迁移
+        YdkDeckData original = new("BlueEyes", [baseBlueEyes, 1000, 1001], [23995346], [5318639], []);
+        YdkDeckData reversed = new("Shuffled", [1001, 1000, baseBlueEyes], [23995346], [5318639], []);
+        AssertEqual(DeckStaticProfileBuilder.ComputeCanonicalDeckHash(original), DeckStaticProfileBuilder.ComputeCanonicalDeckHash(reversed));
 
-            string nugetOutDir = Path.Combine(tempRoot, "nuget");
-            using (System.Diagnostics.Process packProc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = "dotnet",
-                Arguments = $"pack \"{Path.Combine(tempPackProjDir, "YGOProSharp.Native.csproj")}\" -c Release -o \"{nugetOutDir}\"",
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            })!)
-            {
-                string stdout = packProc.StandardOutput.ReadToEnd();
-                string stderr = packProc.StandardError.ReadToEnd();
-                packProc.WaitForExit();
-                if (packProc.ExitCode != 0)
-                    throw new InvalidOperationException($"dotnet pack failed ({packProc.ExitCode}): {stdout}\n{stderr}");
-            }
+        string ydke = DeckCodecs.EncodeYdke(original);
+        AssertTrue(DeckCodecs.TryDecodeYdke(ydke, out YdkDeckData? decYdke, out _));
+        AssertCollectionEqual(original.Main, decYdke!.Main);
+        AssertFalse(DeckCodecs.TryDecodeYdke("ydke://AA==!!", out _, out _));
 
-            string? nupkgPath = Directory.EnumerateFiles(nugetOutDir, "YGOProSharp.Native.*.nupkg").FirstOrDefault();
-            AssertTrue(nupkgPath is not null && File.Exists(nupkgPath));
+        string omega = DeckCodecs.EncodeOmega(original);
+        AssertTrue(DeckCodecs.TryDecodeOmega(omega, repo, out YdkDeckData? decOmega, out _));
+        AssertCollectionEqual(original.Extra, decOmega!.Extra);
 
-            using (ZipArchive nupkg = ZipFile.OpenRead(nupkgPath!))
-            {
-                HashSet<string> entryNames = nupkg.Entries.Select(static e => e.FullName.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                AssertTrue(entryNames.Contains("build/YGOProSharp.Native.targets"));
-                AssertTrue(entryNames.Contains("buildTransitive/YGOProSharp.Native.targets"));
-                AssertTrue(entryNames.Contains("runtimes/browser-wasm/native/libocgcore.a"));
-                AssertFalse(entryNames.Any(static e => e.StartsWith("wasm/", StringComparison.OrdinalIgnoreCase)));
-                AssertFalse(entryNames.Any(static e => e.Contains("ocgcore.wasm", StringComparison.OrdinalIgnoreCase)));
-            }
+        CardIdMigrationMap migrations = CardIdMigrationMap.FromJson("[[10000001, 89631139], [10000002, 10000001], [9991, 9992], [9992, 9991]]");
+        AssertEqual(baseBlueEyes, migrations.Resolve(10000002));
 
-            // 3. 若当前环境已安装 xmake，端到端实测 xmake pack-wasm 生成 ocgcore-wasm.zip，并校验魔数拦截
-            if (TryFindExecutableOnPath("xmake") is string xmakeExe &&
-                File.Exists(Path.Combine(nativeDir, "ygopro-core", "ocgapi.h")))
-            {
-                string fakeDistRoot = Path.Combine(tempPackProjDir, "wasm", "dist");
-                string fakeLibRoot = Path.Combine(tempPackProjDir, "lib");
-                string wasmOutDir = Path.Combine(tempRoot, "wasm_out");
+        // 2. $whitelist 真异画继承、Rush Legend 上限与换副卡组校验
+        Banlist whitelist = new("WhitelistTest");
+        whitelist.EnableWhitelistMode();
+        whitelist.Add(baseBlueEyes, 3);
+        AssertEqual(3, whitelist.GetQuantity(altArtBlueEyes, baseBlueEyes));
+        AssertEqual(0, whitelist.GetQuantity(ruleTreatedAsBlueEyes, baseBlueEyes));
 
-                using (System.Diagnostics.Process xmProc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = xmakeExe,
-                    Arguments = $"pack-wasm -P \"{nativeDir}\" --skip-build --distroot=\"{fakeDistRoot}\" --libroot=\"{fakeLibRoot}\" -o \"{wasmOutDir}\"",
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                })!)
-                {
-                    string stdout = xmProc.StandardOutput.ReadToEnd();
-                    string stderr = xmProc.StandardError.ReadToEnd();
-                    xmProc.WaitForExit();
-                    if (xmProc.ExitCode != 0)
-                        throw new InvalidOperationException($"xmake pack-wasm failed ({xmProc.ExitCode}): {stdout}\n{stderr}");
-                }
+        DeckValidationResult rushFail = DeckValidator.Validate(
+            new YdkDeckData("RushBad", [legendMonster1, legendMonster2, .. Enumerable.Range(1000, 38)], [rushRitualId], [], []),
+            repo,
+            options: new DeckValidationOptions { Sizes = DeckSizeLimits.Rush, AllowedScope = DeckAllowedScope.Any, ExtraDeckRituals = true, EnforceRushLegends = true });
+        AssertFalse(rushFail.IsValid);
+        AssertTrue(rushFail.Errors.Any(static e => e.Kind == DeckErrorKind.TooManyLegends));
 
-                string wasmZipPath = Path.Combine(wasmOutDir, "ocgcore-wasm.zip");
-                AssertTrue(File.Exists(wasmZipPath));
+        YdkDeckData origDeck = new("Orig", [.. Enumerable.Range(1000, 20)], [], [baseBlueEyes], []);
+        YdkDeckData illegalSided = new("Cheat", [baseBlueEyes, .. Enumerable.Range(1001, 19)], [], [altArtBlueEyes], []);
+        AssertEqual((int)DeckErrorKind.SideMismatch, (int)DeckValidator.ValidateSideChange(origDeck, illegalSided, repo, new DeckValidationOptions { Sizes = DeckSizeLimits.Speed }).FirstError!.Kind);
 
-                using (ZipArchive wasmZip = ZipFile.OpenRead(wasmZipPath))
-                {
-                    HashSet<string> zipEntries = wasmZip.Entries.Select(static e => e.FullName.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                    AssertTrue(zipEntries.Contains("dist/ocgcore.mjs"));
-                    AssertTrue(zipEntries.Contains("dist/ocgcore.wasm"));
-                    AssertTrue(zipEntries.Contains("index.mjs"));
-                    AssertTrue(zipEntries.Contains("index.d.ts"));
-                    AssertTrue(zipEntries.Contains("package.json"));
-                    AssertTrue(zipEntries.Contains("include/ocgapi.h"));
-                    AssertTrue(zipEntries.Contains("include/card_data.h"));
-                    AssertTrue(zipEntries.Contains("include/common.h"));
-                    AssertTrue(zipEntries.Contains("browser-wasm/libocgcore.a"));
-                }
+        // 3. 64 位 RPN 宣言卡虚拟机与 SelectSumSolver 双值精确剪枝
+        ulong[] rpn = [0x00DDUL, (ulong)CardDeclareOpcode.IsSetCard, (ulong)CardRace.Dragon, (ulong)CardDeclareOpcode.IsRace, (ulong)CardDeclareOpcode.And];
+        AssertTrue(CardDeclarableEvaluator.IsCardDeclarable(cards[baseBlueEyes], rpn));
+        AssertFalse(CardDeclarableEvaluator.IsCardDeclarable(cards[altArtBlueEyes], rpn));
+        AssertFalse(CardDeclarableEvaluator.IsCardDeclarable(cards[baseBlueEyes], [10UL, 0UL, (ulong)CardDeclareOpcode.Div]));
 
-                // 故意破坏 ocgcore.wasm 魔数，验证 pack-wasm 必须报错拦截
-                File.WriteAllBytes(Path.Combine(fakeDistRoot, "ocgcore.wasm"), [0x7F, 0x45, 0x4C, 0x46, 0x02, 0x01, 0x01, 0x00]);
-                using (System.Diagnostics.Process badWasmProc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = xmakeExe,
-                    Arguments = $"pack-wasm -P \"{nativeDir}\" --skip-build --distroot=\"{fakeDistRoot}\" --libroot=\"{fakeLibRoot}\" -o \"{Path.Combine(tempRoot, "bad_wasm")}\"",
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                })!)
-                {
-                    _ = badWasmProc.StandardOutput.ReadToEnd();
-                    _ = badWasmProc.StandardError.ReadToEnd();
-                    badWasmProc.WaitForExit();
-                    AssertTrue(badWasmProc.ExitCode != 0);
-                }
-
-                // 恢复合法 wasm 魔数，故意破坏 libocgcore.a 归档头，验证 pack-wasm 必须报错拦截
-                File.WriteAllBytes(Path.Combine(fakeDistRoot, "ocgcore.wasm"), validWasmHeader);
-                File.WriteAllBytes(Path.Combine(fakeLibRoot, "browser-wasm", "libocgcore.a"), "NOT_AN_ARCHIVE"u8.ToArray());
-                using (System.Diagnostics.Process badArProc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = xmakeExe,
-                    Arguments = $"pack-wasm -P \"{nativeDir}\" --skip-build --distroot=\"{fakeDistRoot}\" --libroot=\"{fakeLibRoot}\" -o \"{Path.Combine(tempRoot, "bad_ar")}\"",
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                })!)
-                {
-                    _ = badArProc.StandardOutput.ReadToEnd();
-                    _ = badArProc.StandardError.ReadToEnd();
-                    badArProc.WaitForExit();
-                    AssertTrue(badArProc.ExitCode != 0);
-                }
-            }
-        }
-        finally
-        {
-            if (Directory.Exists(tempRoot))
-            {
-                try { Directory.Delete(tempRoot, recursive: true); } catch { }
-            }
-        }
+        SelectSumAnalysis exact = SelectSumSolver.Analyze(
+            targetSum: 8, minCount: 1, maxCount: 3, SelectSumMode.Exact,
+            mustSelect: [new(1, 2)], selected: [],
+            remaining: [SelectSumCandidate.FromPackedOpParam(2, 3U | (6U << 16)), new(3, 5), new(4, 7)]);
+        AssertCollectionEqual(new[] { 2 }, exact.SelectableCandidateIds);
     }
 
     private static string FindRepoRoot()

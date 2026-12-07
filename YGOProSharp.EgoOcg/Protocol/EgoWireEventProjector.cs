@@ -225,7 +225,11 @@ public sealed class EgoWireEventProjector(EgoMessageBuffer buffer)
             case EgoOptionPrompt option:
                 uint[] descs = new uint[option.Options.Count];
                 for (int i = 0; i < descs.Length; i++)
-                    descs[i] = (uint)(i + 1);
+                {
+                    descs[i] = uint.TryParse(option.Options[i], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out uint rawDesc)
+                        ? rawDesc
+                        : (uint)(i + 1);
+                }
                 buffer.WriteSelectOption(option.Player, descs);
                 break;
 

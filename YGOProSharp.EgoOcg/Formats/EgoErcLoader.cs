@@ -5,8 +5,8 @@ using YGOProSharp.EgoOcg.Core;
 using EraScript;
 using EraScript.CodeGen;
 using EraScript.Diagnostics;
-using EraScript.Runtime;
 using EraScript.Runtime.Abstractions;
+using EraScript.Runtime.NLua;
 using EraScript.Semantics;
 #endif
 
@@ -40,7 +40,7 @@ public static class EgoErcLoader
         HostTypeCatalog catalog = HostTypeCatalog.CreateStandalone()
             .RegisterConfigKind(RegisteredConfigKinds);
 
-        using LuaCSharpBackend backend = new(LuaTarget.Lua52);
+        using NLuaBackend backend = new(LuaTarget.Lua54);
         using EraEngine engine = new EraEngine(backend, catalog).UseCoreStd();
         engine.Compiler.DiagnosticOptions.EnableLuaCompatHints = false;
 

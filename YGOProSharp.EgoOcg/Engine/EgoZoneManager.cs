@@ -145,6 +145,8 @@ internal sealed class EgoZoneManager(EgoDuel duel)
         bool leftField = wasOnField && !willBeOnField;
 
         RemoveCardFromCurrentLocation(card);
+        if (oldLocation != 0)
+            card.InvalidateEffectRelations();
 
         card.PreviousController = oldController;
         card.PreviousLocation = oldLocation;
@@ -221,8 +223,17 @@ internal sealed class EgoZoneManager(EgoDuel duel)
         }
 
         PlaceCardInternal(card, newController, newLocation, newSequence, normalizedPos, toDeckBottom);
+        if (!wasOnField && willBeOnField)
+            card.FieldBaseController = newController;
+        else if (leftField)
+            card.FieldBaseController = card.Owner;
         card.IsInPendulumZone = toPendulumZone && card.Location == CardLocation.SpellZone;
         duel.EmitEvent(new EgoCardMovedEvent(card, prevInfoLoc, card.GetInfoLocation(), reason));
+
+        if (oldLocation == CardLocation.Grave && newLocation != CardLocation.Grave)
+            duel.EventBus.Raise(EgoEffectCode.EventLeaveGrave, oldController, card, reason);
+        else if (oldLocation is CardLocation.Deck or CardLocation.Extra && newLocation != oldLocation)
+            duel.EventBus.Raise(EgoEffectCode.EventLeaveDeck, oldController, card, reason);
 
         // 若超量怪兽离场，残留超量素材按规则送墓
         if (leftField && card.XyzMaterials.Count > 0)
@@ -245,6 +256,69 @@ internal sealed class EgoZoneManager(EgoDuel duel)
                     duel.Destroy(eq, EgoReason.Rule | EgoReason.LostTarget);
             }
         }
+    }
+
+    /// <summary>
+    /// 对齐 <c>ygopro-core/operations.cpp</c>：衍生物（Token）离开场上时直接从决斗中消灭，绝不进入手牌/卡组/墓地/除外/额外卡组。
+    /// </summary>
+    public int EvaporateToken(EgoCard token, EgoReason reason)
+    {
+        if (token is null)
+            return 0;
+
+        bool wasOnField = token.IsOnField;
+        uint prevInfoLoc = token.GetInfoLocation();
+        int oldController = token.Controller;
+        CardLocation oldLocation = token.Location;
+        int oldSequence = token.Sequence;
+        CardPosition oldPosition = token.Position;
+
+        List<EgoCard>? detachedEquips = null;
+        if (wasOnField)
+        {
+            if (token.EquipTarget is { } equippedMon)
+            {
+                token.PreviousEquipTarget = equippedMon;
+                equippedMon.EquipCards.Remove(token);
+                token.EquipTarget = null;
+            }
+            if (token.EquipCards.Count > 0)
+            {
+                detachedEquips = [.. token.EquipCards];
+                token.EquipCards.Clear();
+                for (int i = 0; i < detachedEquips.Count; i++)
+                {
+                    detachedEquips[i].PreviousEquipTarget = token;
+                    detachedEquips[i].EquipTarget = null;
+                }
+            }
+            token.ClearAllCardTargets();
+        }
+
+        RemoveCardFromCurrentLocation(token);
+        token.InvalidateEffectRelations();
+        token.PreviousController = oldController;
+        token.PreviousLocation = oldLocation;
+        token.PreviousSequence = oldSequence;
+        token.PreviousPosition = oldPosition;
+        token.Location = 0;
+        token.Sequence = 0;
+        token.Reason = reason;
+
+        if (oldLocation != 0)
+            duel.EmitEvent(new EgoCardMovedEvent(token, prevInfoLoc, 0U, reason));
+        if (wasOnField)
+            duel.EventBus.Raise(EgoEffectCode.EventLeaveField, token.Owner, token, reason);
+
+        if (detachedEquips is not null && (duel.Flags & EgoDuelFlags.EquipNotSentIfMissingTarget) == 0)
+        {
+            for (int i = 0; i < detachedEquips.Count; i++)
+            {
+                if (detachedEquips[i].IsOnField)
+                    duel.Destroy(detachedEquips[i], EgoReason.Rule | EgoReason.LostTarget);
+            }
+        }
+        return 1;
     }
 
     public void RemoveCardFromCurrentLocation(EgoCard card)
@@ -397,111 +471,13 @@ internal sealed class EgoZoneManager(EgoDuel duel)
     }
 
     public int QueryCard(int player, CardLocation location, int sequence, Span<byte> destination, uint queryFlag) =>
-        WriteSlotQuery(GetCardAt(player, location, sequence), destination, queryFlag);
+        YGOProSharp.EgoOcg.Protocol.EgoQuerySerializer.WriteSlotQuery(GetCardAt(player, location, sequence), destination, queryFlag);
 
-    public int QueryFieldCard(int player, CardLocation location, Span<byte> destination, uint queryFlag)
-    {
-        if ((uint)player > 1U)
-            return 0;
+    public int QueryFieldCard(int player, CardLocation location, Span<byte> destination, uint queryFlag) =>
+        YGOProSharp.EgoOcg.Protocol.EgoQuerySerializer.QueryFieldCard(duel, player, location, destination, queryFlag);
 
-        EgoPlayerField field = duel.Players[player];
-        int offset = 0;
-
-        if (location == CardLocation.MonsterZone)
-        {
-            for (int i = 0; i < field.MonsterZones.Length; i++)
-                offset += WriteSlotQuery(field.MonsterZones[i], destination[offset..], queryFlag);
-            return offset;
-        }
-
-        if (location == CardLocation.SpellZone)
-        {
-            for (int i = 0; i < field.SpellZones.Length; i++)
-                offset += WriteSlotQuery(field.SpellZones[i], destination[offset..], queryFlag);
-            return offset;
-        }
-
-        List<EgoCard>? list = field.GetCardList(location);
-        if (list is null)
-            return 0;
-
-        for (int i = 0; i < list.Count; i++)
-            offset += list[i].WriteQueryInfos(destination[offset..], queryFlag);
-        return offset;
-    }
-
-    public int QueryFieldInfo(Span<byte> destination)
-    {
-        int offset = 0;
-        destination[offset++] = (byte)GameMessage.ReloadField;
-        destination[offset++] = (byte)duel.MasterRule;
-
-        for (int p = 0; p < 2; p++)
-        {
-            EgoPlayerField field = duel.Players[p];
-            BinaryPrimitives.WriteInt32LittleEndian(destination.Slice(offset, 4), field.LifePoints);
-            offset += 4;
-
-            for (int m = 0; m < EgoPlayerField.MonsterZoneCount; m++)
-            {
-                if (field.MonsterZones[m] is { } mc)
-                {
-                    destination[offset++] = 1;
-                    destination[offset++] = (byte)mc.Position;
-                    destination[offset++] = (byte)mc.XyzMaterials.Count;
-                }
-                else
-                {
-                    destination[offset++] = 0;
-                }
-            }
-
-            for (int s = 0; s < EgoPlayerField.SpellZoneCount; s++)
-            {
-                if (field.SpellZones[s] is { } sc)
-                {
-                    destination[offset++] = 1;
-                    destination[offset++] = (byte)sc.Position;
-                }
-                else
-                {
-                    destination[offset++] = 0;
-                }
-            }
-
-            int extraPendulumCount = 0;
-            for (int i = 0; i < field.Extra.Count; i++)
-            {
-                if (field.Extra[i].IsFaceUp)
-                    extraPendulumCount++;
-            }
-
-            destination[offset++] = (byte)Math.Min(255, field.MainDeck.Count);
-            destination[offset++] = (byte)Math.Min(255, field.Hand.Count);
-            destination[offset++] = (byte)Math.Min(255, field.Grave.Count);
-            destination[offset++] = (byte)Math.Min(255, field.Removed.Count);
-            destination[offset++] = (byte)Math.Min(255, field.Extra.Count);
-            destination[offset++] = (byte)Math.Min(255, extraPendulumCount);
-        }
-
-        IReadOnlyList<EgoChainLink> chain = duel.CurrentChain;
-        destination[offset++] = (byte)chain.Count;
-        for (int i = 0; i < chain.Count; i++)
-        {
-            EgoChainLink link = chain[i];
-            BinaryPrimitives.WriteUInt32LittleEndian(destination.Slice(offset, 4), link.TriggerCode != 0 ? link.TriggerCode : link.Handler.Code);
-            offset += 4;
-            BinaryPrimitives.WriteUInt32LittleEndian(destination.Slice(offset, 4), link.Handler.GetInfoLocation());
-            offset += 4;
-            destination[offset++] = (byte)link.TriggerController;
-            destination[offset++] = (byte)link.TriggerLocation;
-            destination[offset++] = (byte)link.TriggerSequence;
-            BinaryPrimitives.WriteUInt32LittleEndian(destination.Slice(offset, 4), link.Effect.Description);
-            offset += 4;
-        }
-
-        return offset;
-    }
+    public int QueryFieldInfo(Span<byte> destination) =>
+        YGOProSharp.EgoOcg.Protocol.EgoQuerySerializer.QueryFieldInfo(duel, destination);
 
     // ==================== 纵列、连接箭头与 EMZ 空间拓扑（参考 EDOPro card.cpp / field.cpp） ====================
 
@@ -1001,15 +977,5 @@ internal sealed class EgoZoneManager(EgoDuel duel)
                     AddIfMatch(m.XyzMaterials[i]);
             }
         }
-    }
-
-    private static int WriteSlotQuery(EgoCard? card, Span<byte> destination, uint queryFlag)
-    {
-        if (card is null)
-        {
-            BinaryPrimitives.WriteInt32LittleEndian(destination, EmptyQueryLength);
-            return EmptyQueryLength;
-        }
-        return card.WriteQueryInfos(destination, queryFlag);
     }
 }

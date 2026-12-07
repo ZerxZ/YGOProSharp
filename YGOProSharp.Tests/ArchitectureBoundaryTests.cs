@@ -6,11 +6,16 @@ public sealed class ArchitectureBoundaryTests
     public void ProjectBoundariesKeepNativeInteropOutOfCore()
     {
         string root = FindRepositoryRoot();
-        string coreProject = Path.Combine(root, "YGOProSharp.Core");
+        string[] pureManagedProjects =
+        [
+            Path.Combine(root, "YGOProSharp.Core"),
+            Path.Combine(root, "YGOProSharp.EgoOcg")
+        ];
         string abstractionsProject = Path.Combine(root, "YGOProSharp.Abstractions", "YGOProSharp.Abstractions.csproj");
 
-        string[] forbiddenCoreTokens = ["LibraryImport", "DllImport", "SafeHandle", "byte*", "OcgCoreImports"];
-        foreach (string file in Directory.EnumerateFiles(coreProject, "*.cs", SearchOption.AllDirectories)
+        string[] forbiddenCoreTokens = ["LibraryImport", "DllImport", "SafeHandle", "byte*", "OcgCoreImports", "IntPtr"];
+        foreach (string file in pureManagedProjects
+                     .SelectMany(static dir => Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories))
                      .Where(IsRepositorySourcePath))
         {
             string text = File.ReadAllText(file);
@@ -66,8 +71,7 @@ public sealed class ArchitectureBoundaryTests
         }
 
         string[] forbiddenStaticLookups = ["Card." + "Get(", "NamedCard." + "Get("];
-        foreach (string file in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
-                     .Where(IsRepositorySourcePath))
+        foreach (string file in EnumerateRepositoryCSharpFiles(root))
         {
             string text = File.ReadAllText(file);
             foreach (string token in forbiddenStaticLookups)
@@ -175,8 +179,7 @@ public sealed class ArchitectureBoundaryTests
             consoleErrorPrefix + "Write("
         ];
 
-        foreach (string file in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
-                     .Where(IsRepositorySourcePath))
+        foreach (string file in EnumerateRepositoryCSharpFiles(root))
         {
             string text = File.ReadAllText(file);
             foreach (string forbiddenWrite in forbiddenWrites)
@@ -194,6 +197,7 @@ public sealed class ArchitectureBoundaryTests
         string[] businessProjects =
         [
             Path.Combine(root, "YGOProSharp.Core"),
+            Path.Combine(root, "YGOProSharp.EgoOcg"),
             Path.Combine(root, "YGOProSharp.Protocol"),
             Path.Combine(root, "YGOProSharp.Server")
         ];
@@ -230,12 +234,20 @@ public sealed class ArchitectureBoundaryTests
             Path.Combine(root, "YGOProSharp.Abstractions", "YGOProSharp.Abstractions.csproj"),
             Path.Combine(root, "YGOProSharp.WindBot", "YGOProSharp.WindBot.csproj")
         ];
-        string[] forbiddenLuaPackages = ["XLua", "NLua", "MoonSharp", "KeraLua", "LuaCSharp", "Lua.CSharp", "SLua", "ToLua"];
+        string[] forbiddenLuaPackages = ["XLua", "NLua", "NuLua", "MoonSharp", "KeraLua", "LuaCSharp", "Lua.CSharp", "SLua", "ToLua"];
 
         foreach (string projectFile in projectFiles)
         {
             string xml = File.ReadAllText(projectFile);
             AssertDoesNotContainAny(xml, forbiddenLuaPackages, Path.GetRelativePath(root, projectFile));
+        }
+
+        // 全仓托管 Lua 运行时统一收敛为 NLua（禁止混用 LuaCSharp / NuLua / MoonSharp 等非移动端或异构后端）
+        string[] forbiddenNonNLuaRuntimes = ["LuaCSharp", "Lua.CSharp", "NuLua", "MoonSharp", "XLua", "SLua", "ToLua", "EraScript.Runtime.csproj"];
+        foreach (string csproj in EnumerateRepositoryCsprojFiles(root))
+        {
+            string xml = File.ReadAllText(csproj);
+            AssertDoesNotContainAny(xml, forbiddenNonNLuaRuntimes, Path.GetRelativePath(root, csproj));
         }
     }
 
@@ -247,6 +259,7 @@ public sealed class ArchitectureBoundaryTests
         [
             Path.Combine(root, "YGOProSharp.Abstractions"),
             Path.Combine(root, "YGOProSharp.Core"),
+            Path.Combine(root, "YGOProSharp.EgoOcg"),
             Path.Combine(root, "YGOProSharp.Protocol"),
             Path.Combine(root, "YGOProSharp.NativeApi"),
             Path.Combine(root, "YGOProSharp.Server"),
@@ -295,8 +308,7 @@ public sealed class ArchitectureBoundaryTests
             "PackageReference Include=\"Microsoft.SemanticKernel",
             "PackageReference Include=\"Microsoft.Extensions.AI.OpenAI"
         ];
-        foreach (string csproj in Directory.EnumerateFiles(root, "*.csproj", SearchOption.AllDirectories)
-                     .Where(IsRepositorySourcePath))
+        foreach (string csproj in EnumerateRepositoryCsprojFiles(root))
         {
             string xml = File.ReadAllText(csproj);
             AssertDoesNotContainAny(xml, forbiddenLlmSdkTokens, Path.GetRelativePath(root, csproj));

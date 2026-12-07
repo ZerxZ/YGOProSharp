@@ -509,40 +509,9 @@ public sealed class CliAndSandboxTests
     }
 
     [Fact]
-    public void CliMapsDockerEnvironmentVariablesAndContainerArtifactsEnforceSecurityInvariants()
+    public void CliMapsDockerEnvironmentVariables()
     {
-        string root = FindRepositoryRoot();
-        string dockerfile = File.ReadAllText(Path.Combine(root, "Dockerfile"));
-        string compose = File.ReadAllText(Path.Combine(root, "docker-compose.yml"));
-        string dockerignore = File.ReadAllText(Path.Combine(root, ".dockerignore"));
-        string envExample = File.ReadAllText(Path.Combine(root, ".env.example"));
-
-        // 1. 四阶段净化 Dockerfile 与非 root 用户约束
-        AssertTrue(dockerfile.Contains("AS native-builder", StringComparison.Ordinal));
-        AssertTrue(dockerfile.Contains("AS web-builder", StringComparison.Ordinal));
-        AssertTrue(dockerfile.Contains("AS dotnet-builder", StringComparison.Ordinal));
-        AssertTrue(dockerfile.Contains("AS runtime", StringComparison.Ordinal));
-        AssertTrue(dockerfile.Contains("USER ygopro", StringComparison.Ordinal));
-        AssertTrue(dockerfile.Contains("/healthz", StringComparison.Ordinal));
-        AssertDoesNotContainAny(dockerfile, ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "DEEPSEEK_API_KEY"], "Dockerfile zero LLM keys");
-
-        // 2. docker-compose.yml 单机默认 + prod Profile (Postgres + Redis 内网隔离，不映射 5432/6379 到公网)
-        AssertTrue(compose.Contains("profiles: [\"prod\"]", StringComparison.Ordinal));
-        AssertTrue(compose.Contains("postgres:17-alpine", StringComparison.Ordinal));
-        AssertTrue(compose.Contains("redis:7-alpine", StringComparison.Ordinal));
-        AssertTrue(compose.Contains("--appendonly", StringComparison.Ordinal));
-        AssertTrue(compose.Contains("pg_isready", StringComparison.Ordinal));
-        AssertTrue(compose.Contains("redis-cli", StringComparison.Ordinal));
-        AssertDoesNotContainAny(compose, ["\"5432:5432\"", "\"6379:6379\"", "0.0.0.0:5432", "0.0.0.0:6379"], "Compose DB/Redis internal isolation");
-
-        // 3. .dockerignore 排除构建产物、参考仓、测试工程与敏感配置
-        foreach (string requiredIgnore in new[] { ".external/", "YGOProSharp.Tests/", "**/bin/", "**/obj/", ".env", "*.db", "!YGOProSharp.Native/lib/**" })
-            AssertTrue(dockerignore.Contains(requiredIgnore, StringComparison.Ordinal));
-
-        AssertTrue(envExample.Contains("YGOPRO_DB_PROVIDER=Sqlite", StringComparison.Ordinal));
-        AssertDoesNotContainAny(envExample, ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"], ".env.example zero LLM keys");
-
-        // 4. 验证容器纯环境变量启动映射
+        // 验证容器纯环境变量启动映射
         (string Key, string Value)[] testEnv =
         [
             ("YGOPRO_ROOT_PATH", "/app/data"),

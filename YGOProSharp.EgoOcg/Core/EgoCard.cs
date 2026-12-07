@@ -57,6 +57,8 @@ public sealed class EgoCard
 
     public int Owner { get; set; }
     public int Controller { get; set; }
+    /// <summary>怪兽进入场上时的基准控制者（坏兽/熔岩魔神等直接特召到对手场上时为对手玩家，心变到期后归还至该基准控制者）。</summary>
+    public int FieldBaseController { get; set; }
     public CardLocation Location { get; set; }
     public int Sequence { get; set; }
     public CardPosition Position { get; set; }
@@ -118,6 +120,8 @@ public sealed class EgoCard
     public Dictionary<ushort, int> CounterLimits { get; } = [];
     public Dictionary<EgoCard, EgoResetFlags> CardRelations { get; } = new(ReferenceEqualityComparer.Instance);
     public HashSet<EgoEffect> EffectRelations { get; } = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<EgoEffect, uint> _effectRelationGens = new(ReferenceEqualityComparer.Instance);
+    internal uint RelationGeneration { get; private set; } = 1;
     public List<EgoEffect> Effects { get; } = [];
     public List<EgoFlagEffect> FlagEffects { get; } = [];
     /// <summary>每张卡独立卡背/卡套元数据（对应 EDOPro <c>Card.Cover</c> / <c>QUERY_COVER</c>）。</summary>
@@ -125,6 +129,7 @@ public sealed class EgoCard
 
     private Dictionary<EgoAssumeProperty, ulong>? _assumeProps;
     private bool _evaluatingImmunity;
+    private bool _evaluatingDisabled;
 
     internal EgoCard(uint cardId, EgoCardData data, int owner, EgoCardKey? cardKey = null, string? displayName = null, EgoDuel? duel = null)
     {
@@ -134,6 +139,7 @@ public sealed class EgoCard
         DisplayName = displayName;
         Owner = owner;
         Controller = owner;
+        FieldBaseController = owner;
         Duel = duel;
     }
 
@@ -325,16 +331,46 @@ public sealed class EgoCard
     {
         get
         {
-            if ((Status & EgoCardStatus.Disabled) != 0)
-                return true;
-            foreach (EgoEffect eff in EnumerateAppliedEffects(
-                ignoreDisableCheck: true,
-                codeFilter: static c => c is EgoEffectCode.Disable or EgoEffectCode.DisableEffect))
+            if (_evaluatingDisabled)
+                return (Status & EgoCardStatus.Disabled) != 0;
+
+            _evaluatingDisabled = true;
+            try
             {
-                return true;
+                foreach (EgoEffect _ in EnumerateAppliedEffects(ignoreDisableCheck: true, exactCode: EgoEffectCode.CannotDisable))
+                    return false;
+
+                if ((Status & EgoCardStatus.Disabled) != 0)
+                    return true;
+                foreach (EgoEffect _ in EnumerateAppliedEffects(ignoreDisableCheck: true, exactCode: EgoEffectCode.Disable))
+                    return true;
+                foreach (EgoEffect _ in EnumerateAppliedEffects(ignoreDisableCheck: true, exactCode: EgoEffectCode.DisableEffect))
+                    return true;
+                return false;
             }
-            return false;
+            finally
+            {
+                _evaluatingDisabled = false;
+            }
         }
+    }
+
+    public bool CanBeTargetedByEffect(EgoEffect? sourceEffect, int activatingPlayer = -1)
+    {
+        foreach (EgoEffect eff in EnumerateAppliedEffects(exactCode: EgoEffectCode.CannotBeEffectTarget))
+        {
+            if (sourceEffect is not null && Duel is not null && Duel.LuaBridge.HasScriptCallback(eff.RawValue))
+            {
+                int rp = activatingPlayer is 0 or 1 ? activatingPlayer : (sourceEffect.IsFieldGlobal ? sourceEffect.FieldPlayer : sourceEffect.Handler.Controller);
+                if (Duel.LuaBridge.EvaluateScriptPredicate(eff.RawValue!, [eff, sourceEffect, (long)rp]))
+                    return false;
+            }
+            else if (eff.IntValue != 0 || eff.ValueFunc is null)
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     /// <summary>
@@ -914,7 +950,7 @@ public sealed class EgoCard
         // 3. 场上其他卡与 Duel.RegisterEffect 注册的 Field 持续效果
         if (Duel is not null)
         {
-            foreach (EgoEffect fieldEff in Duel.EnumerateFieldEffectsForCard(this, exactCode, codeFilter))
+            foreach (EgoEffect fieldEff in Duel.EnumerateFieldEffectsForCard(this, exactCode, codeFilter, ignoreDisableCheck))
             {
                 if (!ignoreImmunityCheck && IsImmuneToEffect(fieldEff))
                     continue;
@@ -1109,9 +1145,136 @@ public sealed class EgoCard
 
     public bool IsRelateToCard(EgoCard other) => CardRelations.ContainsKey(other);
 
-    public void ReleaseEffectRelation(EgoEffect eff) => EffectRelations.Remove(eff);
+    public void CreateEffectRelation(EgoEffect? eff)
+    {
+        if (eff is null)
+            return;
+        EffectRelations.Add(eff);
+        _effectRelationGens[eff] = RelationGeneration;
+    }
 
-    public void ClearEffectRelation() => EffectRelations.Clear();
+    public bool IsRelateToEffect(EgoEffect? eff) =>
+        eff is not null && _effectRelationGens.TryGetValue(eff, out uint gen) && gen == RelationGeneration;
+
+    internal void InvalidateEffectRelations()
+    {
+        unchecked { RelationGeneration++; }
+        EffectRelations.Clear();
+        _effectRelationGens.Clear();
+    }
+
+    public void ReleaseEffectRelation(EgoEffect eff)
+    {
+        EffectRelations.Remove(eff);
+        _effectRelationGens.Remove(eff);
+    }
+
+    public void ClearEffectRelation()
+    {
+        EffectRelations.Clear();
+        _effectRelationGens.Clear();
+    }
+
+    public uint GetXyzLevel(EgoCard? xyzc, uint targetLv)
+    {
+        if (targetLv == 0)
+            return 0U;
+        if (GetLevel() == targetLv)
+            return targetLv;
+        foreach (EgoEffect eff in EnumerateAppliedEffects(exactCode: EgoEffectCode.XyzLevel))
+        {
+            uint raw = unchecked((uint)eff.EvaluateIntValue(xyzc ?? this));
+            uint lv1 = raw & 0xFFFFU;
+            uint lv2 = (raw >> 16) & 0xFFFFU;
+            if (lv1 == targetLv || lv2 == targetLv)
+                return targetLv;
+        }
+        return 0U;
+    }
+
+    public uint GetSynchroLevel(EgoCard? sc = null)
+    {
+        foreach (EgoEffect eff in EnumerateAppliedEffects(exactCode: EgoEffectCode.SynchroLevel))
+        {
+            uint val = unchecked((uint)eff.EvaluateIntValue(sc ?? this));
+            if (val != 0)
+                return val;
+        }
+        return GetLevel();
+    }
+
+    public uint GetRitualLevel(EgoCard? rc = null)
+    {
+        foreach (EgoEffect eff in EnumerateAppliedEffects(exactCode: EgoEffectCode.RitualLevel))
+        {
+            uint val = unchecked((uint)eff.EvaluateIntValue(rc ?? this));
+            if (val != 0)
+                return val;
+        }
+        return GetLevel();
+    }
+
+    public bool TryConsumeIndestructableCount(EgoReason reason, EgoEffect? reasonEffect = null, int? reasonPlayer = null)
+    {
+        if (Duel is null)
+            return false;
+
+        int rp = reasonPlayer ?? Duel.Chains.ActiveContextLink?.TriggerPlayer ?? Controller;
+        EgoEffect? re = reasonEffect ?? Duel.Chains.ActiveContextLink?.Effect;
+
+        foreach (EgoEffect eff in EnumerateAppliedEffects(exactCode: EgoEffectCode.IndestructableCount))
+        {
+            int limPlayer = eff.IsFieldGlobal ? eff.FieldPlayer : eff.Handler.Controller;
+            if (!Duel.Chains.CanUseEffectCountLimit(limPlayer, eff))
+                continue;
+
+            bool applies;
+            if (Duel.LuaBridge.HasScriptCallback(eff.RawValue))
+                applies = Duel.LuaBridge.EvaluateScriptPredicate(eff.RawValue!, [eff, re, (long)(uint)reason, (long)rp]);
+            else
+                applies = eff.EvaluateIntValue(this) != 0 || eff.RawValue is null;
+
+            if (applies)
+            {
+                Duel.Chains.RecordEffectUsage(limPlayer, eff);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public CardLocation GetDestinationRedirect(CardLocation plannedDest, EgoReason reason)
+    {
+        if (IsType(CardType.Token) || (reason & EgoReason.Redirect) != 0)
+            return 0;
+
+        if (IsOnField && plannedDest is not (CardLocation.MonsterZone or CardLocation.SpellZone or CardLocation.Overlay))
+        {
+            CardLocation leaveDest = GetLeaveFieldDest();
+            if (leaveDest != 0)
+                return leaveDest;
+        }
+
+        EgoEffectCode? redirectCode = plannedDest switch
+        {
+            CardLocation.Hand => EgoEffectCode.ToHandRedirect,
+            CardLocation.Deck or CardLocation.Extra => EgoEffectCode.ToDeckRedirect,
+            CardLocation.Grave => EgoEffectCode.ToGraveRedirect,
+            CardLocation.Removed => EgoEffectCode.RemoveRedirect,
+            _ => null
+        };
+
+        if (redirectCode is { } code)
+        {
+            foreach (EgoEffect eff in EnumerateAppliedEffects(exactCode: code))
+            {
+                int val = eff.EvaluateIntValue(this);
+                if (val != 0)
+                    return (CardLocation)(val & 0xFF);
+            }
+        }
+        return 0;
+    }
 
     public void SetCounterLimit(ushort counterType, int limit) => CounterLimits[counterType] = limit;
 
@@ -1201,10 +1364,13 @@ public sealed class EgoCard
             return false;
         if (((uint)reset & phaseMask) == 0)
             return false;
-        if ((reset & EgoResetFlags.SelfTurn) != 0 && turnPlayer != ownerPlayer)
-            return false;
-        if ((reset & EgoResetFlags.OppoTurn) != 0 && turnPlayer == ownerPlayer)
-            return false;
+        EgoResetFlags turnMask = reset & (EgoResetFlags.SelfTurn | EgoResetFlags.OppoTurn);
+        if (turnMask != 0)
+        {
+            EgoResetFlags activeTurnBit = turnPlayer == ownerPlayer ? EgoResetFlags.SelfTurn : EgoResetFlags.OppoTurn;
+            if ((turnMask & activeTurnBit) == 0)
+                return false;
+        }
         return true;
     }
 
@@ -1233,103 +1399,5 @@ public sealed class EgoCard
         if (counterType == 0)
             return (ushort)Math.Min(ushort.MaxValue, Counters.Values.Sum(static v => (int)v));
         return Counters.TryGetValue(counterType, out ushort val) ? val : (ushort)0;
-    }
-
-    /// <summary>
-    /// 按标准 ygopro-core <c>card::get_infos</c> 字节格式序列化卡片查询结果。
-    /// </summary>
-    public int WriteQueryInfos(Span<byte> destination, uint queryFlag)
-    {
-        if (destination.Length < 8)
-            throw new ArgumentException("Destination buffer too small for query header.", nameof(destination));
-
-        int offset = 8; // 前 8 字节预留 total_len + actual_flag
-        uint actualFlag = queryFlag;
-
-        static void WriteUInt32(Span<byte> dst, ref int pos, uint value)
-        {
-            BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos, 4), value);
-            pos += 4;
-        }
-
-        static void WriteInt32(Span<byte> dst, ref int pos, int value)
-        {
-            BinaryPrimitives.WriteInt32LittleEndian(dst.Slice(pos, 4), value);
-            pos += 4;
-        }
-
-        if ((actualFlag & (uint)Query.Code) != 0)
-            WriteUInt32(destination, ref offset, Data.Code != 0 ? Data.Code : OriginalCode);
-        if ((actualFlag & (uint)Query.Position) != 0)
-            WriteUInt32(destination, ref offset, GetInfoLocation());
-        if ((actualFlag & (uint)Query.Alias) != 0)
-            WriteUInt32(destination, ref offset, GetCode());
-        if ((actualFlag & (uint)Query.Type) != 0)
-            WriteUInt32(destination, ref offset, GetTypeFlags());
-        if ((actualFlag & (uint)Query.Level) != 0)
-            WriteUInt32(destination, ref offset, GetLevel());
-        if ((actualFlag & (uint)Query.Rank) != 0)
-            WriteUInt32(destination, ref offset, GetRank());
-        if ((actualFlag & (uint)Query.Attribute) != 0)
-            WriteUInt32(destination, ref offset, GetAttribute());
-        if ((actualFlag & (uint)Query.Race) != 0)
-            WriteUInt32(destination, ref offset, (uint)(GetRace() & 0xFFFFFFFFUL));
-        if ((actualFlag & (uint)Query.Attack) != 0)
-            WriteInt32(destination, ref offset, GetAttack());
-        if ((actualFlag & (uint)Query.Defence) != 0)
-            WriteInt32(destination, ref offset, GetDefense());
-        if ((actualFlag & (uint)Query.BaseAttack) != 0)
-            WriteInt32(destination, ref offset, BaseAttack);
-        if ((actualFlag & (uint)Query.BaseDefence) != 0)
-            WriteInt32(destination, ref offset, BaseDefense);
-        if ((actualFlag & (uint)Query.Reason) != 0)
-            WriteUInt32(destination, ref offset, (uint)Reason);
-        if ((actualFlag & (uint)Query.ReasonCard) != 0)
-            WriteUInt32(destination, ref offset, ReasonCard?.GetInfoLocation() ?? 0U);
-        if ((actualFlag & (uint)Query.EquipCard) != 0)
-        {
-            if (EquipTarget is not null)
-                WriteUInt32(destination, ref offset, EquipTarget.GetInfoLocation());
-            else
-                actualFlag &= ~(uint)Query.EquipCard;
-        }
-        if ((actualFlag & (uint)Query.TargetCard) != 0)
-        {
-            WriteInt32(destination, ref offset, TargetCards.Count);
-            for (int i = 0; i < TargetCards.Count; i++)
-                WriteUInt32(destination, ref offset, TargetCards[i].GetInfoLocation());
-        }
-        if ((actualFlag & (uint)Query.OverlayCard) != 0)
-        {
-            WriteInt32(destination, ref offset, XyzMaterials.Count);
-            for (int i = 0; i < XyzMaterials.Count; i++)
-            {
-                EgoCard xm = XyzMaterials[i];
-                WriteUInt32(destination, ref offset, xm.Data.Code != 0 ? xm.Data.Code : xm.OriginalCode);
-            }
-        }
-        if ((actualFlag & (uint)Query.Counters) != 0)
-        {
-            WriteInt32(destination, ref offset, Counters.Count);
-            foreach (KeyValuePair<ushort, ushort> kv in Counters)
-                WriteUInt32(destination, ref offset, kv.Key | ((uint)kv.Value << 16));
-        }
-        if ((actualFlag & (uint)Query.Owner) != 0)
-            WriteInt32(destination, ref offset, Owner);
-        if ((actualFlag & (uint)Query.Status) != 0)
-            WriteUInt32(destination, ref offset, (uint)(Status & (EgoCardStatus.Disabled | EgoCardStatus.Forbidden | EgoCardStatus.ProcComplete)));
-        if ((actualFlag & (uint)Query.LScale) != 0)
-            WriteUInt32(destination, ref offset, GetLeftScale());
-        if ((actualFlag & (uint)Query.RScale) != 0)
-            WriteUInt32(destination, ref offset, GetRightScale());
-        if ((actualFlag & (uint)Query.Link) != 0)
-        {
-            WriteUInt32(destination, ref offset, GetLink());
-            WriteUInt32(destination, ref offset, GetLinkMarker());
-        }
-
-        BinaryPrimitives.WriteInt32LittleEndian(destination.Slice(0, 4), offset);
-        BinaryPrimitives.WriteUInt32LittleEndian(destination.Slice(4, 4), actualFlag);
-        return offset;
     }
 }

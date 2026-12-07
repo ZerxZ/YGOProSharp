@@ -150,7 +150,7 @@ public sealed class SecurityAndRegressionAuditTests
                 DbProvider = OperationalDbProvider.Sqlite,
                 ConnectionString = $"Data Source={dbPath}",
                 ReplayDirectory = Path.Combine(tempDir, "replays"),
-                Argon2MemoryKb = 4096,
+                Argon2MemoryKb = 1024,
                 Argon2Iterations = 1,
                 Argon2Parallelism = 1,
                 BootstrapAdminUser = "root_admin",

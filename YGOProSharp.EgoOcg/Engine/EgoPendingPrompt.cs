@@ -8,7 +8,9 @@ public enum EgoChainContinuation
 {
     IdleMainPhase,
     BattlePhase,
-    AttackDeclaration
+    AttackDeclaration,
+    DamagePreCalculate,
+    DamageStepEnd
 }
 
 public readonly record struct EgoAttackCandidate(EgoCard Card, bool CanDirectAttack);
@@ -49,7 +51,9 @@ public sealed record EgoChainPrompt(
     int Player,
     IReadOnlyList<EgoEffect> Candidates,
     EgoChainContinuation Continuation,
-    IReadOnlyList<EgoTriggerEventContext>? TriggerContexts = null) : EgoPendingPrompt(Player);
+    IReadOnlyList<EgoTriggerEventContext>? TriggerContexts = null,
+    bool IsSegocPrompt = false,
+    bool IsForcedSegoc = false) : EgoPendingPrompt(Player);
 
 public sealed record EgoTributePrompt(
     int Player,

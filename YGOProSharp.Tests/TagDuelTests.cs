@@ -365,53 +365,54 @@ public sealed class TagDuelTests
                 }
             };
 
-            await using YGOProSharpServerHost serverHost = new(runtime.DuelFactory, serverRepo, serverOptions);
-            serverHost.StartBackgroundLoop(tickDelayMilliseconds: 1, embedded: true);
+            CoreServer server = new(runtime.DuelFactory, serverRepo, serverOptions);
+            server.StartEmbedded();
 
             await using WindBot.WindBotService windBotService = new(new WindBot.WindBotRuntimeOptions
             {
-                CardRepository = botRepo,
-                TickDelayMilliseconds = 2
+                CardRepository = botRepo
             });
 
-            List<WindBot.WindBotSession> sessions = new(4);
+            List<(WindBot.WindBotDirectClient Bot, YGOClient Peer)> bots = new(4);
             for (int i = 0; i < 4; i++)
             {
-                WindBot.WindBotSession session = windBotService.StartBot(
-                    new WindBot.WindBotInfo
-                    {
-                        Name = $"TagBot{i + 1}",
-                        Deck = "AI_Yubel",
-                        Chat = false,
-                        Hand = 0, // 使用 AI 动态随机猜拳，避免并发入座顺序变化时固定出拳死循环平局
-                        Version = 0x1362
-                    },
-                    serverHost.CreateLocalTransport());
-                sessions.Add(session);
-            }
-
-            DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
-            while (DateTime.UtcNow < deadline && serverHost.Server.Game!.State != GameState.End)
-            {
-                foreach (WindBot.WindBotSession s in sessions)
+                WindBot.WindBotDirectClient bot = windBotService.CreateDirectClient(new WindBot.WindBotInfo
                 {
-                    if (s.LastError is not null)
-                        throw new InvalidOperationException($"WindBot faulted during 2v2 Tag duel: {s.LastError}", s.LastError);
-                }
-                await Task.Delay(15);
+                    Name = $"TagBot{i + 1}",
+                    Deck = "AI_Yubel",
+                    Chat = false,
+                    Hand = i < 2 ? 1 : 2, // A队(0,1)出剪刀(1)，B队(2,3)出石头(2)，零平局确定性开局
+                    Version = 0x1362
+                });
+                YGOClient peer = server.ConnectLocalClient();
+                peer.PacketReceivedRaw += pkt => bot.FeedStocPacket(pkt.Span);
+                bot.Start();
+                foreach (byte[] handshake in bot.DrainCtosPackets())
+                    peer.Send(handshake);
+                bots.Add((bot, peer));
             }
 
-            foreach (WindBot.WindBotSession s in sessions)
-                AssertTrue(s.LastError is null);
+            for (int tick = 0; tick < 2000 && server.Game!.State != GameState.End; tick++)
+            {
+                server.Tick();
+                foreach ((WindBot.WindBotDirectClient bot, YGOClient peer) in bots)
+                {
+                    peer.Update();
+                    foreach (byte[] ctos in bot.DrainCtosPackets())
+                        peer.Send(ctos);
+                }
+            }
 
-            AssertEqual((int)GameState.End, (int)serverHost.Server.Game!.State);
-            AssertTrue(serverHost.Server.Game.TurnCount >= 2);
-            AssertTrue(serverHost.Server.Game.Winner == 0 || serverHost.Server.Game.Winner == 1);
+            AssertEqual((int)GameState.End, (int)server.Game!.State);
+            AssertTrue(server.Game.TurnCount >= 2);
+            AssertTrue(server.Game.Winner == 0 || server.Game.Winner == 1);
 
-            foreach (WindBot.WindBotSession s in sessions)
-                s.Dispose();
-            await windBotService.StopAllAsync();
-            await serverHost.StopAsync();
+            foreach ((WindBot.WindBotDirectClient bot, YGOClient peer) in bots)
+            {
+                peer.Close();
+                bot.Dispose();
+            }
+            server.Stop();
         }
         finally
         {

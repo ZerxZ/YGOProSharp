@@ -15,7 +15,7 @@ public sealed class PersistenceStoreTests
                 DbProvider = OperationalDbProvider.Sqlite,
                 ConnectionString = $"Data Source={Path.Combine(tempDir, "ygoprosharp.db")}",
                 ReplayDirectory = Path.Combine(tempDir, "replays"),
-                Argon2MemoryKb = 4096,
+                Argon2MemoryKb = 1024,
                 Argon2Iterations = 1,
                 Argon2Parallelism = 1,
                 MaxLoginFailures = 3,
@@ -239,6 +239,33 @@ public sealed class PersistenceStoreTests
                 byte[]? loadedYrp = await store.GetReplayYrpBytesAsync(1L);
                 AssertTrue(loadedYrp is not null);
                 AssertSequenceEqual(sampleYrp, loadedYrp!);
+
+                // 6b. 验证卡组六维评分 0~100 边界校验、已归档对局复盘绑定与生涯记忆 50 条有界裁剪
+                (bool badEvalOk, _, _) = await store.UpsertDeckEvaluationAsync(
+                    "deckhash01", "Synchro", "ydk", null, "Stardust", 105, 80, 40, 75, 70, 82, "{}", "bad", "Analyst", null);
+                AssertFalse(badEvalOk);
+
+                (bool okEvalOk, _, DeckEvaluationEntity? savedEval) = await store.UpsertDeckEvaluationAsync(
+                    "deckhash01", "Synchro", "ydk", null, "Stardust", 92, 88, 45, 95, 84, 86, "{}", "good", "Analyst", null);
+                AssertTrue(okEvalOk && savedEval is not null);
+                AssertEqual("S+", savedEval!.OverallTier);
+
+                (bool missingDuelRevOk, _, _) = await store.SaveDuelReviewAsync(
+                    9999L, "Headline", "Summary", "[]", "[]", "[]", "Coach", "coach", null);
+                AssertFalse(missingDuelRevOk);
+
+                (bool validRevOk, _, _) = await store.SaveDuelReviewAsync(
+                    savedDuel.Id, "Clean Win", "Controlled tempo", "[]", "[]", "[]", "Coach", "coach", null);
+                AssertTrue(validRevOk);
+                AssertEqual(1, (await store.ListDuelReviewsAsync(savedDuel.Id)).Count);
+
+                Guid memTokenId = Guid.NewGuid();
+                for (int m = 1; m <= 53; m++)
+                {
+                    await store.SaveAiDuelistMemoryAsync(
+                        memTokenId, "deckhash01", "BlueEyes", "Kaiba", "win", $"Note #{m}");
+                }
+                AssertEqual(50, (await store.QueryAiDuelistMemoriesAsync(memTokenId, "deckhash01", limit: 50)).Count);
             }
 
             // 7. 验证已有数据库二次启动：未传 AdminUser/AdminPassword 保留原设置；显式传入时覆盖自定义管理员用户名与密码

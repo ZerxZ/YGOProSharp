@@ -15,7 +15,7 @@ public sealed class WebControlAndPortalTests
                 DbProvider = OperationalDbProvider.Sqlite,
                 ConnectionString = $"Data Source={Path.Combine(tempDir, "webops.db")}",
                 ReplayDirectory = Path.Combine(tempDir, "replays"),
-                Argon2MemoryKb = 4096,
+                Argon2MemoryKb = 1024,
                 Argon2Iterations = 1,
                 Argon2Parallelism = 1,
                 LoginRateLimitCount = 50
@@ -342,7 +342,7 @@ public sealed class WebControlAndPortalTests
                 DbProvider = OperationalDbProvider.Sqlite,
                 ConnectionString = $"Data Source={Path.Combine(tempDir, "diy_e2e.db")}",
                 ReplayDirectory = Path.Combine(tempDir, "replays"),
-                Argon2MemoryKb = 4096,
+                Argon2MemoryKb = 1024,
                 Argon2Iterations = 1,
                 Argon2Parallelism = 1,
                 LoginRateLimitCount = 50
@@ -650,7 +650,7 @@ public sealed class WebControlAndPortalTests
                 DbProvider = OperationalDbProvider.Sqlite,
                 ConnectionString = $"Data Source={Path.Combine(emptyRoot, "data", "db", "ops.db")}",
                 ReplayDirectory = Path.Combine(emptyRoot, "data", "replays"),
-                Argon2MemoryKb = 4096,
+                Argon2MemoryKb = 1024,
                 Argon2Iterations = 1,
                 Argon2Parallelism = 1,
                 LoginRateLimitCount = 50
@@ -949,7 +949,7 @@ public sealed class WebControlAndPortalTests
                 DbProvider = OperationalDbProvider.Sqlite,
                 ConnectionString = $"Data Source={Path.Combine(tempRoot, "security.db")}",
                 ReplayDirectory = Path.Combine(tempRoot, "replays"),
-                Argon2MemoryKb = 4096,
+                Argon2MemoryKb = 1024,
                 Argon2Iterations = 1,
                 Argon2Parallelism = 1,
                 LoginRateLimitCount = 50

@@ -20,6 +20,7 @@ public interface IEgoScriptCallbackBinder
     Func<EgoEffect, EgoCard?, int>? BindValueInt(object callable) => null;
     Func<EgoEffect, EgoEffect, bool>? BindImmuneFilter(object callable) => null;
     Func<EgoEffect, int, int, bool>? BindChainLimit(object callable) => null;
+    bool EvaluateCustomPredicate(object callable, ReadOnlySpan<object?> args) => false;
 }
 
 /// <summary>
@@ -36,6 +37,12 @@ public sealed partial class EgoLuaBridge(EgoDuel duel)
     private IEgoScriptCallbackBinder? _callbackBinder;
 
     public void SetCallbackBinder(IEgoScriptCallbackBinder? binder) => _callbackBinder = binder;
+
+    internal bool HasScriptCallback(object? callable) =>
+        callable is not null && _callbackBinder is not null && callable is not Delegate and not ValueType and not string;
+
+    internal bool EvaluateScriptPredicate(object? callable, ReadOnlySpan<object?> args) =>
+        callable is not null && _callbackBinder is not null && _callbackBinder.EvaluateCustomPredicate(callable, args);
 
     // ==================== Debug 库 ====================
 

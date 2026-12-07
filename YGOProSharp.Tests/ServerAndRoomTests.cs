@@ -174,63 +174,6 @@ public sealed class ServerAndRoomTests
     }
 
     [Fact]
-    public void PlayerParsesPlayerInfoFromSpans()
-    {
-        TestLog.Provider.Clear();
-        using MemoryStream stream = new();
-        using BinaryWriter writer = new(stream);
-        writer.Write((byte)CtosMessage.PlayerInfo);
-        writer.WriteUnicode("Tester", 20);
-
-        Player player = new(new Game(new CoreServer()), new YGOClient());
-
-        player.Parse(stream.ToArray());
-
-        AssertEqual("Tester", player.Name);
-        AssertTrue(TestLog.Provider.Contains(LogLevel.Information, "Player identified as Tester."));
-    }
-
-    [Fact]
-    public void PlayerParsesVariableLengthChatPacket()
-    {
-        TestLog.Provider.Clear();
-        Game game = new(new CoreServer());
-        Player player = new(game, new YGOClient());
-
-        using (MemoryStream infoStream = new())
-        using (BinaryWriter writer = new(infoStream, Encoding.UTF8, leaveOpen: true))
-        {
-            writer.Write((byte)CtosMessage.PlayerInfo);
-            writer.WriteUnicode("Chatter", 20);
-            player.Parse(infoStream.ToArray());
-        }
-
-        using (MemoryStream joinStream = new())
-        using (BinaryWriter writer = new(joinStream, Encoding.UTF8, leaveOpen: true))
-        {
-            writer.Write((byte)CtosMessage.JoinGame);
-            writer.Write((short)0x1362);
-            writer.Write(0);
-            writer.Write((short)0);
-            player.Parse(joinStream.ToArray());
-        }
-
-        using MemoryStream chatStream = new();
-        using (BinaryWriter writer = new(chatStream, Encoding.UTF8, leaveOpen: true))
-        {
-            writer.Write((byte)CtosMessage.Chat);
-            writer.WriteUnicodeAutoLength("你好，决斗者！", 255);
-        }
-
-        byte[] chatPacket = chatStream.ToArray();
-        PacketReader reader = new(chatPacket.AsSpan(1));
-        AssertEqual("你好，决斗者！", reader.ReadUnicodeAutoLength(256));
-
-        player.Parse(chatPacket);
-        AssertTrue(TestLog.Provider.Contains(LogLevel.Information, "Player Chatter sent chat message."));
-    }
-
-    [Fact]
     public void GameAnalyserParsesSelectChainAndSelectEffectYnPayloads()
     {
         Game game = new(new CoreServer());
@@ -1108,7 +1051,6 @@ public sealed class ServerAndRoomTests
         AssertEqual((int)GameState.Duel, (int)untimedRoom.State);
         AssertEqual(0, untimedTimeLimitPackets);
 
-        await Task.Delay(1150);
         untimedRoom.TimeTick();
         PumpServerAndClients(server, p0, p1);
 

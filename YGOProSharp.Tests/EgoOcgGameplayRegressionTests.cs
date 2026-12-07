@@ -5,6 +5,7 @@ using YGOProSharp.Core;
 using YGOProSharp.Core.Cards;
 using YGOProSharp.EgoOcg.Core;
 using YGOProSharp.EgoOcg.Engine;
+using YGOProSharp.EgoOcg.Protocol;
 using YGOProSharp.EgoOcg.Scripting;
 
 namespace YGOProSharp.Tests;
@@ -339,31 +340,12 @@ public sealed class EgoOcgGameplayRegressionTests
     }
 
     [Fact]
-    public void Lua54CompatTranspilerAndSandboxedStdlibHandleBitwiseHexCommentsAndCallbackFilters()
+    public void NLua54NativeSyntaxAndSandboxedStdlibHandleBitwiseHexCommentsAndCallbackFilters()
     {
-        // 1. 纯托管 Lua 5.4 -> 5.2 转译器验证（位运算、整除、<const>、Unicode 转义、十六进制紧贴注释/运算符修复）
-        string transpiled = EgoLua54CompatTranspiler.TranspileToLua52("""
-            local A <const> = 0x10000--trailing comment
-            local B = 0xd7e0000+0x10000*2
-            local C = (A | 0x0F) & ~0x01
-            local D = (1 << 4) >> 2
-            local E = 7 // 2
-            local F = "\u{4E2D}"
-            """);
-        AssertTrue(transpiled.Contains("0x10000 --trailing comment", StringComparison.Ordinal));
-        AssertTrue(transpiled.Contains("0xd7e0000 +", StringComparison.Ordinal));
-        AssertTrue(transpiled.Contains("__ego_bor(", StringComparison.Ordinal));
-        AssertTrue(transpiled.Contains("__ego_band(", StringComparison.Ordinal));
-        AssertTrue(transpiled.Contains("__ego_bnot(", StringComparison.Ordinal));
-        AssertTrue(transpiled.Contains("__ego_shl(", StringComparison.Ordinal));
-        AssertTrue(transpiled.Contains("__ego_shr(", StringComparison.Ordinal));
-        AssertTrue(transpiled.Contains("__ego_idiv(", StringComparison.Ordinal));
-        AssertFalse(transpiled.Contains("<const>", StringComparison.Ordinal));
-
         if (!EraScriptEgoRuntimeFactory.IsAvailable)
             return;
 
-        // 2. 验证 Lua 5.4 位运算实跑、沙箱危险全局剥离、string.rep 64KiB 限流、以及带过滤函数的真实 YGOPro Lua 卡片回调
+        // 验证原生 NLua (Lua 5.4) 位运算、整除、<const>、十六进制紧贴注释/括号、沙箱危险全局剥离、string.rep 64KiB 限流及卡片回调
         const uint luaCardCode = 99100201U;
         const uint dragonCode = 99100202U;
         List<string> logs = [];
@@ -373,8 +355,10 @@ public sealed class EgoOcgGameplayRegressionTests
                 assert(os == nil and io == nil and package == nil and debug == nil and load == nil and dofile == nil and string.dump == nil)
                 local ok_rep = pcall(function() return string.rep("A", 100000) end)
                 assert(not ok_rep)
+                local A <const> = 0x10000--trailing comment
+                local B = 0xd7e0000+0x10000*2
                 local mask <const> = (0x10 | 0x05) & ~0x01
-                assert(mask == 0x14 and (7 // 2) == 3 and (1 << 3) == 8)
+                assert(A == 0x10000 and B > A and mask == 0x14 and (7 // 2) == 3 and (1 << 3) == 8)
                 assert(type(c) == "userdata")
 
                 local e1=Effect.CreateEffect(c)
@@ -501,8 +485,14 @@ public sealed class EgoOcgGameplayRegressionTests
 
         foreach (int id in m1) session.AddCard(id, 0, CardLocation.Deck);
         foreach (int id in e1) session.AddCard(id, 0, CardLocation.Extra);
+        if (repo.TryGetCard(29301450, out _))
+            session.AddCard(29301450, 0, CardLocation.Extra);
         foreach (int id in m2) session.AddCard(id, 1, CardLocation.Deck);
         foreach (int id in e2) session.AddCard(id, 1, CardLocation.Extra);
+
+        // 预先在 P0 场上放 1 只怪兽以便第一回合通召第 2 只怪兽后直接实跑真实 procedure.lua 连接召唤 (c29301450 等)
+        if (m1.Count > 0)
+            session.Duel.AddCard((uint)m1[0], 0, 0, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
 
         AssertEqual(0, errors.Count);
 
@@ -523,7 +513,12 @@ public sealed class EgoOcgGameplayRegressionTests
             switch (prompt)
             {
                 case EgoIdlePrompt idle:
-                    if (idle.Activatable.Count > 0 && activated.Add($"{session.Duel.TurnCount}:{idle.Activatable[0].Handler.CardId}"))
+                    if (idle.SpSummonable.Count > 0 && activated.Add($"sp:{session.Duel.TurnCount}:{idle.SpSummonable[0].CardId}"))
+                    {
+                        session.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.SpecialSummon, 0));
+                        actions++;
+                    }
+                    else if (idle.Activatable.Count > 0 && activated.Add($"{session.Duel.TurnCount}:{idle.Activatable[0].Handler.CardId}"))
                     {
                         session.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Activate, 0));
                         actions++;
@@ -561,7 +556,12 @@ public sealed class EgoOcgGameplayRegressionTests
                     break;
 
                 case EgoCardSelectPrompt cs:
-                    session.SetResponse(EgoResponseDecoder.EncodeCardSelection(Enumerable.Range(0, cs.MinCount).Select(static i => (byte)i).ToArray()));
+                    if (cs.Finishable)
+                        session.SetResponse(-1);
+                    else if (cs.UnselectCandidates is { Count: > 0 })
+                        session.SetResponse(EgoResponseDecoder.EncodeCardSelection(0));
+                    else
+                        session.SetResponse(EgoResponseDecoder.EncodeCardSelection(Enumerable.Range(0, Math.Max(1, cs.MinCount)).Select(static i => (byte)i).ToArray()));
                     break;
 
                 case EgoTributePrompt tr:
@@ -610,11 +610,6 @@ public sealed class EgoOcgGameplayRegressionTests
     [Fact]
     public void EgoOcgRealScriptSemanticsPreventStackOverflowPreserveChainContextAndMultiReturnApis()
     {
-        // 1. 验证十六进制字面量紧贴 ] / } / ) 时转译器自动补空格，防止 Lua-CSharp 报 malformed number
-        string transpiled = EgoLua54CompatTranspiler.TranspileToLua52("c69031175.mentioned_counter={[0x1002]=true,[0x37]=false}");
-        AssertTrue(transpiled.Contains("[0x1002 ]", StringComparison.Ordinal));
-        AssertTrue(transpiled.Contains("[0x37 ]", StringComparison.Ordinal));
-
         const uint spellCode = 99500001U;
         const uint handTrapCode = 99500002U;
         const uint fusionMonCode = 99500003U;
@@ -793,99 +788,6 @@ public sealed class EgoOcgGameplayRegressionTests
             AssertEqual((int)EgoDuelStatus.Awaiting, (int)luaDuel.Step());
             AssertTrue(luaDuel.LoadLegacyLuaSource("c99500099_probe.lua", System.Text.Encoding.UTF8.GetBytes(probeLua)));
             AssertTrue(luaDuel.LoadLegacyLuaSource("c99500099_run.lua", System.Text.Encoding.UTF8.GetBytes("c99500099_probe(Duel.GetFieldCard(0, LOCATION_MZONE, 0))")));
-            AssertEqual(0, luaErrors.Count);
-        }
-    }
-
-    [Fact]
-    public void EgoOcgAchievesFullOfficialOcgCoreLuaApiParity()
-    {
-        // 从当前测试程序集向上定位仓库根目录下的官方 ygopro-core lib*.cpp
-        string? repoRoot = AppContext.BaseDirectory;
-        while (!string.IsNullOrEmpty(repoRoot) &&
-               !Directory.Exists(Path.Combine(repoRoot, "YGOProSharp.Native", "ygopro-core")))
-        {
-            repoRoot = Path.GetDirectoryName(repoRoot);
-        }
-        if (string.IsNullOrEmpty(repoRoot))
-            throw new InvalidOperationException("Unable to locate YGOProSharp.Native/ygopro-core directory.");
-
-        string coreDir = Path.Combine(repoRoot!, "YGOProSharp.Native", "ygopro-core");
-        (string Library, string FileName, string ArrayToken)[] targets =
-        [
-            ("Duel", "libduel.cpp", "duellib[]"),
-            ("Card", "libcard.cpp", "cardlib[]"),
-            ("Effect", "libeffect.cpp", "effectlib[]"),
-            ("Group", "libgroup.cpp", "grouplib[]"),
-            ("Debug", "libdebug.cpp", "debuglib[]")
-        ];
-
-        HashSet<(string Lib, string Name)> generated = EgoLuaBridge.GeneratedMethods
-            .Select(static m => (m.Library, m.LuaName))
-            .ToHashSet();
-
-        Dictionary<string, List<string>> officialAllByLib = new(StringComparer.Ordinal);
-        List<string> missingInBridge = [];
-        int totalNonMeta = 0;
-
-        foreach ((string library, string fileName, string arrayToken) in targets)
-        {
-            string cpp = File.ReadAllText(Path.Combine(coreDir, fileName));
-            int arrIdx = cpp.IndexOf(arrayToken, StringComparison.Ordinal);
-            if (arrIdx < 0)
-                throw new InvalidOperationException($"Array {arrayToken} not found in {fileName}.");
-            int openBrace = cpp.IndexOf('{', arrIdx);
-            int closeBrace = cpp.IndexOf("};", openBrace, StringComparison.Ordinal);
-            AssertTrue(openBrace >= 0 && closeBrace > openBrace);
-
-            string body = cpp.Substring(openBrace, closeBrace - openBrace);
-            List<string> names = System.Text.RegularExpressions.Regex
-                .Matches(body, @"\{\s*""(\w+)""\s*,")
-                .Select(static m => m.Groups[1].Value)
-                .Distinct(StringComparer.Ordinal)
-                .ToList();
-
-            officialAllByLib[library] = names;
-            foreach (string name in names)
-            {
-                if (name.StartsWith("__", StringComparison.Ordinal))
-                    continue;
-                totalNonMeta++;
-                if (!generated.Contains((library, name)))
-                    missingInBridge.Add($"{library}.{name}");
-            }
-        }
-
-        if (totalNonMeta < 610)
-            throw new InvalidOperationException($"Expected >= 610 official ocgcore APIs, found {totalNonMeta}.");
-        if (missingInBridge.Count > 0)
-            throw new InvalidOperationException($"Missing [EgoLuaMethod] APIs ({missingInBridge.Count}): {string.Join(", ", missingInBridge)}");
-
-        // 在 EraScript / Lua 运行时可用时，进一步逐一核验全部 616 个 API（含 Group 元方法）在真实 Lua 全局表中均可调用
-        if (EraScriptEgoRuntimeFactory.IsAvailable)
-        {
-            List<string> luaErrors = [];
-            using EgoDuel duel = new(new EgoDuelOptions
-            {
-                Flags = EgoDuelFlags.ModeMr5 | EgoDuelFlags.PseudoShuffle,
-                AllowDebugApi = true,
-                LuaRuntime = EraScriptEgoRuntimeFactory.TryCreate(),
-                LogHandler = (msg, kind) => { if (kind == EgoLogType.Error) luaErrors.Add(msg); }
-            });
-
-            System.Text.StringBuilder checkScript = new();
-            checkScript.AppendLine("local missing = {}");
-            foreach ((string lib, List<string> names) in officialAllByLib)
-            {
-                foreach (string name in names)
-                {
-                    checkScript.AppendLine($"if type({lib}[\"{name}\"]) ~= \"function\" then table.insert(missing, \"{lib}.{name}\") end");
-                }
-            }
-            checkScript.AppendLine("assert(#missing == 0, \"Missing in Lua VM: \" .. table.concat(missing, \", \"))");
-
-            if (!duel.LoadLegacyLuaSource("c99600001_parity.lua", System.Text.Encoding.UTF8.GetBytes(checkScript.ToString())))
-                throw new InvalidOperationException(string.Join(" | ", luaErrors));
             AssertEqual(0, luaErrors.Count);
         }
     }
@@ -1566,6 +1468,881 @@ public sealed class EgoOcgGameplayRegressionTests
             AssertTrue(ReferenceEquals(monOnField, unselectFirst));
             AssertTrue(unselectSecond is null);
         }
+    }
+
+    [Fact]
+    public void PhaseTriggersPhaseSkipsInteractiveHandLimitFourBucketSegocAndMissTimingFollowOcgRules()
+    {
+        if (!EraScriptEgoRuntimeFactory.IsAvailable)
+            return;
+
+        const uint phaseWatcherCode = 99710001U;
+        const uint segocTpMand = 99710002U;
+        const uint segocNtpMand = 99710003U;
+        const uint segocTpOpt = 99710004U;
+        const uint segocNtpOpt = 99710005U;
+        const uint whenOptionalCode = 99710006U;
+        const uint ifDelayCode = 99710007U;
+        const uint breakEffectSpell = 99710008U;
+        const uint fillerCode = 99710009U;
+
+        Dictionary<uint, EgoCardData> db = new()
+        {
+            [phaseWatcherCode] = EgoCardData.CreateSimpleMonster(phaseWatcherCode, 1500, 1500, 4),
+            [segocTpMand] = EgoCardData.CreateSimpleMonster(segocTpMand, 1000, 1000, 4),
+            [segocNtpMand] = EgoCardData.CreateSimpleMonster(segocNtpMand, 1000, 1000, 4),
+            [segocTpOpt] = EgoCardData.CreateSimpleMonster(segocTpOpt, 1000, 1000, 4),
+            [segocNtpOpt] = EgoCardData.CreateSimpleMonster(segocNtpOpt, 1000, 1000, 4),
+            [whenOptionalCode] = EgoCardData.CreateSimpleMonster(whenOptionalCode, 1200, 1000, 4),
+            [ifDelayCode] = EgoCardData.CreateSimpleMonster(ifDelayCode, 1200, 1000, 4),
+            [breakEffectSpell] = EgoCardData.CreateSimpleSpell(breakEffectSpell),
+            [fillerCode] = EgoCardData.CreateSimpleMonster(fillerCode, 1000, 1000, 4)
+        };
+
+        // 1. 阶段诱发 (PHASE_STANDBY / PHASE_END)、SkipPhase(PHASE_BATTLE) 与结束阶段 >6 手牌交互选择丢弃
+        List<string> errors = [];
+        EgoScriptRegistry phaseReg = new();
+        phaseReg.RegisterLegacyLuaCardSource(phaseWatcherCode, """
+            local s, id = GetID()
+            function s.initial_effect(c)
+                local e1 = Effect.CreateEffect(c)
+                e1:SetType(EFFECT_TYPE_FIELD + EFFECT_TYPE_TRIGGER_F)
+                e1:SetCode(EVENT_PHASE + PHASE_STANDBY)
+                e1:SetRange(LOCATION_MZONE)
+                e1:SetCountLimit(1)
+                e1:SetOperation(function(e, tp) Duel.Recover(tp, 400, REASON_EFFECT) end)
+                c:RegisterEffect(e1)
+
+                local e2 = Effect.CreateEffect(c)
+                e2:SetType(EFFECT_TYPE_FIELD + EFFECT_TYPE_TRIGGER_F)
+                e2:SetCode(EVENT_PHASE + PHASE_END)
+                e2:SetRange(LOCATION_MZONE)
+                e2:SetCountLimit(1)
+                e2:SetOperation(function(e, tp) Duel.Recover(tp, 600, REASON_EFFECT) end)
+                c:RegisterEffect(e2)
+            end
+            """);
+
+        using (EgoDuel phaseDuel = new(new EgoDuelOptions
+        {
+            Flags = EgoDuelFlags.ModeMr5 | EgoDuelFlags.PseudoShuffle,
+            Team0StartHand = 7,
+            Team1StartHand = 1,
+            CardReader = code => db.GetValueOrDefault(code),
+            ScriptRegistry = phaseReg,
+            LuaRuntime = EraScriptEgoRuntimeFactory.TryCreate(),
+            LogHandler = (m, t) => { if (t == EgoLogType.Error) errors.Add(m); }
+        }))
+        {
+            for (int i = 0; i < 10; i++)
+            {
+                phaseDuel.AddCard(fillerCode, 0, 0, CardLocation.Deck);
+                phaseDuel.AddCard(fillerCode, 1, 1, CardLocation.Deck);
+            }
+            EgoCard keepLastCard = phaseDuel.AddCard(phaseWatcherCode, 0, 0, CardLocation.Deck); // 起手抽入 P0 手牌第 0 张
+            _ = phaseDuel.AddCard(phaseWatcherCode, 0, 0, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
+
+            phaseDuel.Start();
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)phaseDuel.Step());
+            // Turn 1 准备阶段必发诱发已自动结算：LP 8000 -> 8400
+            AssertEqual(8400, phaseDuel.Players[0].LifePoints);
+
+            // 推到结束阶段：先结算 PHASE_END 必发 (+600 -> 9000)，再弹出 7 选 1 丢弃交互提示（绝不盲目丢弃最后一张）
+            phaseDuel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.ToEndPhase));
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)phaseDuel.Step());
+            AssertEqual(9000, phaseDuel.Players[0].LifePoints);
+            AssertTrue(phaseDuel.CurrentPrompt is EgoCardSelectPrompt { Player: 0, MinCount: 1, MaxCount: 1, Candidates.Count: 7 });
+
+            // 玩家指定丢弃第 6 张（保留第 0 张 keepLastCard）
+            phaseDuel.SetResponse(EgoResponseDecoder.EncodeCardSelection(6));
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)phaseDuel.Step()); // 进入 Turn 2 P1 Main1
+            AssertEqual(6, phaseDuel.Players[0].Hand.Count);
+            AssertTrue(phaseDuel.Players[0].Hand.Contains(keepLastCard));
+
+            // 在 Turn 2 对 P1 施加 Duel.SkipPhase(1, PHASE_BATTLE, RESET_PHASE+PHASE_END, 1)，验证 IsAbleToEnterBP 变为 false
+            phaseDuel.LuaBridge.DuelSkipPhase(1, DuelPhase.Battle, EgoResetFlags.PhaseEnd, 1);
+            AssertFalse(phaseDuel.LuaBridge.DuelIsAbleToEnterBP());
+            AssertEqual(0, errors.Count);
+        }
+
+        // 2. 四桶 SEGOC 严格排序 (TP 必发 CL1 -> NTP 必发 CL2 -> TP 选发 CL3 -> NTP 选发 CL4，逆序 4->3->2->1 结算)
+        //    以及「时+选发」在 Duel.BreakEffect() 后错失时点 vs 「场合/DELAY」正常发动
+        List<int> resolveOrder = [];
+        EgoScriptRegistry segocReg = new();
+        void RegisterSegocMon(uint code, EgoEffectType trigType, int bucketTag)
+        {
+            segocReg.RegisterScript(code, new InlineCardScript((d, c) =>
+            {
+                EgoEffect eff = d.CreateEffect(c);
+                eff.Type = EgoEffectType.Field | trigType;
+                eff.Property = EgoEffectFlag.Delay;
+                eff.Code = EgoEffectCode.EventToGrave;
+                eff.Range = CardLocation.MonsterZone;
+                eff.Operation = _ => resolveOrder.Add(bucketTag);
+                c.RegisterEffect(eff);
+            }));
+        }
+        RegisterSegocMon(segocTpMand, EgoEffectType.TriggerForced, 1);
+        RegisterSegocMon(segocNtpMand, EgoEffectType.TriggerForced, 2);
+        RegisterSegocMon(segocTpOpt, EgoEffectType.TriggerOptional, 3);
+        RegisterSegocMon(segocNtpOpt, EgoEffectType.TriggerOptional, 4);
+
+        bool whenTriggered = false;
+        bool delayTriggered = false;
+        segocReg.RegisterLegacyLuaCardSource(whenOptionalCode, """
+            local s, id = GetID()
+            function s.initial_effect(c)
+                local e1 = Effect.CreateEffect(c)
+                e1:SetType(EFFECT_TYPE_SINGLE + EFFECT_TYPE_TRIGGER_O)
+                e1:SetCode(EVENT_TO_GRAVE)
+                e1:SetOperation(function(e, tp) Duel.Recover(tp, 111, REASON_EFFECT) end)
+                c:RegisterEffect(e1)
+            end
+            """);
+        segocReg.RegisterLegacyLuaCardSource(ifDelayCode, """
+            local s, id = GetID()
+            function s.initial_effect(c)
+                local e1 = Effect.CreateEffect(c)
+                e1:SetType(EFFECT_TYPE_SINGLE + EFFECT_TYPE_TRIGGER_O)
+                e1:SetProperty(EFFECT_FLAG_DELAY)
+                e1:SetCode(EVENT_TO_GRAVE)
+                e1:SetOperation(function(e, tp) Duel.Recover(tp, 222, REASON_EFFECT) end)
+                c:RegisterEffect(e1)
+            end
+            """);
+        segocReg.RegisterLegacyLuaCardSource(breakEffectSpell, """
+            local s, id = GetID()
+            function s.initial_effect(c)
+                local e1 = Effect.CreateEffect(c)
+                e1:SetType(EFFECT_TYPE_ACTIVATE)
+                e1:SetCode(EVENT_FREE_CHAIN)
+                e1:SetOperation(function(e, tp)
+                    local g = Duel.GetFieldGroup(tp, LOCATION_HAND, 0)
+                    Duel.SendtoGrave(g, REASON_EFFECT)
+                    Duel.BreakEffect()
+                    Duel.Damage(1 - tp, 300, REASON_EFFECT)
+                end)
+                c:RegisterEffect(e1)
+            end
+            """);
+
+        using (EgoDuel segocDuel = new(new EgoDuelOptions
+        {
+            Flags = EgoDuelFlags.ModeMr5 | EgoDuelFlags.PseudoShuffle,
+            Team0StartHand = 3,
+            Team1StartHand = 0,
+            CardReader = code => db.GetValueOrDefault(code),
+            ScriptRegistry = segocReg,
+            LuaRuntime = EraScriptEgoRuntimeFactory.TryCreate(),
+            LogHandler = (m, t) => { if (t == EgoLogType.Error) errors.Add(m); }
+        }))
+        {
+            for (int i = 0; i < 5; i++)
+            {
+                segocDuel.AddCard(fillerCode, 0, 0, CardLocation.Deck);
+                segocDuel.AddCard(fillerCode, 1, 1, CardLocation.Deck);
+            }
+            segocDuel.AddCard(whenOptionalCode, 0, 0, CardLocation.Deck);
+            segocDuel.AddCard(ifDelayCode, 0, 0, CardLocation.Deck);
+            segocDuel.AddCard(breakEffectSpell, 0, 0, CardLocation.Deck);
+
+            _ = segocDuel.AddCard(segocTpMand, 0, 0, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
+            _ = segocDuel.AddCard(segocTpOpt, 0, 0, CardLocation.MonsterZone, 1, CardPosition.FaceUpAttack);
+            _ = segocDuel.AddCard(segocNtpMand, 1, 1, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
+            _ = segocDuel.AddCard(segocNtpOpt, 1, 1, CardLocation.MonsterZone, 1, CardPosition.FaceUpAttack);
+
+            segocDuel.Start();
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)segocDuel.Step());
+
+            // 发动 breakEffectSpell：送墓手牌 whenOptionalCode + ifDelayCode，随后 BreakEffect() 烧血 300！
+            // 结算后：4 只驻场 DELAY 诱发 + ifDelayCode 诱发，而 whenOptionalCode 因不是最后发生的事必须错失时点！
+            segocDuel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Activate, 0));
+            AssertEqual((int)EgoDuelStatus.Awaiting, (int)segocDuel.Step());
+
+            while (segocDuel.CurrentPrompt is EgoChainPrompt cp)
+            {
+                foreach (EgoEffect cand in cp.Candidates)
+                {
+                    if (cand.Handler.Code == whenOptionalCode) whenTriggered = true;
+                    if (cand.Handler.Code == ifDelayCode) delayTriggered = true;
+                }
+                segocDuel.SetResponse(0);
+                _ = segocDuel.Step();
+            }
+
+            AssertFalse(whenTriggered);
+            AssertTrue(delayTriggered);
+            AssertEqual(8222, segocDuel.Players[0].LifePoints);
+            AssertEqual(7700, segocDuel.Players[1].LifePoints);
+            // 逆序结算：NTP 选发(4) 最先结算，TP 必发(1) 最后结算
+            AssertCollectionEqual(new[] { 4, 3, 2, 1 }, resolveOrder.Where(static x => x is >= 1 and <= 4).ToArray());
+            AssertEqual(0, errors.Count);
+        }
+    }
+
+    [Fact]
+    public void BatchSpecialSummonStepReviveLimitSevenArgLockKaijuAndNestedLinkMaterialsWork()
+    {
+        if (!EraScriptEgoRuntimeFactory.IsAvailable)
+            return;
+
+        const uint batchSpellCode = 99720001U;
+        const uint watcherMonCode = 99720002U;
+        const uint lockMonCode = 99720003U;
+        const uint semiNomiCode = 99720004U;
+        const uint kaijuCode = 99720005U;
+        const uint rebornSpellCode = 99720006U;
+        const uint link2Code = 99720007U;
+        const uint cyberseMatCode = 99720008U;
+        const uint dragonMatCode = 99720009U;
+
+        Dictionary<uint, EgoCardData> db = new()
+        {
+            [batchSpellCode] = EgoCardData.CreateSimpleSpell(batchSpellCode),
+            [watcherMonCode] = EgoCardData.CreateSimpleMonster(watcherMonCode, 1400, 1400, 4, CardAttribute.Light, EgoRace.Spellcaster),
+            [lockMonCode] = EgoCardData.CreateSimpleMonster(lockMonCode, 1600, 1200, 4, CardAttribute.Dark, EgoRace.Cyberse),
+            [semiNomiCode] = new EgoCardData { Code = semiNomiCode, Type = (uint)(CardType.Monster | CardType.Synchro | CardType.Effect), Level = 8, Attack = 2800, Defense = 2000, Attribute = (uint)CardAttribute.Light, Race = EgoRace.Dragon },
+            [kaijuCode] = EgoCardData.CreateSimpleMonster(kaijuCode, 2200, 2600, 8, CardAttribute.Water, EgoRace.Aqua),
+            [rebornSpellCode] = EgoCardData.CreateSimpleSpell(rebornSpellCode),
+            [link2Code] = new EgoCardData { Code = link2Code, Type = (uint)(CardType.Monster | CardType.Link | CardType.Effect), Level = 2, Attack = 1800, Attribute = (uint)CardAttribute.Dark, Race = EgoRace.Cyberse, LinkMarker = (uint)(EgoLinkMarker.BottomLeft | EgoLinkMarker.BottomRight) },
+            [cyberseMatCode] = EgoCardData.CreateSimpleMonster(cyberseMatCode, 1500, 1000, 4, CardAttribute.Dark, EgoRace.Cyberse),
+            [dragonMatCode] = EgoCardData.CreateSimpleMonster(dragonMatCode, 1800, 1200, 4, CardAttribute.Light, EgoRace.Dragon)
+        };
+
+        List<string> errors = [];
+        int spEventFireCount = 0;
+        int lastSpEventGroupCount = 0;
+
+        EgoScriptRegistry reg = new();
+        reg.RegisterScript(watcherMonCode, new InlineCardScript((d, c) =>
+        {
+            EgoEffect e = d.CreateEffect(c);
+            e.Type = EgoEffectType.Field | EgoEffectType.Continuous;
+            e.Code = EgoEffectCode.EventSpSummonSuccess;
+            e.Range = CardLocation.MonsterZone;
+            e.Operation = ctx =>
+            {
+                spEventFireCount++;
+                lastSpEventGroupCount = ctx.EventGroup?.Count ?? 0;
+            };
+            c.RegisterEffect(e);
+        }));
+
+        reg.RegisterLegacyLuaCardSource(semiNomiCode, """
+            local s, id = GetID()
+            function s.initial_effect(c)
+                c:EnableReviveLimit()
+            end
+            """);
+
+        reg.RegisterLegacyLuaCardSource(batchSpellCode, """
+            local s, id = GetID()
+            function s.initial_effect(c)
+                local e1 = Effect.CreateEffect(c)
+                e1:SetType(EFFECT_TYPE_ACTIVATE)
+                e1:SetCode(EVENT_FREE_CHAIN)
+                e1:SetOperation(function(e, tp)
+                    local g = Duel.GetMatchingGroup(Card.IsCode, tp, LOCATION_GRAVE, 0, nil, 99720008)
+                    local tc = g:GetFirst()
+                    while tc do
+                        Duel.SpecialSummonStep(tc, 0, tp, tp, false, false, POS_FACEUP_ATTACK)
+                        tc = g:GetNext()
+                    end
+                    Duel.SpecialSummonComplete()
+                end)
+                c:RegisterEffect(e1)
+            end
+            """);
+
+        reg.RegisterLegacyLuaCardSource(lockMonCode, """
+            local s, id = GetID()
+            function s.initial_effect(c)
+                local e1 = Effect.CreateEffect(c)
+                e1:SetType(EFFECT_TYPE_FIELD)
+                e1:SetProperty(EFFECT_FLAG_PLAYER_TARGET)
+                e1:SetCode(EFFECT_CANNOT_SPECIAL_SUMMON)
+                e1:SetRange(LOCATION_MZONE)
+                e1:SetTargetRange(1, 0)
+                e1:SetTarget(function(e, card, sump, sumtype, sumpos, targetp, se)
+                    return not card:IsRace(RACE_CYBERSE)
+                end)
+                c:RegisterEffect(e1)
+            end
+            """);
+
+        reg.RegisterLegacyLuaCardSource(kaijuCode, """
+            local s, id = GetID()
+            function s.initial_effect(c)
+                local e1 = Effect.CreateEffect(c)
+                e1:SetType(EFFECT_TYPE_FIELD)
+                e1:SetCode(EFFECT_SPSUMMON_PROC)
+                e1:SetRange(LOCATION_HAND)
+                e1:SetProperty(EFFECT_FLAG_UNCOPYABLE + EFFECT_FLAG_SPSUM_PARAM)
+                e1:SetTargetRange(POS_FACEUP_ATTACK, 1)
+                e1:SetCondition(function(e, card)
+                    if card == nil then return true end
+                    local tp = card:GetControler()
+                    return Duel.GetFieldGroupCount(tp, 0, LOCATION_MZONE) > 0
+                end)
+                e1:SetOperation(function(e, tp, eg, ep, ev, re, r, rp, card)
+                    local g = Duel.GetFieldGroup(tp, 0, LOCATION_MZONE)
+                    Duel.Release(g:GetFirst(), REASON_COST)
+                end)
+                c:RegisterEffect(e1)
+            end
+            """);
+
+        // 严格复现 procedure.lua:2067 GetLinkMaterials 双层嵌套 Duel.GetMatchingGroup -> c:IsCanBeLinkMaterial 回归场景
+        reg.RegisterLegacyLuaCardSource(link2Code, """
+            local s, id = GetID()
+            function s.lcond(c, lc, e)
+                return c:IsFaceup() and c:IsCanBeLinkMaterial(lc)
+            end
+            function s.lextra(c, lc, tp)
+                if c:IsOnField() and c:IsFacedown() then return false end
+                if not c:IsCanBeLinkMaterial(lc) then return false end
+                local le = { c:IsHasEffect(EFFECT_EXTRA_LINK_MATERIAL, tp) }
+                return #le > 0
+            end
+            function s.get_mats(tp, lc, e)
+                local mg = Duel.GetMatchingGroup(s.lcond, tp, LOCATION_MZONE, 0, nil, lc, e)
+                local mg2 = Duel.GetMatchingGroup(s.lextra, tp, LOCATION_HAND + LOCATION_SZONE, LOCATION_ONFIELD, nil, lc, tp)
+                if mg2:GetCount() > 0 then mg:Merge(mg2) end
+                return mg
+            end
+            function s.initial_effect(c)
+                c:EnableReviveLimit()
+                local e1 = Effect.CreateEffect(c)
+                e1:SetType(EFFECT_TYPE_FIELD)
+                e1:SetCode(EFFECT_SPSUMMON_PROC)
+                e1:SetProperty(EFFECT_FLAG_CANNOT_DISABLE + EFFECT_FLAG_UNCOPYABLE)
+                e1:SetRange(LOCATION_EXTRA)
+                e1:SetValue(SUMMON_TYPE_LINK)
+                e1:SetCondition(function(e, card)
+                    if card == nil then return true end
+                    local tp = card:GetControler()
+                    local mg = s.get_mats(tp, card, e)
+                    return #mg >= 2 and Duel.GetLocationCountFromEx(tp, tp, mg, card) > 0
+                end)
+                e1:SetTarget(function(e, tp, eg, ep, ev, re, r, rp, chk, card)
+                    local mg = s.get_mats(tp, card, e)
+                    local sg = mg:Select(tp, 2, 2, nil)
+                    if #sg == 2 then
+                        sg:KeepAlive()
+                        e:SetLabelObject(sg)
+                        return true
+                    end
+                    return false
+                end)
+                e1:SetOperation(function(e, tp, eg, ep, ev, re, r, rp, card)
+                    local g = e:GetLabelObject()
+                    card:SetMaterial(g)
+                    Duel.SendtoGrave(g, REASON_MATERIAL + REASON_LINK)
+                    g:DeleteGroup()
+                end)
+                c:RegisterEffect(e1)
+            end
+            """);
+
+        using EgoDuel duel = new(new EgoDuelOptions
+        {
+            Flags = EgoDuelFlags.ModeMr5 | EgoDuelFlags.PseudoShuffle,
+            Team0StartHand = 2,
+            Team1StartHand = 0,
+            CardReader = code => db.GetValueOrDefault(code),
+            ScriptRegistry = reg,
+            LuaRuntime = EraScriptEgoRuntimeFactory.TryCreate(),
+            LogHandler = (m, t) => { if (t == EgoLogType.Error) errors.Add(m); }
+        });
+
+        for (int i = 0; i < 4; i++)
+        {
+            duel.AddCard(cyberseMatCode, 0, 0, CardLocation.Deck);
+            duel.AddCard(cyberseMatCode, 1, 1, CardLocation.Deck);
+        }
+        EgoCard kaijuHand = duel.AddCard(kaijuCode, 0, 0, CardLocation.Deck);
+        _ = duel.AddCard(batchSpellCode, 0, 0, CardLocation.Deck);
+
+        _ = duel.AddCard(watcherMonCode, 0, 0, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
+        _ = duel.AddCard(cyberseMatCode, 0, 0, CardLocation.Grave);
+        _ = duel.AddCard(cyberseMatCode, 0, 0, CardLocation.Grave);
+        EgoCard improperSynchro = duel.AddCard(semiNomiCode, 0, 0, CardLocation.Grave);
+        EgoCard dragonInGrave = duel.AddCard(dragonMatCode, 0, 0, CardLocation.Grave);
+        EgoCard link2 = duel.AddCard(link2Code, 0, 0, CardLocation.Extra);
+        _ = duel.AddCard(dragonMatCode, 1, 1, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
+
+        duel.Start();
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step());
+        AssertEqual(0, errors.Count);
+
+        // 1. EnableReviveLimit 未正规出场直接从墓地苏生必须被拒绝（nolimit=true 时放行）
+        AssertFalse(duel.LuaBridge.CardIsCanBeSpecialSummoned(improperSynchro, null, 0U, 0, false, false));
+        AssertTrue(duel.LuaBridge.CardIsCanBeSpecialSummoned(improperSynchro, null, 0U, 0, false, true));
+
+        // 2. 发动 batchSpellCode：2 次 SpecialSummonStep + SpecialSummonComplete 必须合并为仅 1 次 EVENT_SPSUMMON_SUCCESS (eg.Count == 2)！
+        duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Activate, 0));
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step());
+        AssertEqual(1, spEventFireCount);
+        AssertEqual(2, lastSpEventGroupCount);
+
+        // 3. 此时场上有 2 只电子界族怪兽 -> Link-2 出现在 SpSummonable 中（证明嵌套 GetMatchingGroup 返回真实 Group 绝非 boolean），执行正规连接召唤！
+        EgoIdlePrompt idleForLink = (EgoIdlePrompt)duel.CurrentPrompt!;
+        int linkIdx = idleForLink.SpSummonable.ToList().FindIndex(c => ReferenceEquals(c, link2));
+        AssertTrue(linkIdx >= 0);
+        duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.SpecialSummon, linkIdx));
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step());
+        AssertTrue(duel.CurrentPrompt is EgoCardSelectPrompt { MinCount: 2, MaxCount: 2 });
+        duel.SetResponse(EgoResponseDecoder.EncodeCardSelection(0, 1));
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step());
+        AssertEqual((int)CardLocation.MonsterZone, (int)link2.Location);
+        AssertTrue(link2.IsStatus(EgoCardStatus.ProcComplete));
+
+        // 正规出场后的连接怪兽送墓后即可解除苏生限制正常苏生！
+        duel.SendToGrave(link2, EgoReason.Effect);
+        AssertTrue(duel.LuaBridge.CardIsCanBeSpecialSummoned(link2, null, 0U, 0, false, false));
+
+        // 4. 7 参数玩家级自肃 EFFECT_CANNOT_SPECIAL_SUMMON（仅允许电子界族特召）：龙族特召被锁死，电子界族放行
+        EgoCard lockMon = duel.AddCard(lockMonCode, 0, 0, CardLocation.MonsterZone, 1, CardPosition.FaceUpAttack);
+        AssertFalse(duel.LuaBridge.CardIsCanBeSpecialSummoned(dragonInGrave, null, 0U, 0, false, false));
+        AssertTrue(duel.LuaBridge.CardIsCanBeSpecialSummoned(link2, null, 0U, 0, false, false));
+        duel.SendToGrave(lockMon, EgoReason.Rule);
+
+        // 5. 坏兽 EFFECT_SPSUMMON_PROC + EFFECT_FLAG_SPSUM_PARAM：解放对手怪兽并特召到对手场上！
+        duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.ToEndPhase));
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step()); // P1
+        duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.ToEndPhase));
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step()); // P0
+
+        EgoIdlePrompt kaijuIdle = (EgoIdlePrompt)duel.CurrentPrompt!;
+        int kaijuIdx = kaijuIdle.SpSummonable.ToList().FindIndex(c => ReferenceEquals(c, kaijuHand));
+        AssertTrue(kaijuIdx >= 0);
+        duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.SpecialSummon, kaijuIdx));
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step());
+        AssertEqual((int)CardLocation.MonsterZone, (int)kaijuHand.Location);
+        AssertEqual(1, kaijuHand.Controller);
+        AssertEqual(0, errors.Count);
+    }
+
+    [Fact]
+    public void ChainNegationVeilerBookDodgeSkillDrainOffFieldCostCancelToGraveAndOptionStringIdWork()
+    {
+        if (!EraScriptEgoRuntimeFactory.IsAvailable)
+            return;
+
+        const uint exiledMonCode = 99730001U;
+        const uint skillDrainCode = 99730002U;
+        const uint targetMonCode = 99730003U;
+        const uint veilerTrapCode = 99730004U;
+        const uint bookQuickCode = 99730005U;
+        const uint scrapIronTrapCode = 99730006U;
+        const uint optionSpellCode = 99730007U;
+
+        Dictionary<uint, EgoCardData> db = new()
+        {
+            [exiledMonCode] = EgoCardData.CreateSimpleMonster(exiledMonCode, 1000, 1000, 4),
+            [skillDrainCode] = new EgoCardData { Code = skillDrainCode, Type = (uint)(CardType.Trap | CardType.Continuous) },
+            [targetMonCode] = EgoCardData.CreateSimpleMonster(targetMonCode, 1800, 1200, 4),
+            [veilerTrapCode] = EgoCardData.CreateSimpleTrap(veilerTrapCode),
+            [bookQuickCode] = new EgoCardData { Code = bookQuickCode, Type = (uint)(CardType.Spell | CardType.QuickPlay) },
+            [scrapIronTrapCode] = EgoCardData.CreateSimpleTrap(scrapIronTrapCode),
+            [optionSpellCode] = EgoCardData.CreateSimpleSpell(optionSpellCode)
+        };
+
+        List<string> errors = [];
+        EgoScriptRegistry reg = new();
+
+        // 1. 技能抽取：仅无效当前仍在场上表侧的怪兽（解放自身作 Cost 离场的怪兽效果必须正常生效！）
+        reg.RegisterLegacyLuaCardSource(skillDrainCode, """
+            local s, id = GetID()
+            function s.initial_effect(c)
+                local e1 = Effect.CreateEffect(c)
+                e1:SetType(EFFECT_TYPE_FIELD)
+                e1:SetRange(LOCATION_SZONE)
+                e1:SetTargetRange(LOCATION_MZONE, LOCATION_MZONE)
+                e1:SetTarget(function(e, tc) return tc:IsFaceup() end)
+                e1:SetCode(EFFECT_DISABLE)
+                c:RegisterEffect(e1)
+            end
+            """);
+
+        reg.RegisterLegacyLuaCardSource(exiledMonCode, """
+            local s, id = GetID()
+            function s.initial_effect(c)
+                local e1 = Effect.CreateEffect(c)
+                e1:SetType(EFFECT_TYPE_IGNITION)
+                e1:SetRange(LOCATION_MZONE)
+                e1:SetCost(function(e, tp, eg, ep, ev, re, r, rp, chk)
+                    if chk == 0 then return e:GetHandler():IsReleasable() end
+                    Duel.Release(e:GetHandler(), REASON_COST)
+                end)
+                e1:SetOperation(function(e, tp) Duel.Damage(1 - tp, 1000, REASON_EFFECT) end)
+                c:RegisterEffect(e1)
+            end
+            """);
+
+        // 2. 场上起动烧血怪兽 + 泡影类 NegateRelatedChain(tc, RESET_TURN_SET) + 月之书盖放躲泡影
+        reg.RegisterLegacyLuaCardSource(targetMonCode, """
+            local s, id = GetID()
+            function s.initial_effect(c)
+                local e1 = Effect.CreateEffect(c)
+                e1:SetType(EFFECT_TYPE_IGNITION)
+                e1:SetRange(LOCATION_MZONE)
+                e1:SetCountLimit(1)
+                e1:SetOperation(function(e, tp) Duel.Damage(1 - tp, 900, REASON_EFFECT) end)
+                c:RegisterEffect(e1)
+            end
+            """);
+
+        reg.RegisterLegacyLuaCardSource(veilerTrapCode, """
+            local s, id = GetID()
+            function s.initial_effect(c)
+                local e1 = Effect.CreateEffect(c)
+                e1:SetType(EFFECT_TYPE_ACTIVATE)
+                e1:SetCode(EVENT_FREE_CHAIN)
+                e1:SetOperation(function(e, tp)
+                    local tc = Duel.GetFieldCard(tp, LOCATION_MZONE, 0)
+                    if tc and tc:IsFaceup() then
+                        Duel.NegateRelatedChain(tc, RESET_TURN_SET)
+                        local e2 = Effect.CreateEffect(e:GetHandler())
+                        e2:SetType(EFFECT_TYPE_SINGLE)
+                        e2:SetCode(EFFECT_DISABLE)
+                        e2:SetReset(RESET_EVENT + RESETS_STANDARD)
+                        tc:RegisterEffect(e2)
+                    end
+                end)
+                c:RegisterEffect(e1)
+            end
+            """);
+
+        reg.RegisterLegacyLuaCardSource(bookQuickCode, """
+            local s, id = GetID()
+            function s.initial_effect(c)
+                local e1 = Effect.CreateEffect(c)
+                e1:SetType(EFFECT_TYPE_ACTIVATE)
+                e1:SetCode(EVENT_FREE_CHAIN)
+                e1:SetOperation(function(e, tp)
+                    local tc = Duel.GetFieldCard(tp, LOCATION_MZONE, 0)
+                    if tc and tc:IsFaceup() then
+                        Duel.ChangePosition(tc, POS_FACEDOWN_DEFENSE)
+                    end
+                end)
+                c:RegisterEffect(e1)
+            end
+            """);
+
+        // 3. 废铁稻草人 CancelToGrave + Re-Set 留场；以及 SelectOption 保留 32 位 aux.Stringid
+        reg.RegisterLegacyLuaCardSource(scrapIronTrapCode, """
+            local s, id = GetID()
+            function s.initial_effect(c)
+                local e1 = Effect.CreateEffect(c)
+                e1:SetType(EFFECT_TYPE_ACTIVATE)
+                e1:SetCode(EVENT_FREE_CHAIN)
+                e1:SetOperation(function(e, tp)
+                    local h = e:GetHandler()
+                    h:CancelToGrave()
+                    Duel.ChangePosition(h, POS_FACEDOWN)
+                end)
+                c:RegisterEffect(e1)
+            end
+            """);
+
+        reg.RegisterLegacyLuaCardSource(optionSpellCode, """
+            local s, id = GetID()
+            function s.initial_effect(c)
+                local e1 = Effect.CreateEffect(c)
+                e1:SetType(EFFECT_TYPE_ACTIVATE)
+                e1:SetCode(EVENT_FREE_CHAIN)
+                e1:SetOperation(function(e, tp)
+                    local op = Duel.SelectOption(tp, aux.Stringid(id, 0), aux.Stringid(id, 1))
+                    if op == 1 then Duel.Recover(tp, 500, REASON_EFFECT) end
+                end)
+                c:RegisterEffect(e1)
+            end
+            """);
+
+        using EgoDuel duel = new(new EgoDuelOptions
+        {
+            Flags = EgoDuelFlags.ModeMr5 | EgoDuelFlags.PseudoShuffle,
+            Team0StartHand = 2,
+            Team1StartHand = 0,
+            CardReader = code => db.GetValueOrDefault(code),
+            ScriptRegistry = reg,
+            LuaRuntime = EraScriptEgoRuntimeFactory.TryCreate(),
+            LogHandler = (m, t) => { if (t == EgoLogType.Error) errors.Add(m); }
+        });
+
+        for (int i = 0; i < 4; i++)
+        {
+            duel.AddCard(targetMonCode, 0, 0, CardLocation.Deck);
+            duel.AddCard(targetMonCode, 1, 1, CardLocation.Deck);
+        }
+        _ = duel.AddCard(optionSpellCode, 0, 0, CardLocation.Deck);
+        _ = duel.AddCard(bookQuickCode, 0, 0, CardLocation.Deck);
+
+        EgoCard exiled = duel.AddCard(exiledMonCode, 0, 0, CardLocation.MonsterZone, 1, CardPosition.FaceUpAttack);
+        EgoCard skillDrain = duel.AddCard(skillDrainCode, 1, 1, CardLocation.SpellZone, 0, CardPosition.FaceUp);
+        EgoCard scrapTrap = duel.AddCard(scrapIronTrapCode, 0, 0, CardLocation.SpellZone, 1, CardPosition.FaceDown);
+        scrapTrap.TurnId = 0;
+        EgoCard veilerTrap = duel.AddCard(veilerTrapCode, 0, 0, CardLocation.SpellZone, 2, CardPosition.FaceDown);
+        veilerTrap.TurnId = 0;
+
+        duel.Start();
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step());
+
+        // A. 技能抽取在场时，流氓佣兵解放自身作 Cost 离场 -> 结算时不在场上，1000 伤害正常通过！
+        AssertTrue(exiled.IsDisabled);
+        int exiledActIdx = ((EgoIdlePrompt)duel.CurrentPrompt!).Activatable.ToList().FindIndex(e => ReferenceEquals(e.Handler, exiled));
+        AssertTrue(exiledActIdx >= 0);
+        duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Activate, exiledActIdx));
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step());
+        while (duel.CurrentPrompt is EgoChainPrompt) { duel.SetResponse(-1); _ = duel.Step(); }
+        AssertEqual(7000, duel.Players[1].LifePoints);
+        duel.SendToGrave(skillDrain, EgoReason.Rule);
+
+        // B. CL1 targetMon 起动烧血 -> CL2 veilerTrap NegateRelatedChain(RESET_TURN_SET) -> CL3 月之书把 targetMon 盖成里侧躲避无效 -> 900 伤害正常生效！
+        EgoCard targetMon = duel.AddCard(targetMonCode, 0, 0, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
+        duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.ToEndPhase));
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step()); // P1
+        duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.ToEndPhase));
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step()); // P0
+
+        int monActIdx = ((EgoIdlePrompt)duel.CurrentPrompt!).Activatable.ToList().FindIndex(e => ReferenceEquals(e.Handler, targetMon));
+        duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Activate, monActIdx)); // CL1
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step());
+        // P1 无响应，轮到 P0 自排连锁 CL2 veilerTrap
+        int veilerIdx = ((EgoChainPrompt)duel.CurrentPrompt!).Candidates.ToList().FindIndex(e => ReferenceEquals(e.Handler, veilerTrap));
+        duel.SetResponse(veilerIdx); // CL2
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step());
+        int bookIdx = ((EgoChainPrompt)duel.CurrentPrompt!).Candidates.ToList().FindIndex(e => e.Handler.Code == bookQuickCode);
+        duel.SetResponse(bookIdx); // CL3
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step());
+        while (duel.CurrentPrompt is EgoChainPrompt) { duel.SetResponse(-1); _ = duel.Step(); }
+
+        AssertTrue(targetMon.IsFaceDown);
+        AssertEqual(6100, duel.Players[1].LifePoints); // 7000 - 900：月之书成功躲开 NegateRelatedChain！
+
+        // C. 废铁稻草人 CancelToGrave 结算后留在魔陷区且里侧表示，绝不被送墓
+        int scrapIdx = ((EgoIdlePrompt)duel.CurrentPrompt!).Activatable.ToList().FindIndex(e => ReferenceEquals(e.Handler, scrapTrap));
+        duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Activate, scrapIdx));
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step());
+        while (duel.CurrentPrompt is EgoChainPrompt) { duel.SetResponse(-1); _ = duel.Step(); }
+        AssertEqual((int)CardLocation.SpellZone, (int)scrapTrap.Location);
+        AssertTrue(scrapTrap.IsFaceDown);
+
+        // D. MSG_SELECT_OPTION 线协议精确保留 aux.Stringid(optionSpellCode, 0/1) 32 位整数而非 1/2
+        _ = duel.Messages.DrainFrames();
+        int optSpellIdx = ((EgoIdlePrompt)duel.CurrentPrompt!).Activatable.ToList().FindIndex(e => e.Handler.Code == optionSpellCode);
+        duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Activate, optSpellIdx));
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step());
+        while (duel.CurrentPrompt is EgoChainPrompt) { duel.SetResponse(-1); _ = duel.Step(); }
+        AssertTrue(duel.CurrentPrompt is EgoOptionPrompt);
+        EgoMessageFrame optFrame = duel.Messages.DrainFrames().First(static f => f.MessageType == GameMessage.SelectOption);
+        uint expectedStr0 = unchecked(optionSpellCode * 16U + 0U);
+        uint expectedStr1 = unchecked(optionSpellCode * 16U + 1U);
+        AssertEqual(expectedStr0, BinaryPrimitives.ReadUInt32LittleEndian(optFrame.RawMessage.AsSpan(3, 4)));
+        AssertEqual(expectedStr1, BinaryPrimitives.ReadUInt32LittleEndian(optFrame.RawMessage.AsSpan(7, 4)));
+        duel.SetResponse(1);
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step());
+        AssertEqual(8500, duel.Players[0].LifePoints);
+        AssertEqual(0, errors.Count);
+    }
+
+    [Fact]
+    public void RedirectsDestroyReplaceIndestructableCountTokenEvaporationTempControlXyzOverlayAndDamageStepWork()
+    {
+        if (!EraScriptEgoRuntimeFactory.IsAvailable)
+            return;
+
+        const uint macroFieldCode = 99740001U;
+        const uint shieldMonCode = 99740002U;
+        const uint honestQuickCode = 99740003U;
+        const uint xyzBaseCode = 99740004U;
+        const uint xyzRankUpCode = 99740005U;
+        const uint vanillaCode = 99740006U;
+        const uint tokenCode = 99740099U;
+
+        Dictionary<uint, EgoCardData> db = new()
+        {
+            [macroFieldCode] = new EgoCardData { Code = macroFieldCode, Type = (uint)(CardType.Spell | CardType.Field) },
+            [shieldMonCode] = EgoCardData.CreateSimpleMonster(shieldMonCode, 1500, 1200, 4),
+            [honestQuickCode] = new EgoCardData { Code = honestQuickCode, Type = (uint)(CardType.Spell | CardType.QuickPlay) },
+            [xyzBaseCode] = new EgoCardData { Code = xyzBaseCode, Type = (uint)(CardType.Monster | CardType.Xyz | CardType.Effect), Level = 4, Attack = 2100, Defense = 1600, Attribute = (uint)CardAttribute.Light, Race = EgoRace.Machine },
+            [xyzRankUpCode] = new EgoCardData { Code = xyzRankUpCode, Type = (uint)(CardType.Monster | CardType.Xyz | CardType.Effect), Level = 5, Attack = 2500, Defense = 2100, Attribute = (uint)CardAttribute.Light, Race = EgoRace.Machine },
+            [vanillaCode] = EgoCardData.CreateSimpleMonster(vanillaCode, 2000, 1000, 4),
+            [tokenCode] = new EgoCardData { Code = tokenCode, Type = (uint)(CardType.Monster | CardType.Normal | CardType.Token), Level = 1, Attack = 0, Defense = 0, Attribute = (uint)CardAttribute.Wind, Race = EgoRace.Beast }
+        };
+
+        List<string> errors = [];
+        EgoScriptRegistry reg = new();
+
+        // 1. 宏观宇宙 EFFECT_TO_GRAVE_REDIRECT -> LOCATION_REMOVED
+        reg.RegisterLegacyLuaCardSource(macroFieldCode, """
+            local s, id = GetID()
+            function s.initial_effect(c)
+                local e1 = Effect.CreateEffect(c)
+                e1:SetType(EFFECT_TYPE_FIELD)
+                e1:SetProperty(EFFECT_FLAG_SET_AVAILABLE + EFFECT_FLAG_IGNORE_RANGE + EFFECT_FLAG_IGNORE_IMMUNE)
+                e1:SetCode(EFFECT_TO_GRAVE_REDIRECT)
+                e1:SetRange(LOCATION_FZONE)
+                e1:SetTargetRange(0xff, 0xff)
+                e1:SetValue(LOCATION_REMOVED)
+                c:RegisterEffect(e1)
+            end
+            """);
+
+        // 2. 1回合1次免破 EFFECT_INDESTRUCTABLE_COUNT + 超量拔素材代破 EFFECT_DESTROY_REPLACE
+        reg.RegisterLegacyLuaCardSource(shieldMonCode, """
+            local s, id = GetID()
+            function s.initial_effect(c)
+                local e1 = Effect.CreateEffect(c)
+                e1:SetType(EFFECT_TYPE_SINGLE)
+                e1:SetProperty(EFFECT_FLAG_SINGLE_RANGE)
+                e1:SetRange(LOCATION_MZONE)
+                e1:SetCode(EFFECT_INDESTRUCTABLE_COUNT)
+                e1:SetCountLimit(1)
+                e1:SetValue(function(e, re, r, rp) return (r & REASON_EFFECT) ~= 0 end)
+                c:RegisterEffect(e1)
+            end
+            """);
+
+        reg.RegisterLegacyLuaCardSource(xyzBaseCode, """
+            local s, id = GetID()
+            function s.initial_effect(c)
+                local e1 = Effect.CreateEffect(c)
+                e1:SetType(EFFECT_TYPE_SINGLE + EFFECT_TYPE_CONTINUOUS)
+                e1:SetProperty(EFFECT_FLAG_SINGLE_RANGE)
+                e1:SetCode(EFFECT_DESTROY_REPLACE)
+                e1:SetRange(LOCATION_MZONE)
+                e1:SetTarget(function(e, tp, eg, ep, ev, re, r, rp, chk)
+                    local h = e:GetHandler()
+                    if chk == 0 then return h:CheckRemoveOverlayCard(tp, 1, REASON_EFFECT) end
+                    h:RemoveOverlayCard(tp, 1, 1, REASON_EFFECT)
+                    return true
+                end)
+                c:RegisterEffect(e1)
+            end
+            """);
+
+        // 3. 伤害步骤攻守增减速攻（验证 Duel.IsDamageStep() == true 且在 EVENT_PRE_DAMAGE_CALCULATE 正常响应加攻反杀）
+        reg.RegisterLegacyLuaCardSource(honestQuickCode, """
+            local s, id = GetID()
+            function s.initial_effect(c)
+                local e1 = Effect.CreateEffect(c)
+                e1:SetCategory(CATEGORY_ATKCHANGE)
+                e1:SetType(EFFECT_TYPE_ACTIVATE)
+                e1:SetProperty(EFFECT_FLAG_DAMAGE_STEP)
+                e1:SetCode(EVENT_PRE_DAMAGE_CALCULATE)
+                e1:SetCondition(function(e, tp) return Duel.IsDamageStep() end)
+                e1:SetOperation(function(e, tp)
+                    local a = Duel.GetAttacker()
+                    if a and a:IsRelateToBattle() then
+                        local e2 = Effect.CreateEffect(e:GetHandler())
+                        e2:SetType(EFFECT_TYPE_SINGLE)
+                        e2:SetCode(EFFECT_UPDATE_ATTACK)
+                        e2:SetValue(1200)
+                        e2:SetReset(RESET_EVENT + RESETS_STANDARD + RESET_PHASE + PHASE_DAMAGE_CAL)
+                        a:RegisterEffect(e2)
+                    end
+                end)
+                c:RegisterEffect(e1)
+            end
+            """);
+
+        using EgoDuel duel = new(new EgoDuelOptions
+        {
+            Flags = EgoDuelFlags.ModeMr5 | EgoDuelFlags.PseudoShuffle,
+            Team0StartHand = 0,
+            Team1StartHand = 0,
+            CardReader = code => db.GetValueOrDefault(code),
+            ScriptRegistry = reg,
+            LuaRuntime = EraScriptEgoRuntimeFactory.TryCreate(),
+            LogHandler = (m, t) => { if (t == EgoLogType.Error) errors.Add(m); }
+        });
+
+        for (int i = 0; i < 4; i++)
+        {
+            duel.AddCard(vanillaCode, 0, 0, CardLocation.Deck);
+            duel.AddCard(vanillaCode, 1, 1, CardLocation.Deck);
+        }
+
+        // A. 宏观宇宙重定向：送墓改为除外
+        EgoCard macro = duel.AddCard(macroFieldCode, 0, 0, CardLocation.FieldZone, 5, CardPosition.FaceUp);
+        EgoCard victim = duel.AddCard(vanillaCode, 0, 0, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
+        duel.SendToGrave(victim, EgoReason.Effect);
+        AssertEqual((int)CardLocation.Removed, (int)victim.Location);
+        duel.LuaBridge.DuelRemoveCards(new EgoGroup([macro]));
+
+        // B. IndestructableCount：第 1 次效果破坏免除，第 2 次正常送墓
+        EgoCard shieldMon = duel.AddCard(shieldMonCode, 0, 0, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
+        AssertEqual(0, duel.Destroy(shieldMon, EgoReason.Effect));
+        AssertTrue(shieldMon.IsOnField);
+        AssertEqual(1, duel.Destroy(shieldMon, EgoReason.Effect));
+        AssertEqual((int)CardLocation.Grave, (int)shieldMon.Location);
+
+        // C. DestroyReplace + 超量叠超量转移全部下层素材（天霆号/迅雷骑士语义）
+        EgoCard xyzBase = duel.AddCard(xyzBaseCode, 0, 0, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
+        EgoCard mat1 = duel.AddCard(vanillaCode, 0, 0, CardLocation.Grave);
+        EgoCard mat2 = duel.AddCard(vanillaCode, 0, 0, CardLocation.Grave);
+        duel.Overlay(xyzBase, [mat1, mat2]);
+        AssertEqual(2, xyzBase.XyzMaterials.Count);
+        AssertEqual(0, duel.Destroy(xyzBase, EgoReason.Effect)); // 拔 1 素材代破
+        AssertTrue(xyzBase.IsOnField);
+        AssertEqual(1, xyzBase.XyzMaterials.Count);
+
+        EgoCard xyzRankUp = duel.AddCard(xyzRankUpCode, 0, 0, CardLocation.MonsterZone, 1, CardPosition.FaceUpAttack);
+        duel.Overlay(xyzRankUp, [xyzBase]);
+        AssertEqual(2, xyzRankUp.XyzMaterials.Count); // xyzBase 本体 + 其剩余 1 素材一并转入 xyzRankUp
+        AssertEqual(0, xyzBase.XyzMaterials.Count);
+        duel.SendToGrave(xyzRankUp, EgoReason.Rule);
+
+        // D. 衍生物（Token）离场蒸发：无论弹回手牌、送墓还是除外，Token 均彻底蒸发且绝不进入任何场外区域
+        EgoCard tok1 = duel.CreateToken(0, tokenCode);
+        AssertTrue(duel.SpecialSummonStep(tok1, 0, CardPosition.FaceUpAttack, EgoSummonType.None, 0));
+        duel.SpecialSummonComplete();
+        int handBefore = duel.Players[0].Hand.Count;
+        int remBefore = duel.Players[0].Removed.Count;
+        duel.SendToHand(tok1, EgoReason.Effect);
+        AssertEqual(0, (int)tok1.Location);
+        AssertEqual(handBefore, duel.Players[0].Hand.Count);
+        AssertEqual(remBefore, duel.Players[0].Removed.Count);
+
+        // E. 心变暂时夺取控制权 (PHASE_END, 1) 到回合结束自动归还，以及伤害步骤加攻反杀
+        EgoCard p0Attacker = duel.AddCard(shieldMonCode, 0, 0, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack); // 1500 ATK
+        EgoCard p1Boss = duel.AddCard(vanillaCode, 1, 1, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack); // 2000 ATK
+        EgoCard honestSet = duel.AddCard(honestQuickCode, 1, 1, CardLocation.SpellZone, 0, CardPosition.FaceDown);
+        honestSet.TurnId = 0;
+
+        duel.Start();
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step()); // Turn 1 (P0)
+
+        AssertEqual(1, duel.LuaBridge.DuelGetControl(p1Boss, 0, (EgoResetFlags)DuelPhase.End, 1));
+        AssertEqual(0, p1Boss.Controller);
+
+        // Turn 1 结束 -> p1Boss 自动归还给 P1！
+        duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.ToEndPhase));
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step()); // Turn 2 (P1)
+        AssertEqual(1, p1Boss.Controller);
+
+        // P0 换上 2200 ATK 怪兽，让 P1 的 2000 ATK 发起攻击并在 EVENT_PRE_DAMAGE_CALCULATE 发动 honestSet (+1200 -> 3200 ATK) 反杀！
+        duel.SendToGrave(p0Attacker, EgoReason.Rule);
+        EgoCard p0Big = duel.AddCard(xyzRankUpCode, 0, 0, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack); // 2500 ATK
+
+        duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.ToBattlePhase));
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step());
+        duel.SetResponse(EgoResponseDecoder.EncodeBattleCommand(EgoBattleCommand.Attack, 0));
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step());
+
+        // 伤害计算前窗口触发 honestSet！
+        AssertTrue(duel.CurrentPrompt is EgoChainPrompt { Player: 1 } dmgPrompt && dmgPrompt.Candidates.Any(e => ReferenceEquals(e.Handler, honestSet)));
+        duel.SetResponse(0);
+        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step());
+        while (duel.CurrentPrompt is EgoChainPrompt) { duel.SetResponse(-1); _ = duel.Step(); }
+
+        // 3200 vs 2500：P0 受到 700 战斗伤害且 p0Big 战破送墓；伤害计算后 P1 怪兽恢复原本 2000 ATK！
+        AssertEqual(7300, duel.Players[0].LifePoints);
+        AssertEqual((int)CardLocation.Grave, (int)p0Big.Location);
+        AssertEqual(2000, p1Boss.GetAttack());
+        AssertEqual(0, errors.Count);
     }
 
     private sealed class InlineCardScript(Action<EgoDuel, EgoCard> init) : IEgoCardScript

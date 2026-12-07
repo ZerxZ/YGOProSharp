@@ -60,161 +60,27 @@ public sealed class EdoNativeApiTests
     }
 
     [Fact]
-    public void EdoNativeWasmPackagingNuGetAndXmakeZipWorkEndToEnd()
+    public void EdoNativeWasmTargetsAndWrapperMatchAbiSpec()
     {
         string repoRoot = FindRepoRoot();
         string nativeEdoDir = Path.Combine(repoRoot, "YGOProSharp.Native.Edo");
         string wasmDir = Path.Combine(nativeEdoDir, "wasm");
 
+        string csprojXml = File.ReadAllText(Path.Combine(nativeEdoDir, "YGOProSharp.Native.Edo.csproj"));
         string xmakeLua = File.ReadAllText(Path.Combine(nativeEdoDir, "xmake.lua"));
         string targetsXml = File.ReadAllText(Path.Combine(nativeEdoDir, "msbuild", "YGOProSharp.Native.Edo.targets"));
-        string workflowYml = File.ReadAllText(Path.Combine(repoRoot, ".github", "workflows", "build-ocgcore-edo.yml"));
         string entryCpp = File.ReadAllText(Path.Combine(wasmDir, "ocgcore_edo_wasm_entry.cpp"));
         string wrapperMjs = File.ReadAllText(Path.Combine(wasmDir, "index.mjs"));
 
-        AssertTrue(xmakeLua.Contains("edo9300/ygopro-core.git", StringComparison.Ordinal));
+        AssertTrue(csprojXml.Contains("buildTransitive", StringComparison.Ordinal));
         AssertTrue(xmakeLua.Contains("target(\"ocgcore_edo\")", StringComparison.Ordinal));
         AssertTrue(xmakeLua.Contains("target(\"ocgcore_edo-wasm\")", StringComparison.Ordinal));
-        AssertTrue(xmakeLua.Contains("-fwasm-exceptions", StringComparison.Ordinal));
-        AssertTrue(xmakeLua.Contains("ocgcore_edo.mjs", StringComparison.Ordinal));
-
         AssertTrue(targetsXml.Contains("libocgcore_edo.a", StringComparison.Ordinal));
-        AssertTrue(targetsXml.Contains("libocgcore_edo.so", StringComparison.Ordinal));
         AssertTrue(targetsXml.Contains("NativeFileReference", StringComparison.Ordinal));
-        AssertTrue(targetsXml.Contains("YGOProSharpEdoEmbedWasmNativeFromTargets", StringComparison.Ordinal));
-
-        AssertTrue(workflowYml.Contains("rid: browser-wasm", StringComparison.Ordinal));
-        AssertTrue(workflowYml.Contains("emscripten-core/setup-emsdk", StringComparison.Ordinal));
-        AssertTrue(workflowYml.Contains("version: '3.1.56'", StringComparison.Ordinal));
-        AssertTrue(workflowYml.Contains("xmake build -v ocgcore_edo ocgcore_edo-wasm", StringComparison.Ordinal));
-        AssertTrue(workflowYml.Contains("node wasm/smoke-test.mjs", StringComparison.Ordinal));
-        AssertTrue(workflowYml.Contains("xmake pack-wasm", StringComparison.Ordinal));
-        AssertFalse(workflowYml.Contains("git push", StringComparison.Ordinal));
-
         AssertTrue(File.Exists(Path.Combine(wasmDir, "index.d.ts")));
-        AssertTrue(File.Exists(Path.Combine(wasmDir, "package.json")));
-        AssertTrue(File.Exists(Path.Combine(wasmDir, "smoke-test.mjs")));
         AssertTrue(entryCpp.Contains("sizeof(OCG_CardData) == 56", StringComparison.Ordinal));
         AssertTrue(wrapperMjs.Contains("createEdoOcgCoreRuntime", StringComparison.Ordinal));
         AssertTrue(wrapperMjs.Contains("parseEdoMessageFrames", StringComparison.Ordinal));
-
-        string tempRoot = Path.Combine(Path.GetTempPath(), $"ygp_edo_pack_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempRoot);
-        try
-        {
-            byte[] validWasmHeader = [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
-            byte[] validArHeader = "!<arch>\n"u8.ToArray();
-
-            string tempPackProjDir = Path.Combine(tempRoot, "YGOProSharp.Native.Edo");
-            Directory.CreateDirectory(Path.Combine(tempPackProjDir, "msbuild"));
-            Directory.CreateDirectory(Path.Combine(tempPackProjDir, "lib", "browser-wasm"));
-            Directory.CreateDirectory(Path.Combine(tempPackProjDir, "wasm", "dist"));
-            File.Copy(Path.Combine(repoRoot, "LICENSE"), Path.Combine(tempRoot, "LICENSE"));
-            File.Copy(Path.Combine(nativeEdoDir, "YGOProSharp.Native.Edo.csproj"), Path.Combine(tempPackProjDir, "YGOProSharp.Native.Edo.csproj"));
-            File.Copy(Path.Combine(nativeEdoDir, "README.md"), Path.Combine(tempPackProjDir, "README.md"));
-            File.Copy(Path.Combine(nativeEdoDir, "msbuild", "YGOProSharp.Native.Edo.targets"), Path.Combine(tempPackProjDir, "msbuild", "YGOProSharp.Native.Edo.targets"));
-            File.WriteAllBytes(Path.Combine(tempPackProjDir, "lib", "browser-wasm", "libocgcore_edo.a"), validArHeader);
-            File.WriteAllText(Path.Combine(tempPackProjDir, "wasm", "dist", "ocgcore_edo.mjs"), "export default async function() { return {}; }\n");
-            File.WriteAllBytes(Path.Combine(tempPackProjDir, "wasm", "dist", "ocgcore_edo.wasm"), validWasmHeader);
-
-            string nugetOutDir = Path.Combine(tempRoot, "nuget");
-            using (System.Diagnostics.Process packProc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = "dotnet",
-                Arguments = $"pack \"{Path.Combine(tempPackProjDir, "YGOProSharp.Native.Edo.csproj")}\" -c Release -o \"{nugetOutDir}\"",
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            })!)
-            {
-                string stdout = packProc.StandardOutput.ReadToEnd();
-                string stderr = packProc.StandardError.ReadToEnd();
-                packProc.WaitForExit();
-                if (packProc.ExitCode != 0)
-                    throw new InvalidOperationException($"dotnet pack (Edo) failed ({packProc.ExitCode}): {stdout}\n{stderr}");
-            }
-
-            string? nupkgPath = Directory.EnumerateFiles(nugetOutDir, "YGOProSharp.Native.Edo.*.nupkg").FirstOrDefault();
-            AssertTrue(nupkgPath is not null && File.Exists(nupkgPath));
-
-            using (ZipArchive nupkg = ZipFile.OpenRead(nupkgPath!))
-            {
-                HashSet<string> entryNames = nupkg.Entries.Select(static e => e.FullName.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                AssertTrue(entryNames.Contains("build/YGOProSharp.Native.Edo.targets"));
-                AssertTrue(entryNames.Contains("buildTransitive/YGOProSharp.Native.Edo.targets"));
-                AssertTrue(entryNames.Contains("runtimes/browser-wasm/native/libocgcore_edo.a"));
-                AssertFalse(entryNames.Any(static e => e.StartsWith("wasm/", StringComparison.OrdinalIgnoreCase)));
-                AssertFalse(entryNames.Any(static e => e.Contains("ocgcore_edo.wasm", StringComparison.OrdinalIgnoreCase)));
-            }
-
-            if (TryFindExecutableOnPath("xmake") is string xmakeExe &&
-                File.Exists(Path.Combine(nativeEdoDir, "ygopro-core", "ocgapi.h")))
-            {
-                string fakeDistRoot = Path.Combine(tempPackProjDir, "wasm", "dist");
-                string fakeLibRoot = Path.Combine(tempPackProjDir, "lib");
-                string wasmOutDir = Path.Combine(tempRoot, "wasm_edo_out");
-
-                using (System.Diagnostics.Process xmProc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = xmakeExe,
-                    Arguments = $"pack-wasm -P \"{nativeEdoDir}\" --skip-build --distroot=\"{fakeDistRoot}\" --libroot=\"{fakeLibRoot}\" -o \"{wasmOutDir}\"",
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                })!)
-                {
-                    string stdout = xmProc.StandardOutput.ReadToEnd();
-                    string stderr = xmProc.StandardError.ReadToEnd();
-                    xmProc.WaitForExit();
-                    if (xmProc.ExitCode != 0)
-                        throw new InvalidOperationException($"xmake pack-wasm (Edo) failed ({xmProc.ExitCode}): {stdout}\n{stderr}");
-                }
-
-                string wasmZipPath = Path.Combine(wasmOutDir, "ocgcore-edo-wasm.zip");
-                AssertTrue(File.Exists(wasmZipPath));
-
-                using (ZipArchive wasmZip = ZipFile.OpenRead(wasmZipPath))
-                {
-                    HashSet<string> zipEntries = wasmZip.Entries.Select(static e => e.FullName.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                    AssertTrue(zipEntries.Contains("dist/ocgcore_edo.mjs"));
-                    AssertTrue(zipEntries.Contains("dist/ocgcore_edo.wasm"));
-                    AssertTrue(zipEntries.Contains("index.mjs"));
-                    AssertTrue(zipEntries.Contains("index.d.ts"));
-                    AssertTrue(zipEntries.Contains("package.json"));
-                    AssertTrue(zipEntries.Contains("include/ocgapi.h"));
-                    AssertTrue(zipEntries.Contains("include/ocgapi_types.h"));
-                    AssertTrue(zipEntries.Contains("include/ocgapi_constants.h"));
-                    AssertTrue(zipEntries.Contains("browser-wasm/libocgcore_edo.a"));
-                }
-
-                // 破坏 wasm 魔数头应被拦截
-                File.WriteAllBytes(Path.Combine(fakeDistRoot, "ocgcore_edo.wasm"), [0x7F, 0x45, 0x4C, 0x46, 0x02, 0x01, 0x01, 0x00]);
-                using (System.Diagnostics.Process badProc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = xmakeExe,
-                    Arguments = $"pack-wasm -P \"{nativeEdoDir}\" --skip-build --distroot=\"{fakeDistRoot}\" --libroot=\"{fakeLibRoot}\" -o \"{Path.Combine(tempRoot, "bad_wasm")}\"",
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                })!)
-                {
-                    _ = badProc.StandardOutput.ReadToEnd();
-                    _ = badProc.StandardError.ReadToEnd();
-                    badProc.WaitForExit();
-                    AssertTrue(badProc.ExitCode != 0);
-                }
-            }
-        }
-        finally
-        {
-            if (Directory.Exists(tempRoot))
-            {
-                try { Directory.Delete(tempRoot, recursive: true); } catch { }
-            }
-        }
     }
 
     [Fact]

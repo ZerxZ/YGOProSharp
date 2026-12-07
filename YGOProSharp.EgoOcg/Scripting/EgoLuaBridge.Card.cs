@@ -365,20 +365,7 @@ public sealed partial class EgoLuaBridge
     }
 
     [EgoLuaMethod("Card", "IsRelateToEffect", Summary = "判断卡片是否仍与指定效果存在连锁关联", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public bool CardIsRelateToEffect(EgoCard c, EgoEffect? e)
-    {
-        if (e is null)
-            return false;
-        EgoChainLink? link = _duel.Chains.ActiveContextLink;
-        if (link is not null && ReferenceEquals(link.Effect, e))
-        {
-            if (ReferenceEquals(link.Handler, c))
-                return c.Location == link.TriggerLocation;
-            if (link.Context.Targets.Contains(c))
-                return true;
-        }
-        return ReferenceEquals(e.Handler, c) || c.IsOnField;
-    }
+    public bool CardIsRelateToEffect(EgoCard c, EgoEffect? e) => c.IsRelateToEffect(e);
 
     [EgoLuaMethod("Card", "IsRelateToChain", Summary = "判断卡片是否仍与指定（默认当前）连锁项关联", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool CardIsRelateToChain(EgoCard c, int chainCount = 0)
@@ -386,16 +373,12 @@ public sealed partial class EgoLuaBridge
         EgoChainLink? link = chainCount <= 0
             ? _duel.Chains.ActiveContextLink
             : _duel.Chains.GetChainLink(chainCount);
-        return link is not null && CardIsRelateToEffect(c, link.Effect);
+        return link is not null && c.IsRelateToEffect(link.Effect);
     }
 
     [EgoLuaMethod("Card", "CreateEffectRelation", Summary = "建立卡片与效果的显式关联", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public void CardCreateEffectRelation(EgoCard c, EgoEffect? e)
-    {
-        EgoChainLink? link = _duel.Chains.ActiveContextLink;
-        if (link is not null && (e is null || ReferenceEquals(link.Effect, e)))
-            link.Context.Targets.AddCard(c);
-    }
+    public void CardCreateEffectRelation(EgoCard c, EgoEffect? e) =>
+        c.CreateEffectRelation(e ?? _duel.Chains.ActiveContextLink?.Effect);
 
     [EgoLuaMethod("Card", "IsRelateToBattle", Summary = "判断怪兽是否仍在当前战斗中", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool CardIsRelateToBattle(EgoCard c) =>
@@ -497,10 +480,10 @@ public sealed partial class EgoLuaBridge
     public bool CardIsCanBeLinkMaterial(EgoCard c, EgoCard? lc = null) => c.IsMonster && c.IsFaceUp;
 
     [EgoLuaMethod("Card", "IsXyzLevel", Summary = "判断怪兽作为超量素材时的等级是否匹配", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public bool CardIsXyzLevel(EgoCard c, EgoCard? xyzc, uint lv) => c.GetLevel() == lv;
+    public bool CardIsXyzLevel(EgoCard c, EgoCard? xyzc, uint lv) => c.GetXyzLevel(xyzc, lv) != 0;
 
     [EgoLuaMethod("Card", "GetSynchroLevel", Summary = "获取怪兽作为同调素材时的等级", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public uint CardGetSynchroLevel(EgoCard c, EgoCard? sc = null) => c.GetLevel();
+    public uint CardGetSynchroLevel(EgoCard c, EgoCard? sc = null) => c.GetSynchroLevel(sc);
 
     // 能力判定（IsAbleTo* / IsCanBe*）
 
@@ -547,18 +530,14 @@ public sealed partial class EgoLuaBridge
         CardPosition pos = CardPosition.FaceUp,
         int toPlayer = -1)
     {
-        if (!c.IsMonster)
-            return false;
-        if (!nolimit && c.ReviveLimitEnabled && c.Location is CardLocation.Grave or CardLocation.Removed && !c.IsStatus(EgoCardStatus.ProcComplete))
-            return false;
-        if (c.HasActiveEffect(EgoEffectCode.CannotSpecialSummon))
-            return false;
-        return true;
+        int destPlayer = toPlayer is 0 or 1 ? toPlayer : sumPlayer;
+        EgoSummonType st = sumType == 0 ? EgoSummonType.Special : ((EgoSummonType)sumType | EgoSummonType.Special);
+        return _duel.CanCardBeSpecialSummoned(c, e, st, sumPlayer, destPlayer, pos == 0 ? CardPosition.FaceUp : pos, nocheck, nolimit);
     }
 
     [EgoLuaMethod("Card", "IsCanBeEffectTarget", Summary = "判断卡片是否可成为指定效果的对象", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool CardIsCanBeEffectTarget(EgoCard c, EgoEffect? e = null) =>
-        !c.HasActiveEffect(EgoEffectCode.CannotBeEffectTarget);
+        c.CanBeTargetedByEffect(e ?? _duel.Chains.ActiveContextLink?.Effect);
 
     [EgoLuaMethod("Card", "IsDestructable", Summary = "判断卡片是否可被效果破坏", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool CardIsDestructable(EgoCard c, EgoEffect? e = null) =>
@@ -740,7 +719,7 @@ public sealed partial class EgoLuaBridge
     }
 
     [EgoLuaMethod("Card", "GetRitualLevel", Summary = "获取怪兽作为仪式召唤素材时的等级", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public uint CardGetRitualLevel(EgoCard c, EgoCard? rc = null) { _ = rc; return c.GetLevel(); }
+    public uint CardGetRitualLevel(EgoCard c, EgoCard? rc = null) => c.GetRitualLevel(rc);
 
     [EgoLuaMethod("Card", "IsNotTuner", Summary = "判断怪兽是否为非调整怪兽", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool CardIsNotTuner(EgoCard c, EgoCard? sc = null) { _ = sc; return !c.IsType(CardType.Tuner); }

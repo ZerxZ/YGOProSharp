@@ -240,6 +240,27 @@ internal static class TestHarness
         throw new DirectoryNotFoundException("Could not find repository root.");
     }
 
+    internal static IEnumerable<string> EnumerateRepositoryProjectDirectories(string root)
+    {
+        return Directory.EnumerateDirectories(root, "YGOProSharp.*", SearchOption.TopDirectoryOnly)
+            .Where(static dir => !Path.GetFileName(dir).EndsWith(".Native", StringComparison.OrdinalIgnoreCase) &&
+                                 !Path.GetFileName(dir).EndsWith(".Native.Edo", StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static IEnumerable<string> EnumerateRepositoryCSharpFiles(string root)
+    {
+        return EnumerateRepositoryProjectDirectories(root)
+            .SelectMany(static dir => Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories))
+            .Where(IsRepositorySourcePath);
+    }
+
+    internal static IEnumerable<string> EnumerateRepositoryCsprojFiles(string root)
+    {
+        return Directory.EnumerateDirectories(root, "YGOProSharp.*", SearchOption.TopDirectoryOnly)
+            .SelectMany(static dir => Directory.EnumerateFiles(dir, "*.csproj", SearchOption.TopDirectoryOnly))
+            .Where(IsRepositorySourcePath);
+    }
+
     internal static string ProjectText(string projectDirectory)
     {
         IEnumerable<string> files = Directory.EnumerateFiles(projectDirectory, "*.cs", SearchOption.AllDirectories)

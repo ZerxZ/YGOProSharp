@@ -34,7 +34,7 @@ public sealed class McpAndAgentBridgeTests
                 ConnectionString = $"Data Source={Path.Combine(tempRoot, "mcp_ops.db")}",
                 BootstrapAdminUser = "admin",
                 BootstrapAdminPassword = "AdminPass123",
-                Argon2MemoryKb = 4096,
+                Argon2MemoryKb = 1024,
                 Argon2Iterations = 1,
                 Argon2Parallelism = 1
             };
@@ -489,7 +489,7 @@ public sealed class McpAndAgentBridgeTests
                 ConnectionString = $"Data Source={Path.Combine(tempRoot, "mcp_fixes_ops.db")}",
                 BootstrapAdminUser = "admin",
                 BootstrapAdminPassword = "AdminPass123",
-                Argon2MemoryKb = 4096,
+                Argon2MemoryKb = 1024,
                 Argon2Iterations = 1,
                 Argon2Parallelism = 1
             };
@@ -721,6 +721,14 @@ public sealed class McpAndAgentBridgeTests
             using (deckListDoc)
             {
                 AssertTrue(deckListDoc.RootElement.GetProperty("count").GetInt32() >= 4);
+            }
+
+            // 验证进行中对局严禁通过 duel_get_replay_timeline 提前偷看全视角卡组
+            var (midTlErr, midTlDoc) = await CallPortalMcpAsync(playerTokB.RawToken, "duel_get_replay_timeline", new { duelId = "R#1" });
+            using (midTlDoc)
+            {
+                AssertTrue(midTlErr);
+                AssertEqual("duel_not_finished_or_not_found", midTlDoc.RootElement.GetProperty("error").GetString()!);
             }
 
             // 验证通召 4星「星辉剑士」(89631140) 后，duel_submit_batch 返回的同一帧快照里怪兽区已立即包含该怪兽（消除快照滞后！）

@@ -1,8 +1,10 @@
 using System.Collections.Frozen;
 using System.Globalization;
-using System.Runtime.CompilerServices;
+using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
+using NLua;
+using NLua.Exceptions;
 using YGOProSharp.Abstractions.Ocg;
 using YGOProSharp.Abstractions.Ocg.Enums;
 using YGOProSharp.EgoOcg.Core;
@@ -14,11 +16,8 @@ using EraScript;
 using EraScript.CodeGen;
 using EraScript.Diagnostics;
 using EraScript.LuaInterop;
-using EraScript.Runtime;
 using EraScript.Runtime.Abstractions;
 using EraScript.Semantics;
-using Lua;
-using Lua.Standard;
 #endif
 
 namespace YGOProSharp.EgoOcg.Scripting;
@@ -32,7 +31,7 @@ public sealed record EgoEraCompileResult(
     IReadOnlyList<string> Diagnostics);
 
 /// <summary>
-/// 统一工厂入口：自动感知本地 EraScript 编译器与纯 C# 沙箱后端是否可用，避免调用侧写条件编译分支。
+/// 统一工厂入口：底层统一使用移动端友好的原生 C Lua 5.4（<c>NLua</c>）运行全部 <c>.lua</c> 与编译后 <c>.ers</c> 脚本。
 /// </summary>
 public static class EraScriptEgoRuntimeFactory
 {
@@ -43,12 +42,9 @@ public static class EraScriptEgoRuntimeFactory
         false;
 #endif
 
-    public static IEgoLuaRuntime? TryCreate() =>
-#if EGOCG_HAS_ERASCRIPT
-        new EraScriptEgoRuntime();
-#else
-        null;
-#endif
+    public static bool IsLuaAvailable => true;
+
+    public static IEgoLuaRuntime TryCreate() => new EraScriptEgoRuntime();
 
     public static EgoEraCompileResult CompileToLua(
         string eraSource,
@@ -63,21 +59,63 @@ public static class EraScriptEgoRuntimeFactory
     }
 }
 
-#if EGOCG_HAS_ERASCRIPT
 /// <summary>
-/// 基于真实 <c>EraScript</c>（<see cref="EraEngine"/> + 纯 C# 零原生 <see cref="LuaCSharpBackend"/>）的 EgoOcg 双代脚本运行时：
-/// 1) 新一代 EgoScript v2（隔离在 <c>ego/</c> 目录的 <c>.ers</c>）：同时支持声明式 <c>@Activate/@Quick/@Ignition/@Trigger/@Continuous</c> 装饰器
-///    与组合式 <c>export function setup(card: EgoCardDef)</c>，单参 <c>ctx: EffectContext</c> + 原生零 <c>await</c> 协程选卡/YesNo/选项挂起；
-/// 2) 传统兼容层（<c>script/*.lua</c>）：完整支持 YGOPro <c>c&lt;id&gt;.lua</c> 与 EDOPro <c>local s,id=GetID()</c>，自动投影 Roslyn 生成的全部常量与 5 大库，
-///    并同步补齐 <c>Duel.SelectYesNo</c> / <c>Duel.SelectOption</c> / <c>Duel.SelectMatchingCard</c> 协程挂起。
+/// 基于原生 C <c>Lua 5.4</c>（<c>NLua</c>，支持 Android/iOS/桌面端）的 EgoOcg 统一脚本运行时：
+/// 1) 原生支持 Lua 5.4 位运算符（<c>&amp; | ~ &lt;&lt; &gt;&gt; //</c>）、64 位整数、<c>goto</c>、<c>utf8</c> 与 <c>local x &lt;const&gt;</c>，彻底移除 Lua 5.2 转译器；
+/// 2) 通过纯 Lua 词法闭包代理注册表与 <c>coroutine.yield</c> 蹦床桥接 <see cref="EgoInteractionGate"/>，实现零 C 调用边界冲突的选卡/YesNo/选项挂起；
+/// 3) 内置严格安全沙箱（禁用 <c>os/io/package/debug/load/dofile/loadfile/luanet</c>、反射拦截、<c>string.rep</c> 64KB 上限与指令/耗时熔断）。
 /// </summary>
 public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCallbackBinder
 {
-    private sealed record V2HookRegistration(
-        string HookKind,
-        string FunctionName,
-        IReadOnlyDictionary<string, object?> Options,
-        object Handler);
+    internal const int ProxyKindCard = 1;
+    internal const int ProxyKindGroup = 2;
+    internal const int ProxyKindEffect = 3;
+
+    internal readonly record struct HostReturn(
+        int Tag,
+        object? First = null,
+        object? Second = null,
+        int FirstProxyId = 0,
+        int SecondProxyId = 0,
+        object?[]? MultiValues = null,
+        int[]? MultiProxyIds = null)
+    {
+        public static HostReturn Zero => new(0);
+        public static HostReturn Yield => new(-1);
+        public static HostReturn Single(object? val, int proxyId = 0) => new(1, First: val, FirstProxyId: proxyId);
+        public static HostReturn Pair(object? a, object? b, int pa = 0, int pb = 0) => new(2, First: a, Second: b, FirstProxyId: pa, SecondProxyId: pb);
+        public static HostReturn Many(object?[] values, int[]? proxyIds = null) => values.Length switch
+        {
+            0 => Zero,
+            1 => Single(values[0], proxyIds is { Length: >= 1 } ? proxyIds[0] : 0),
+            2 => Pair(values[0], values[1], proxyIds is { Length: >= 1 } ? proxyIds[0] : 0, proxyIds is { Length: >= 2 } ? proxyIds[1] : 0),
+            _ => new(values.Length, MultiValues: values, MultiProxyIds: proxyIds)
+        };
+    }
+
+    internal sealed class HostCallContext(EraScriptEgoRuntime runtime, object?[] args, bool isYieldable)
+    {
+        public EraScriptEgoRuntime Runtime { get; } = runtime;
+        public object?[] Args { get; } = args;
+        public bool IsYieldable { get; } = isYieldable;
+        public int Count => Args.Length;
+
+        public object? Get(int index) => (uint)index < (uint)Args.Length ? Args[index] : null;
+        public bool GetBool(int index, bool defaultValue = false) =>
+            (uint)index < (uint)Args.Length ? IsLuaTruthy(Args[index]) : defaultValue;
+        public int GetInt32(int index, int defaultValue = 0) =>
+            (uint)index < (uint)Args.Length && IsNumeric(Args[index]) ? ToInt32Unchecked(Args[index]!) : defaultValue;
+        public uint GetUInt32(int index, uint defaultValue = 0U) =>
+            (uint)index < (uint)Args.Length && IsNumeric(Args[index]) ? ToUInt32Unchecked(Args[index]!) : defaultValue;
+        public long GetInt64(int index, long defaultValue = 0L) =>
+            (uint)index < (uint)Args.Length && IsNumeric(Args[index]) ? ToInt64Unchecked(Args[index]!) : defaultValue;
+        public ulong GetUInt64(int index, ulong defaultValue = 0UL) =>
+            (uint)index < (uint)Args.Length && IsNumeric(Args[index]) ? ToUInt64Unchecked(Args[index]!) : defaultValue;
+        public string? GetString(int index) =>
+            (uint)index < (uint)Args.Length && Args[index] is not null ? Convert.ToString(Args[index], CultureInfo.InvariantCulture) : null;
+        public object?[] Slice(int startIndex) =>
+            startIndex >= Args.Length ? [] : Args[startIndex..];
+    }
 
     private static readonly FrozenDictionary<string, FrozenDictionary<string, EgoLuaMethodSpec>> LibraryMethodIndex =
         EgoLuaBridge.GeneratedMethods
@@ -87,46 +125,82 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
                 static g => g.ToFrozenDictionary(static m => m.LuaName, StringComparer.Ordinal),
                 StringComparer.Ordinal);
 
-    private readonly IEraLuaBackend _backend;
-    private readonly EraEngine _engine;
-    // 不可伪造的宿主代理对象身份映射（按 CLR 引用身份 O(1) 反解，无需 Lua 表整数句柄字段，杜绝伪造句柄窃取暗牌）
-    private readonly ConditionalWeakTable<object, object> _proxyToObject = new();
-    private readonly Dictionary<object, object> _objectToProxy = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<uint, object> _cardScriptTables = [];
-    private readonly Dictionary<uint, object> _cardInitialEffects = [];
-    private readonly Dictionary<EgoCardKey, object> _cardInitialEffectsByKey = [];
-    private readonly Dictionary<EgoCardKey, object> _cardV2SetupFunctions = [];
-    private readonly Dictionary<EgoCardKey, List<V2HookRegistration>> _cardV2Hooks = [];
+    private readonly object _luaSync = new();
+    private readonly Lua _lua;
+    private readonly LuaFunction _makeCbFn;
+    private readonly LuaFunction _ensureProxyFn;
+    private readonly LuaFunction _updateCardCodeFn;
+    private readonly LuaFunction _ensureCardTableFn;
+    private readonly LuaFunction _installLibsFn;
+    private readonly LuaFunction _callSyncFn;
+    private readonly LuaFunction _coStartFn;
+    private readonly LuaFunction _coStepFn;
+    private readonly LuaFunction _newTableFn;
+    private readonly LuaFunction _setMetatableFn;
+    private readonly LuaFunction _lookupPidFn;
+    private readonly LuaTable _retValsTable;
+    private readonly LuaTable _retPidsTable;
+    private readonly LuaTable _yieldSentinel;
 
+    private readonly List<object?> _handleToObject = [null]; // 1-based handle table
+    private readonly Dictionary<object, int> _objectToHandle = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<int, Func<HostCallContext, HostReturn>> _callbacks = [];
+    private readonly Dictionary<uint, LuaTable> _cardScriptTables = [];
+    private readonly Dictionary<uint, LuaFunction> _cardInitialEffects = [];
+    private readonly Dictionary<EgoCardKey, LuaFunction> _cardInitialEffectsByKey = [];
+
+    private int _nextCallbackId;
     private EgoDuel? _duel;
     private EgoLuaBridge? _bridge;
-    private object? _cardLibTable;
-    private object? _groupLibTable;
-    private object? _effectLibTable;
-    private object? _cardProxyMt;
-    private object? _groupProxyMt;
-    private object? _effectProxyMt;
-    private (object ScriptTable, uint CardCode)? _activeGetIdContext;
+    private LuaTable? _cardLibTable;
+    private LuaTable? _groupLibTable;
+    private LuaTable? _effectLibTable;
+    private LuaTable? _duelLibTable;
+    private LuaTable? _debugLibTable;
+    private (LuaTable ScriptTable, uint CardCode)? _activeGetIdContext;
     private EgoCardKey? _activeEraCardKey;
-    private bool _bootstrapped;
+    private Func<CancellationToken, ValueTask<HostReturn>>? _pendingAsyncOp;
+
+    private int _execScopeDepth;
+    private int _retStackTop;
+    private int _currentBatches;
+    private int _maxInstructionBatches = 500;
+    private long _deadlineTickCount;
+    private bool _budgetExceeded;
+    private bool _eraIntrinsicsLoaded;
     private bool _disposed;
 
-    public IEraLuaBackend Backend => _backend;
-    public EraEngine Engine => _engine;
-
-    public EraScriptEgoRuntime(IEraLuaBackend? backend = null)
+    public EraScriptEgoRuntime()
     {
-        _backend = backend ?? new LuaCSharpBackend(LuaTarget.Lua52);
-        HostTypeCatalog catalog = BuildEgoCatalog(EgoLuaApiTarget.EgoUnified);
-        _engine = new EraEngine(_backend, catalog)
-            .UseCoreStd()
-            .SuppressHints("ERA401");
+        _lua = new Lua();
+        _lua.State.Encoding = Encoding.UTF8;
 
-        // 必须在 EraEngine 初始化之后安装（否则 EraRuntime.InstallMinimalSafePrimitives 会覆盖 getmetatable / type）
-        InstallSandboxedLua54StdLibAndBitOps();
+        _lua["__ego_host_dispatch"] = (Func<int, object?, object?, int, bool, long>)HostDispatch;
+        _lua["__ego_step_guard"] = (Action)CheckExecutionBudget;
+        _lua["__ego_is_budget_exceeded"] = (Func<bool>)(() => _budgetExceeded);
+
+        object[] boot = _lua.DoString(BootstrapLuaSource, "<ego_nlua_bootstrap>.lua")
+            ?? throw new InvalidOperationException("Failed to initialize NLua 5.4 sandbox bootstrap.");
+
+        _makeCbFn = (LuaFunction)boot[0];
+        _ensureProxyFn = (LuaFunction)boot[1];
+        _updateCardCodeFn = (LuaFunction)boot[2];
+        _ensureCardTableFn = (LuaFunction)boot[3];
+        _installLibsFn = (LuaFunction)boot[4];
+        _callSyncFn = (LuaFunction)boot[5];
+        _coStartFn = (LuaFunction)boot[6];
+        _coStepFn = (LuaFunction)boot[7];
+        _newTableFn = (LuaFunction)boot[8];
+        _setMetatableFn = (LuaFunction)boot[9];
+        _retValsTable = (LuaTable)boot[10];
+        _retPidsTable = (LuaTable)boot[11];
+        _yieldSentinel = (LuaTable)boot[12];
+        _lookupPidFn = (LuaFunction)boot[13];
+
         InstallV2HookInterceptor();
     }
 
+#if EGOCG_HAS_ERASCRIPT
     public static EgoEraCompileResult CompileEraScriptToLua(
         string eraSource,
         EgoLuaApiTarget target = EgoLuaApiTarget.EdoCompat,
@@ -148,19 +222,37 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
         return new EgoEraCompileResult(res.Success, res.LuaCode ?? string.Empty, diagnostics);
     }
 
+    private static HostTypeCatalog BuildEgoCatalog(EgoLuaApiTarget target)
+    {
+        HostTypeCatalog catalog = HostTypeCatalog.CreateStandalone()
+            .RegisterConfigKind(EgoErcLoader.RegisteredConfigKinds);
+
+        LuaAnnotationLoader.LoadFromSource(catalog, EgoV2ApiDeclarations.GenerateV2LuaLsDeclarations(), "ego/ego-v2.d.lua");
+        foreach (string hookName in EgoV2ApiDeclarations.RegisteredHookNames)
+            catalog.RegisterHookAttribute(hookName, defaultContextTypeName: "EffectContext", isKojoHook: false);
+
+        string metaLua = EgoLuaApiGenerator.GenerateLuaLsDeclarations(target);
+        LuaAnnotationLoader.LoadFromSource(catalog, metaLua, "ego-ocg.d.lua");
+        return catalog;
+    }
+#endif
+
     public void Attach(EgoDuel duel, EgoLuaBridge bridge)
     {
-        _duel = duel ?? throw new ArgumentNullException(nameof(duel));
-        _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
-        _bridge.SetCallbackBinder(this);
+        lock (_luaSync)
+        {
+            _duel = duel ?? throw new ArgumentNullException(nameof(duel));
+            _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
+            _bridge.SetCallbackBinder(this);
 
-        EnsureEraIntrinsicsBootstrapped();
-        InstallGeneratedConstants();
-        InstallGeneratedLibraries();
-        InstallAsyncDuelCompatPrimitives();
-        InstallLuaCallbackPrimitives();
-        InstallSharedProxyMetatables();
-        InstallAuxiliaryHelpers();
+            EnsureEraIntrinsicsBootstrapped();
+            InstallGeneratedConstants();
+            InstallGeneratedLibraries();
+            InstallCardEffectDebugCallbacks();
+            InstallDuelAndGroupCallbacks();
+            _installLibsFn.Call(_cardLibTable, _groupLibTable, _effectLibTable, _duelLibTable, _debugLibTable);
+            InstallAuxiliaryHelpers();
+        }
     }
 
     public bool ExecuteCardEraScript(EgoCardKey cardKey, string scriptName, ReadOnlySpan<byte> scriptBytes)
@@ -198,129 +290,130 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(card);
 
-        bool invokedAny = false;
-
-        // 1. EgoScript v2 风格 A：声明式 @Activate / @Quick / @Ignition / @Trigger / @Continuous 钩子
-        if (TryGetV2Hooks(card, out List<V2HookRegistration>? hooks) && hooks is { Count: > 0 })
+        lock (_luaSync)
         {
-            foreach (V2HookRegistration hook in hooks)
-                RegisterV2HookEffect(card, hook);
-            invokedAny = true;
-        }
+            bool invokedAny = InvokeV2InitialHooksAndSetup(card);
+            if (invokedAny)
+                return true;
 
-        // 2. EgoScript v2 风格 B：组合式 `export function setup(card: EgoCardDef)`
-        if (TryGetV2Setup(card, out object? setupFn) && setupFn is not null)
-        {
-            using CancellationTokenSource? timeoutCts = CreateSyncExecutionTimeoutSource();
+            uint code = card.OriginalCode;
+            LuaFunction? initFn = null;
+            if (!_cardInitialEffectsByKey.TryGetValue(card.CardKey, out initFn) &&
+                !_cardInitialEffects.TryGetValue(code, out initFn) &&
+                GetOrCreateCardScriptTable(code) is { } tbl)
+            {
+                initFn = tbl["initial_effect"] as LuaFunction;
+            }
+
+            if (initFn is null)
+                return false;
+
+            EnterExecutionScope();
             try
             {
-                object cardBuilder = BuildV2CardBuilderTable(card);
-                _backend.CallAsync(setupFn, [cardBuilder], timeoutCts?.Token ?? CancellationToken.None).AsTask().GetAwaiter().GetResult();
-                invokedAny = true;
+                _ = InvokeLuaSync(initFn, [card]);
+                return true;
             }
-            catch (OperationCanceledException)
+            catch (TimeoutException)
             {
-                _duel?.Log($"EgoV2 setup timed out ({card.CardKey}).", EgoLogType.Error);
+                _duel?.Log($"initial_effect timed out (c{code}).", EgoLogType.Error);
+                return false;
             }
             catch (Exception ex)
             {
-                string? luaErr = _backend.TryExtractRuntimeError(ex);
-                _duel?.Log($"EgoV2 setup error ({card.CardKey}): {luaErr ?? ex.Message}", EgoLogType.Error);
+                _duel?.Log($"[LuaError] initial_effect (c{code}): {ExtractLuaMessage(ex)}", EgoLogType.Error);
+                return false;
             }
-        }
-
-        if (invokedAny)
-            return true;
-
-        // 3. 传统 YGOPro / EDOPro 兼容入口：`initial_effect(c)`（同时支持按 EgoCardKey 与按数字卡密查找）
-        uint code = card.OriginalCode;
-        object? initFn = null;
-        if (!_cardInitialEffectsByKey.TryGetValue(card.CardKey, out initFn) &&
-            !_cardInitialEffects.TryGetValue(code, out initFn) &&
-            _cardScriptTables.TryGetValue(code, out object? tbl))
-        {
-            initFn = TryReadFunctionField(tbl, "initial_effect");
-        }
-
-        if (initFn is null)
-            return false;
-
-        using CancellationTokenSource? initTimeoutCts = CreateSyncExecutionTimeoutSource();
-        try
-        {
-            object cardProxy = WrapValue(card)!;
-            _backend.CallAsync(initFn, [cardProxy], initTimeoutCts?.Token ?? CancellationToken.None).AsTask().GetAwaiter().GetResult();
-            return true;
-        }
-        catch (OperationCanceledException)
-        {
-            _duel?.Log($"initial_effect timed out (c{code}).", EgoLogType.Error);
-            return false;
-        }
-        catch (Exception ex)
-        {
-            string? luaErr = _backend.TryExtractRuntimeError(ex);
-            _duel?.Log($"initial_effect error (c{code}): {luaErr ?? ex.Message}", EgoLogType.Error);
-            return false;
+            finally
+            {
+                ExitExecutionScope();
+            }
         }
     }
 
-    // ==================== IEgoScriptCallbackBinder（兼容旧 Lua 与异步协程挂起） ====================
+    // ==================== IEgoScriptCallbackBinder ====================
 
     public Func<EgoEffectContext, bool> BindPredicate(object callable, bool passCheckFlag) =>
-        ctx => BindAsyncPredicate(callable, passCheckFlag)(ctx, CancellationToken.None).AsTask().GetAwaiter().GetResult();
+        ctx =>
+        {
+            if (callable is not LuaFunction fn)
+                return false;
+            if (passCheckFlag)
+            {
+                object?[] checkRes = InvokeLegacyEffectSync(fn, ctx, chk: 0, isCondition: false);
+                if (!IsLuaTruthy(checkRes.Length > 0 ? checkRes[0] : true))
+                    return false;
+                object?[] execRes = InvokeLegacyEffectSync(fn, ctx, chk: 1, isCondition: false);
+                return execRes.Length == 0 || execRes[0] is null || IsLuaTruthy(execRes[0]);
+            }
+
+            object?[] condRes = InvokeLegacyEffectSync(fn, ctx, chk: null, isCondition: true);
+            return condRes.Length > 0 && IsLuaTruthy(condRes[0]);
+        };
 
     public Func<EgoEffectContext, bool> BindCheckPredicate(object callable) =>
         ctx =>
         {
-            object?[] checkRes = InvokeLegacyEffectCallbackAsync(callable, ctx, chk: 0, CancellationToken.None).AsTask().GetAwaiter().GetResult();
+            if (callable is not LuaFunction fn)
+                return false;
+            object?[] checkRes = InvokeLegacyEffectSync(fn, ctx, chk: 0, isCondition: false);
             return checkRes.Length > 0 && IsLuaTruthy(checkRes[0]);
         };
 
     public Action<EgoEffectContext> BindOperation(object callable) =>
-        ctx => BindAsyncOperation(callable)(ctx, CancellationToken.None).AsTask().GetAwaiter().GetResult();
-
-    public Func<EgoEffectContext, CancellationToken, ValueTask<bool>> BindAsyncPredicate(object callable, bool passCheckFlag)
-    {
-        return async (ctx, ct) =>
+        ctx =>
         {
+            if (callable is LuaFunction fn)
+                _ = InvokeLegacyEffectSync(fn, ctx, chk: null, isCondition: false);
+        };
+
+    public Func<EgoEffectContext, CancellationToken, ValueTask<bool>> BindAsyncPredicate(object callable, bool passCheckFlag) =>
+        async (ctx, ct) =>
+        {
+            if (callable is not LuaFunction fn)
+                return false;
             if (passCheckFlag)
             {
-                object?[] checkRes = await InvokeLegacyEffectCallbackAsync(callable, ctx, chk: 0, ct);
+                object?[] checkRes = InvokeLegacyEffectSync(fn, ctx, chk: 0, isCondition: false);
                 if (!IsLuaTruthy(checkRes.Length > 0 ? checkRes[0] : true))
                     return false;
-
-                object?[] execRes = await InvokeLegacyEffectCallbackAsync(callable, ctx, chk: 1, ct);
+                object?[] execRes = await InvokeLegacyEffectCoroutineAsync(fn, ctx, chk: 1, ct);
                 return execRes.Length == 0 || execRes[0] is null || IsLuaTruthy(execRes[0]);
             }
 
-            object?[] condRes = await InvokeLegacyEffectCallbackAsync(callable, ctx, chk: null, ct, isCondition: true);
+            object?[] condRes = InvokeLegacyEffectSync(fn, ctx, chk: null, isCondition: true);
             return condRes.Length > 0 && IsLuaTruthy(condRes[0]);
         };
-    }
 
-    public Func<EgoEffectContext, CancellationToken, ValueTask<bool>> BindAsyncExecPredicate(object callable)
-    {
-        return async (ctx, ct) =>
+    public Func<EgoEffectContext, CancellationToken, ValueTask<bool>> BindAsyncExecPredicate(object callable) =>
+        async (ctx, ct) =>
         {
-            object?[] execRes = await InvokeLegacyEffectCallbackAsync(callable, ctx, chk: 1, ct);
+            if (callable is not LuaFunction fn)
+                return false;
+            object?[] execRes = await InvokeLegacyEffectCoroutineAsync(fn, ctx, chk: 1, ct);
             return execRes.Length == 0 || execRes[0] is null || IsLuaTruthy(execRes[0]);
         };
-    }
 
     public Func<EgoEffectContext, CancellationToken, ValueTask> BindAsyncOperation(object callable) =>
-        async (ctx, ct) => _ = await InvokeLegacyEffectCallbackAsync(callable, ctx, chk: null, ct, isCondition: false);
+        async (ctx, ct) =>
+        {
+            if (callable is LuaFunction fn)
+                _ = await InvokeLegacyEffectCoroutineAsync(fn, ctx, chk: null, ct);
+        };
 
     public Func<EgoEffect, EgoCard, bool> BindTargetFilter(object callable) =>
         (eff, card) =>
         {
+            if (callable is not LuaFunction fn)
+                return false;
             try
             {
-                object?[] res = _backend.CallAsync(callable, [WrapValue(eff), WrapValue(card)]).AsTask().GetAwaiter().GetResult();
+                object?[] res = InvokeLuaSyncLocked(fn, [eff, card]);
                 return res.Length > 0 && IsLuaTruthy(res[0]);
             }
-            catch
+            catch (Exception ex)
             {
+                _duel?.Log($"[LuaError] TargetFilter (c{eff.Handler.OriginalCode}): {ExtractLuaMessage(ex)}", EgoLogType.Error);
                 return false;
             }
         };
@@ -328,18 +421,21 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
     public Func<EgoEffect, EgoCard?, int> BindValueInt(object callable) =>
         (eff, card) =>
         {
+            if (callable is not LuaFunction fn)
+                return 0;
             try
             {
-                object?[] args = card is not null ? [WrapValue(eff), WrapValue(card)] : [WrapValue(eff)];
-                object?[] res = _backend.CallAsync(callable, args).AsTask().GetAwaiter().GetResult();
+                object?[] args = card is not null ? [eff, card] : [eff];
+                object?[] res = InvokeLuaSyncLocked(fn, args);
                 if (res.Length == 0 || res[0] is null)
                     return 0;
                 if (res[0] is bool b)
                     return b ? 1 : 0;
-                return IsNumeric(res[0]) ? unchecked((int)(long)Convert.ToDouble(res[0], CultureInfo.InvariantCulture)) : 0;
+                return IsNumeric(res[0]) ? ToInt32Unchecked(res[0]!) : 0;
             }
-            catch
+            catch (Exception ex)
             {
+                _duel?.Log($"[LuaError] Value (c{eff.Handler.OriginalCode}): {ExtractLuaMessage(ex)}", EgoLogType.Error);
                 return 0;
             }
         };
@@ -347,13 +443,16 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
     public Func<EgoEffect, EgoEffect, bool> BindImmuneFilter(object callable) =>
         (eff, sourceEffect) =>
         {
+            if (callable is not LuaFunction fn)
+                return false;
             try
             {
-                object?[] res = _backend.CallAsync(callable, [WrapValue(eff), WrapValue(sourceEffect)]).AsTask().GetAwaiter().GetResult();
+                object?[] res = InvokeLuaSyncLocked(fn, [eff, sourceEffect]);
                 return res.Length > 0 && IsLuaTruthy(res[0]);
             }
-            catch
+            catch (Exception ex)
             {
+                _duel?.Log($"[LuaError] ImmuneFilter (c{eff.Handler.OriginalCode}): {ExtractLuaMessage(ex)}", EgoLogType.Error);
                 return false;
             }
         };
@@ -361,33 +460,63 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
     public Func<EgoEffect, int, int, bool> BindChainLimit(object callable) =>
         (eff, rp, tp) =>
         {
+            if (callable is not LuaFunction fn)
+                return true;
             try
             {
-                object?[] res = _backend.CallAsync(callable, [WrapValue(eff), (double)rp, (double)tp]).AsTask().GetAwaiter().GetResult();
+                object?[] res = InvokeLuaSyncLocked(fn, [eff, (long)rp, (long)tp]);
                 return res.Length == 0 || IsLuaTruthy(res[0]);
             }
-            catch
+            catch (Exception ex)
             {
+                _duel?.Log($"[LuaError] ChainLimit: {ExtractLuaMessage(ex)}", EgoLogType.Error);
                 return true;
             }
         };
 
-    public void Dispose()
+    public bool EvaluateCustomPredicate(object callable, ReadOnlySpan<object?> args)
     {
-        if (_disposed)
-            return;
-        _disposed = true;
+        if (callable is not LuaFunction fn)
+            return false;
         try
         {
-            _engine.Dispose();
+            object?[] res = InvokeLuaSyncLocked(fn, args);
+            return res.Length > 0 && IsLuaTruthy(res[0]);
         }
-        catch (InvalidOperationException)
+        catch (Exception ex)
         {
-            // 若 LuaCSharp VM 在取消/超时竞态下仍处于退栈尾声，容错跳过避免析构二次抛异常
+            _duel?.Log($"[LuaError] CustomPredicate: {ExtractLuaMessage(ex)}", EgoLogType.Error);
+            return false;
         }
     }
 
-    // ==================== 内部执行与 EgoScript v2 双风格绑定 ====================
+    public void Dispose()
+    {
+        lock (_luaSync)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            _pendingAsyncOp = null;
+            _makeCbFn.Dispose();
+            _ensureProxyFn.Dispose();
+            _updateCardCodeFn.Dispose();
+            _ensureCardTableFn.Dispose();
+            _installLibsFn.Dispose();
+            _callSyncFn.Dispose();
+            _coStartFn.Dispose();
+            _coStepFn.Dispose();
+            _newTableFn.Dispose();
+            _setMetatableFn.Dispose();
+            _lookupPidFn.Dispose();
+            _retValsTable.Dispose();
+            _retPidsTable.Dispose();
+            _yieldSentinel.Dispose();
+            _lua.Dispose();
+        }
+    }
+
+    // ==================== 脚本执行、代理与协程内核 ====================
 
     private bool ExecuteScriptCore(string scriptName, ReadOnlySpan<byte> scriptBytes, EgoCardKey? explicitCardKey)
     {
@@ -400,925 +529,551 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
             return false;
         }
 
-        EnsureEraIntrinsicsBootstrapped();
-
-        string source = Encoding.UTF8.GetString(scriptBytes);
-        uint cardCode = TryExtractCardCode(scriptName);
-        if (cardCode == 0 && explicitCardKey is { IsEmpty: false } key)
-            cardCode = key.TryGetLegacyCode(out uint legacy) ? legacy : key.ComputeSyntheticWireCode();
-
-        bool isEraScript = scriptName.EndsWith(".ers", StringComparison.OrdinalIgnoreCase);
-
-        object scriptTable = cardCode != 0
-            ? GetOrCreateCardScriptTable(cardCode)
-            : _backend.CreateTable();
-
-        if (cardCode != 0)
+        lock (_luaSync)
         {
-            _backend.SetGlobal("self_table", scriptTable);
-            _backend.SetGlobal("self_code", (double)cardCode);
-        }
+            EnsureEraIntrinsicsBootstrapped();
 
-        _activeGetIdContext = (scriptTable, cardCode);
-        using CancellationTokenSource? timeoutCts = CreateSyncExecutionTimeoutSource();
-        CancellationToken execToken = timeoutCts?.Token ?? CancellationToken.None;
-        try
-        {
-            object?[] returns;
-            if (isEraScript)
-            {
-                EraCompileResult compiled = _engine.Compiler.Compile(
-                    source,
-                    scriptName,
-                    emitOptions: EraEmitOptions.ForTarget(_backend.TargetLua));
+            string source = Encoding.UTF8.GetString(scriptBytes);
+            uint cardCode = TryExtractCardCode(scriptName);
+            if (cardCode == 0 && explicitCardKey is { IsEmpty: false } key)
+                cardCode = key.TryGetLegacyCode(out uint legacy) ? legacy : key.ComputeSyntheticWireCode();
 
-                if (!compiled.Success)
-                {
-                    foreach (EraDiagnostic diag in compiled.Diagnostics.Where(static d => d.Severity == DiagnosticSeverity.Error))
-                        _duel.Log($"EraScript [{diag.Code}] {scriptName}:{diag.Span.Line} {diag.Message}", EgoLogType.Error);
-                    return false;
-                }
+            bool isEraScript = scriptName.EndsWith(".ers", StringComparison.OrdinalIgnoreCase);
+            LuaTable scriptTable = cardCode != 0 ? GetOrCreateCardScriptTable(cardCode) : CreateLuaTable();
 
-                returns = _backend.ExecuteLuaAsync(compiled.LuaCode!, scriptName, execToken).AsTask().GetAwaiter().GetResult();
-            }
-            else
-            {
-                string lua52Compatible = EgoLua54CompatTranspiler.TranspileToLua52(source);
-                returns = _backend.ExecuteLuaAsync(lua52Compatible, scriptName, execToken).AsTask().GetAwaiter().GetResult();
-            }
-
-            object? exportedModule = returns.Length > 0 ? returns[0] : null;
-
-            // 若传统脚本在顶层执行了 `c<id> = {}` 覆盖全局表，同步回 _cardScriptTables 并补齐 Card 元表链
-            if (cardCode != 0 && _backend.GetGlobal($"c{cardCode}") is { } globalCardTbl &&
-                IsBackendTable(globalCardTbl) && !ReferenceEquals(globalCardTbl, scriptTable))
-            {
-                scriptTable = globalCardTbl;
-                _backend.SetTableField(scriptTable, "__index", scriptTable);
-                if (_cardLibTable is not null)
-                    _backend.SetMetatable(scriptTable, _cardLibTable);
-                _cardScriptTables[cardCode] = scriptTable;
-            }
-
-            // 捕获 EgoScript v2 `export function setup(card: EgoCardDef)`
-            if (explicitCardKey is { IsEmpty: false } v2Key)
-            {
-                object? setupFn = TryReadFunctionField(exportedModule, "setup") ?? _backend.GetGlobal("setup");
-                if (setupFn is not null)
-                    _cardV2SetupFunctions[v2Key] = setupFn;
-            }
-
-            // 捕获传统 `initial_effect(c)`（同时按 EgoCardKey 与 cardCode 双索引存储）
-            object? initFn = TryReadFunctionField(exportedModule, "initial_effect")
-                ?? TryReadFunctionField(scriptTable, "initial_effect")
-                ?? _backend.GetGlobal("initial_effect");
-
-            if (initFn is not null)
-            {
-                if (explicitCardKey is { IsEmpty: false } initKey)
-                    _cardInitialEffectsByKey[initKey] = initFn;
-                if (cardCode != 0)
-                    _cardInitialEffects[cardCode] = initFn;
-            }
-
-            return true;
-        }
-        catch (OperationCanceledException)
-        {
-            _duel.Log($"Script execution timed out ({scriptName}).", EgoLogType.Error);
-            return false;
-        }
-        catch (Exception ex)
-        {
-            string? luaErr = _backend.TryExtractRuntimeError(ex);
-            _duel.Log($"Script error ({scriptName}): {luaErr ?? ex.Message}", EgoLogType.Error);
-            return false;
-        }
-        finally
-        {
-            _activeGetIdContext = null;
             if (cardCode != 0)
             {
-                _backend.SetGlobal("self_table", null);
-                _backend.SetGlobal("self_code", null);
+                _lua["self_table"] = scriptTable;
+                _lua["self_code"] = (long)cardCode;
             }
-        }
-    }
 
-    private void InstallV2HookInterceptor()
-    {
-        _backend.RegisterFunction("__era_register_hook", (args, _) =>
-        {
-            string attrName = args.Length > 0 && args[0] is not null ? args[0]!.ToString()! : string.Empty;
-            string fnName = args.Length > 1 && args[1] is not null ? args[1]!.ToString()! : string.Empty;
-            object? argsTbl = args.Length > 2 ? args[2] : null;
-            object? handler = args.Length > 3 ? args[3] : null;
-
-            if (handler is null || _activeEraCardKey is not { IsEmpty: false } cardKey)
-                return ValueTask.FromResult<object?>(null);
-
-            Dictionary<string, object?> options = new(StringComparer.OrdinalIgnoreCase);
-            if (argsTbl is not null && IsBackendTable(argsTbl))
+            _activeGetIdContext = (scriptTable, cardCode);
+            EnterExecutionScope();
+            try
             {
-                foreach ((object k, object? v) in _backend.ReadDictionary(argsTbl))
+                string luaSourceToRun;
+                if (isEraScript)
                 {
-                    if (k is string ks)
-                        options[ks] = v;
-                }
-            }
-
-            if (!_cardV2Hooks.TryGetValue(cardKey, out List<V2HookRegistration>? list))
-            {
-                list = [];
-                _cardV2Hooks[cardKey] = list;
-            }
-
-            list.Add(new V2HookRegistration(attrName, fnName, options, handler));
-            return ValueTask.FromResult<object?>(null);
-        });
-    }
-
-    private void RegisterV2HookEffect(EgoCard card, V2HookRegistration hook)
-    {
-        if (_duel is null)
-            return;
-
-        EgoEffectType effType = hook.HookKind.ToLowerInvariant() switch
-        {
-            "quick" => EgoEffectType.QuickOptional,
-            "ignition" => EgoEffectType.Ignition,
-            "trigger" => ReadBoolOption(hook.Options, "forced") ? (EgoEffectType.Single | EgoEffectType.TriggerForced) : (EgoEffectType.Single | EgoEffectType.TriggerOptional),
-            "continuous" => EgoEffectType.Continuous | EgoEffectType.Field,
-            _ => EgoEffectType.Activate
-        };
-
-        EgoEffectCode effCode = hook.Options.TryGetValue("event", out object? evObj) && evObj is string evName
-            ? ParseEventCode(evName)
-            : EgoEffectCode.FreeChain;
-
-        RegisterV2EffectSpec(card, effType, effCode, hook.Options, explicitResolve: hook.Handler);
-    }
-
-    private object BuildV2CardBuilderTable(EgoCard card)
-    {
-        object tbl = _backend.CreateTable();
-        _backend.SetTableField(tbl, "key", card.CardKey.Value);
-        _backend.SetTableField(tbl, "code", (double)card.Code);
-        _backend.SetTableField(tbl, "name", card.DisplayName ?? card.CardKey.Value);
-
-        void BindRegistrar(string methodName, EgoEffectType defaultType, bool expectsEventName)
-        {
-            Func<object?[], CancellationToken, ValueTask<object?>> fn = (rawArgs, _) =>
-            {
-                int argOffset = rawArgs.Length > 0 && ReferenceEquals(rawArgs[0], tbl) ? 1 : 0;
-                EgoEffectCode code = EgoEffectCode.FreeChain;
-                object? specObj;
-
-                if (expectsEventName)
-                {
-                    string evName = rawArgs.Length > argOffset ? rawArgs[argOffset]?.ToString() ?? string.Empty : string.Empty;
-                    code = ParseEventCode(evName);
-                    specObj = rawArgs.Length > argOffset + 1 ? rawArgs[argOffset + 1] : null;
+#if EGOCG_HAS_ERASCRIPT
+                    HostTypeCatalog catalog = BuildEgoCatalog(EgoLuaApiTarget.EgoUnified);
+                    EraCompiler compiler = new(catalog);
+                    compiler.DiagnosticOptions.EnableLuaCompatHints = false;
+                    EraCompileResult compiled = compiler.Compile(source, scriptName, emitOptions: EraEmitOptions.ForTarget(LuaTarget.Lua54));
+                    if (!compiled.Success)
+                    {
+                        foreach (EraDiagnostic diag in compiled.Diagnostics.Where(static d => d.Severity == DiagnosticSeverity.Error))
+                            _duel.Log($"EraScript [{diag.Code}] {scriptName}:{diag.Span.Line} {diag.Message}", EgoLogType.Error);
+                        return false;
+                    }
+                    luaSourceToRun = compiled.LuaCode!;
+#else
+                    _duel.Log($"EraScript compiler is not available ({scriptName}).", EgoLogType.Error);
+                    return false;
+#endif
                 }
                 else
                 {
-                    specObj = rawArgs.Length > argOffset ? rawArgs[argOffset] : null;
+                    luaSourceToRun = source;
                 }
 
-                if (specObj is not null && IsBackendTable(specObj))
+                object[] returns = _lua.DoString(luaSourceToRun, scriptName) ?? [];
+                if (_budgetExceeded)
+                    throw new TimeoutException($"Script execution timed out ({scriptName}).");
+
+                LuaTable? exportedModule = returns.Length > 0 ? returns[0] as LuaTable : null;
+
+                if (cardCode != 0 && _lua[$"c{cardCode}"] is LuaTable globalCardTbl)
                 {
-                    Dictionary<string, object?> opts = new(StringComparer.OrdinalIgnoreCase);
-                    foreach ((object k, object? v) in _backend.ReadDictionary(specObj))
+                    scriptTable = (LuaTable)_ensureCardTableFn.Call((long)cardCode, globalCardTbl)[0];
+                    _cardScriptTables[cardCode] = scriptTable;
+                }
+
+                if (explicitCardKey is { IsEmpty: false } v2Key)
+                {
+                    LuaFunction? setupFn = (exportedModule?["setup"] as LuaFunction) ?? (_lua["setup"] as LuaFunction);
+                    if (setupFn is not null)
                     {
-                        if (k is string ks)
-                            opts[ks] = v;
+                        _cardV2SetupFunctions[v2Key] = setupFn;
+                        _lua["setup"] = null;
                     }
-
-                    EgoEffectType resolvedType = defaultType;
-                    if (expectsEventName && ReadBoolOption(opts, "forced"))
-                        resolvedType = EgoEffectType.Single | EgoEffectType.TriggerForced;
-
-                    RegisterV2EffectSpec(card, resolvedType, code, opts, explicitResolve: null);
                 }
-                return ValueTask.FromResult<object?>(null);
-            };
-            _backend.SetTableField(tbl, methodName, fn);
-        }
 
-        BindRegistrar("on_activate", EgoEffectType.Activate, expectsEventName: false);
-        BindRegistrar("on_quick", EgoEffectType.QuickOptional, expectsEventName: false);
-        BindRegistrar("on_ignition", EgoEffectType.Ignition, expectsEventName: false);
-        BindRegistrar("on_trigger", EgoEffectType.Single | EgoEffectType.TriggerOptional, expectsEventName: true);
-        BindRegistrar("on_continuous", EgoEffectType.Continuous | EgoEffectType.Field, expectsEventName: false);
-        return tbl;
-    }
+                LuaFunction? initFn = (exportedModule?["initial_effect"] as LuaFunction)
+                    ?? (scriptTable["initial_effect"] as LuaFunction)
+                    ?? (_lua["initial_effect"] as LuaFunction);
 
-    private void RegisterV2EffectSpec(
-        EgoCard card,
-        EgoEffectType effectType,
-        EgoEffectCode effectCode,
-        IReadOnlyDictionary<string, object?> opts,
-        object? explicitResolve)
-    {
-        if (_duel is null)
-            return;
-
-        EgoEffect eff = _duel.CreateEffect(card);
-        eff.Type = effectType;
-        eff.Code = effectCode;
-
-        if (opts.TryGetValue("range", out object? rangeObj) && rangeObj is string rangeStr)
-            eff.Range = ParseLocationRange(rangeStr);
-        else if ((effectType & (EgoEffectType.TriggerOptional | EgoEffectType.TriggerForced)) != 0)
-            eff.Range = CardLocation.MonsterZone | CardLocation.SpellZone | CardLocation.Grave | CardLocation.Hand;
-
-        if (ReadBoolOption(opts, "once") || ReadBoolOption(opts, "once_per_turn"))
-        {
-            eff.CountLimit = 1;
-            eff.CountLimitCode = card.OriginalCode;
-        }
-        else if (opts.TryGetValue("count_limit", out object? cl) && cl is not null && IsNumeric(cl))
-        {
-            eff.CountLimit = Convert.ToInt32(cl, CultureInfo.InvariantCulture);
-            eff.CountLimitCode = card.OriginalCode;
-        }
-
-        if (opts.TryGetValue("desc", out object? descObj) && descObj is not null && IsNumeric(descObj))
-            eff.Description = Convert.ToUInt32(descObj, CultureInfo.InvariantCulture);
-
-        int costLp = opts.TryGetValue("cost_lp", out object? lpObj) && lpObj is not null && IsNumeric(lpObj)
-            ? Convert.ToInt32(lpObj, CultureInfo.InvariantCulture)
-            : 0;
-
-        object? whenFn = opts.TryGetValue("when", out object? w) ? w : null;
-        if (whenFn is not null || costLp > 0)
-        {
-            eff.Condition = ctx =>
-            {
-                if (costLp > 0 && ctx.Duel.GetPlayerField(ctx.TriggerPlayer).LifePoints < costLp)
-                    return false;
-                if (whenFn is null)
-                    return true;
-                object?[] res = _backend.CallAsync(whenFn, [BuildV2EffectContextTable(ctx)]).AsTask().GetAwaiter().GetResult();
-                return res.Length > 0 && IsLuaTruthy(res[0]);
-            };
-        }
-
-        object? costFn = opts.TryGetValue("cost", out object? c) ? c : null;
-        if (costFn is not null || costLp > 0)
-        {
-            eff.AsyncCost = async (ctx, ct) =>
-            {
-                if (costLp > 0 && !ctx.Duel.PayLpCost(ctx.TriggerPlayer, costLp))
-                    return false;
-                if (costFn is null)
-                    return true;
-                object?[] res = await _backend.CallAsync(costFn, [BuildV2EffectContextTable(ctx)], ct);
-                return res.Length == 0 || res[0] is null || IsLuaTruthy(res[0]);
-            };
-        }
-
-        object? resolveFn = explicitResolve ?? (opts.TryGetValue("resolve", out object? r) ? r : null);
-        if (resolveFn is not null)
-        {
-            eff.AsyncOperation = async (ctx, ct) =>
-            {
-                _ = await _backend.CallAsync(resolveFn, [BuildV2EffectContextTable(ctx)], ct);
-            };
-        }
-
-        card.RegisterEffect(eff);
-    }
-
-    private object BuildV2EffectContextTable(EgoEffectContext ctx)
-    {
-        object tbl = _backend.CreateTable();
-        _backend.SetTableField(tbl, "self", BuildV2PlayerViewTable(ctx.Duel, ctx.TriggerPlayer));
-        _backend.SetTableField(tbl, "opponent", BuildV2PlayerViewTable(ctx.Duel, 1 - ctx.TriggerPlayer));
-        _backend.SetTableField(tbl, "card", BuildV2CardViewTable(ctx.Handler));
-        _backend.SetTableField(tbl, "chain_link", (double)ctx.ChainLinkNumber);
-        _backend.SetTableField(tbl, "turn", (double)ctx.Duel.TurnCount);
-        _backend.SetTableField(tbl, "phase", (double)(int)ctx.Duel.CurrentPhase);
-
-        // 零 await 协程挂起：单卡选择
-        _backend.SetTableField(tbl, "select_card", (Func<object?[], CancellationToken, ValueTask<object?>>)(async (args, ct) =>
-        {
-            int off = args.Length > 0 && ReferenceEquals(args[0], tbl) ? 1 : 0;
-            List<EgoCard> candidates = ExtractCardList(args.Length > off ? args[off] : null);
-            string? prompt = args.Length > off + 1 ? args[off + 1]?.ToString() : null;
-            if (candidates.Count == 0) return null;
-            IReadOnlyList<EgoCard> chosen = await ctx.Duel.SelectCardsAsync(ctx.TriggerPlayer, candidates, 1, 1, cancelable: false, prompt, ct);
-            return chosen.Count > 0 ? BuildV2CardViewTable(chosen[0]) : null;
-        }));
-
-        // 零 await 协程挂起：多卡选择
-        _backend.SetTableField(tbl, "select_cards", (Func<object?[], CancellationToken, ValueTask<object?>>)(async (args, ct) =>
-        {
-            int off = args.Length > 0 && ReferenceEquals(args[0], tbl) ? 1 : 0;
-            List<EgoCard> candidates = ExtractCardList(args.Length > off ? args[off] : null);
-            int min = args.Length > off + 1 && IsNumeric(args[off + 1]) ? Convert.ToInt32(args[off + 1], CultureInfo.InvariantCulture) : 1;
-            int max = args.Length > off + 2 && IsNumeric(args[off + 2]) ? Convert.ToInt32(args[off + 2], CultureInfo.InvariantCulture) : min;
-            bool cancelable = args.Length > off + 3 && args[off + 3] is bool b && b;
-            string? prompt = args.Length > off + 4 ? args[off + 4]?.ToString() : null;
-            IReadOnlyList<EgoCard> chosen = await ctx.Duel.SelectCardsAsync(ctx.TriggerPlayer, candidates, min, max, cancelable, prompt, ct);
-            return BuildCardViewArray(chosen);
-        }));
-
-        // 零 await 协程挂起：Yes / No 确认
-        _backend.SetTableField(tbl, "ask_yes_no", (Func<object?[], CancellationToken, ValueTask<object?>>)(async (args, ct) =>
-        {
-            int off = args.Length > 0 && ReferenceEquals(args[0], tbl) ? 1 : 0;
-            string prompt = args.Length > off ? args[off]?.ToString() ?? string.Empty : string.Empty;
-            bool accepted = await ctx.Duel.SelectYesNoAsync(ctx.TriggerPlayer, prompt, 0, ct);
-            return accepted;
-        }));
-
-        // 零 await 协程挂起：多选项
-        _backend.SetTableField(tbl, "choose_option", (Func<object?[], CancellationToken, ValueTask<object?>>)(async (args, ct) =>
-        {
-            int off = args.Length > 0 && ReferenceEquals(args[0], tbl) ? 1 : 0;
-            List<string> options = [];
-            if (args.Length > off && args[off] is not null)
-            {
-                foreach (object? item in _backend.ReadArray(args[off]!))
+                if (initFn is not null)
                 {
-                    if (item is not null)
-                        options.Add(item.ToString() ?? string.Empty);
+                    if (explicitCardKey is { IsEmpty: false } initKey)
+                        _cardInitialEffectsByKey[initKey] = initFn;
+                    if (cardCode != 0)
+                        _cardInitialEffects[cardCode] = initFn;
+                    _lua["initial_effect"] = null;
+                }
+
+                return true;
+            }
+            catch (TimeoutException)
+            {
+                _duel.Log($"Script execution timed out ({scriptName}).", EgoLogType.Error);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                if (_budgetExceeded)
+                {
+                    _duel.Log($"Script execution timed out ({scriptName}).", EgoLogType.Error);
+                    return false;
+                }
+                _duel.Log($"Script error ({scriptName}): {ExtractLuaMessage(ex)}", EgoLogType.Error);
+                return false;
+            }
+            finally
+            {
+                ExitExecutionScope();
+                _activeGetIdContext = null;
+                if (cardCode != 0)
+                {
+                    _lua["self_table"] = null;
+                    _lua["self_code"] = null;
                 }
             }
-            string? prompt = args.Length > off + 1 ? args[off + 1]?.ToString() : null;
-            int idx = await ctx.Duel.SelectOptionAsync(ctx.TriggerPlayer, options, prompt, ct);
-            return (double)idx;
-        }));
-
-        // 领域动作
-        _backend.SetTableField(tbl, "destroy", WrapSync(args =>
-        {
-            int off = args.Length > 0 && ReferenceEquals(args[0], tbl) ? 1 : 0;
-            List<EgoCard> targets = ExtractCardList(args.Length > off ? args[off] : null);
-            int total = 0;
-            foreach (EgoCard c in targets) total += ctx.Duel.Destroy(c, EgoReason.Effect);
-            return (double)total;
-        }));
-
-        _backend.SetTableField(tbl, "banish", WrapSync(args =>
-        {
-            int off = args.Length > 0 && ReferenceEquals(args[0], tbl) ? 1 : 0;
-            List<EgoCard> targets = ExtractCardList(args.Length > off ? args[off] : null);
-            int total = 0;
-            foreach (EgoCard c in targets) total += ctx.Duel.Remove(c, CardPosition.FaceUpAttack, EgoReason.Effect);
-            return (double)total;
-        }));
-
-        _backend.SetTableField(tbl, "send_to_grave", WrapSync(args =>
-        {
-            int off = args.Length > 0 && ReferenceEquals(args[0], tbl) ? 1 : 0;
-            List<EgoCard> targets = ExtractCardList(args.Length > off ? args[off] : null);
-            int total = 0;
-            foreach (EgoCard c in targets) total += ctx.Duel.SendToGrave(c, EgoReason.Effect);
-            return (double)total;
-        }));
-
-        _backend.SetTableField(tbl, "send_to_hand", WrapSync(args =>
-        {
-            int off = args.Length > 0 && ReferenceEquals(args[0], tbl) ? 1 : 0;
-            List<EgoCard> targets = ExtractCardList(args.Length > off ? args[off] : null);
-            int total = 0;
-            foreach (EgoCard c in targets) total += ctx.Duel.SendToHand(c, EgoReason.Effect);
-            return (double)total;
-        }));
-
-        _backend.SetTableField(tbl, "special_summon", WrapSync(args =>
-        {
-            int off = args.Length > 0 && ReferenceEquals(args[0], tbl) ? 1 : 0;
-            EgoCard? target = TryUnwrapCard(args.Length > off ? args[off] : null);
-            int targetPlayer = args.Length > off + 1 && IsNumeric(args[off + 1])
-                ? Convert.ToInt32(args[off + 1], CultureInfo.InvariantCulture)
-                : ctx.TriggerPlayer;
-            return target is not null && ctx.Duel.SpecialSummon(target, targetPlayer, CardPosition.FaceUpAttack);
-        }));
-
-        _backend.SetTableField(tbl, "boost_atk", WrapSync(args =>
-        {
-            int off = args.Length > 0 && ReferenceEquals(args[0], tbl) ? 1 : 0;
-            EgoCard? target = TryUnwrapCard(args.Length > off ? args[off] : null);
-            int delta = args.Length > off + 1 && IsNumeric(args[off + 1]) ? Convert.ToInt32(args[off + 1], CultureInfo.InvariantCulture) : 0;
-            if (target is not null) ctx.Duel.AddAttackModifier(target, delta, EgoResetFlags.PhaseEnd);
-            return null;
-        }));
-
-        _backend.SetTableField(tbl, "boost_def", WrapSync(args =>
-        {
-            int off = args.Length > 0 && ReferenceEquals(args[0], tbl) ? 1 : 0;
-            EgoCard? target = TryUnwrapCard(args.Length > off ? args[off] : null);
-            int delta = args.Length > off + 1 && IsNumeric(args[off + 1]) ? Convert.ToInt32(args[off + 1], CultureInfo.InvariantCulture) : 0;
-            if (target is not null) ctx.Duel.AddDefenseModifier(target, delta, EgoResetFlags.PhaseEnd);
-            return null;
-        }));
-
-        _backend.SetTableField(tbl, "negate_previous", WrapSync(_ =>
-            ctx.ChainLinkNumber > 1 && ctx.Duel.NegateActivation(ctx.ChainLinkNumber - 1)));
-
-        _backend.SetTableField(tbl, "load_script", WrapSync(args =>
-        {
-            int off = args.Length > 0 && ReferenceEquals(args[0], tbl) ? 1 : 0;
-            string path = args.Length > off ? args[off]?.ToString() ?? string.Empty : string.Empty;
-            return ctx.Duel.LoadEraScript(path);
-        }));
-
-        _backend.SetTableField(tbl, "log", WrapSync(args =>
-        {
-            int off = args.Length > 0 && ReferenceEquals(args[0], tbl) ? 1 : 0;
-            ctx.Duel.Log(args.Length > off ? args[off]?.ToString() ?? string.Empty : string.Empty, EgoLogType.FromScript);
-            return null;
-        }));
-
-        return tbl;
+        }
     }
 
-    private object BuildV2PlayerViewTable(EgoDuel duel, int player)
+    private object?[] BuildLegacyEffectArgs(EgoEffectContext ctx, int? chk, bool isCondition)
     {
-        EgoPlayerField field = duel.GetPlayerField(player);
-        object tbl = _backend.CreateTable();
-
-        // 动态属性元表，确保多次读 ctx.self.lp 或 ctx.opponent.monsters 总是实时反映最新场况
-        object mt = _backend.CreateTable();
-        _backend.SetTableField(mt, "__index", WrapSync(args =>
-        {
-            string? key = args.Length > 1 ? args[1]?.ToString() : null;
-            return key switch
-            {
-                "id" => (double)player,
-                "lp" => (double)field.LifePoints,
-                "hand_count" => (double)field.Hand.Count,
-                "deck_count" => (double)field.MainDeck.Count,
-                "monster_count" => (double)field.GetMainMonsterCount(),
-                "spell_count" => (double)field.GetSpellZoneCount(),
-                "grave_count" => (double)field.Grave.Count,
-                "hand" => BuildCardViewArray(field.Hand),
-                "monsters" => BuildCardViewArray([.. field.EnumerateMonsters()]),
-                "spells" => BuildCardViewArray([.. field.EnumerateSpells()]),
-                "grave" => BuildCardViewArray(field.Grave),
-                _ => null
-            };
-        }));
-        _backend.SetMetatable(tbl, mt);
-
-        _backend.SetTableField(tbl, "draw", WrapSync(args =>
-        {
-            int off = args.Length > 0 && ReferenceEquals(args[0], tbl) ? 1 : 0;
-            int n = args.Length > off && IsNumeric(args[off]) ? Convert.ToInt32(args[off], CultureInfo.InvariantCulture) : 1;
-            return (double)duel.Draw(player, n, EgoReason.Effect);
-        }));
-
-        _backend.SetTableField(tbl, "damage", WrapSync(args =>
-        {
-            int off = args.Length > 0 && ReferenceEquals(args[0], tbl) ? 1 : 0;
-            int n = args.Length > off && IsNumeric(args[off]) ? Convert.ToInt32(args[off], CultureInfo.InvariantCulture) : 0;
-            return (double)duel.Damage(player, n, EgoReason.Effect);
-        }));
-
-        _backend.SetTableField(tbl, "recover", WrapSync(args =>
-        {
-            int off = args.Length > 0 && ReferenceEquals(args[0], tbl) ? 1 : 0;
-            int n = args.Length > off && IsNumeric(args[off]) ? Convert.ToInt32(args[off], CultureInfo.InvariantCulture) : 0;
-            return (double)duel.Recover(player, n, EgoReason.Effect);
-        }));
-
-        _backend.SetTableField(tbl, "pay_lp", WrapSync(args =>
-        {
-            int off = args.Length > 0 && ReferenceEquals(args[0], tbl) ? 1 : 0;
-            int cost = args.Length > off && IsNumeric(args[off]) ? Convert.ToInt32(args[off], CultureInfo.InvariantCulture) : 0;
-            return duel.PayLpCost(player, cost);
-        }));
-
-        _backend.SetTableField(tbl, "can_pay_lp", WrapSync(args =>
-        {
-            int off = args.Length > 0 && ReferenceEquals(args[0], tbl) ? 1 : 0;
-            int cost = args.Length > off && IsNumeric(args[off]) ? Convert.ToInt32(args[off], CultureInfo.InvariantCulture) : 0;
-            return cost <= 0 || field.LifePoints >= cost;
-        }));
-
-        _backend.SetTableField(tbl, "shuffle_deck", WrapSync(_ =>
-        {
-            duel.ShuffleDeck(player);
-            return null;
-        }));
-
-        return tbl;
-    }
-
-    private object BuildV2CardViewTable(EgoCard card)
-    {
-        // 通过 ConditionalWeakTable 绑定不可伪造的宿主对象身份，同时附带现代可读属性与传统 Card 方法兼容
-        object tbl = _backend.CreateTable();
-        _proxyToObject.AddOrUpdate(tbl, card);
-
-        object mt = _backend.CreateTable();
-        _backend.SetTableField(mt, "__index", WrapSync(args =>
-        {
-            string? key = args.Length > 1 ? args[1]?.ToString() : null;
-            return key switch
-            {
-                "key" => card.CardKey.Value,
-                "code" => (double)card.Code,
-                "name" => card.DisplayName ?? card.CardKey.Value,
-                "atk" => (double)card.GetAttack(),
-                "def" => (double)card.GetDefense(),
-                "level" => (double)card.GetLevel(),
-                "controller" => (double)card.Controller,
-                "owner" => (double)card.Owner,
-                "is_monster" => card.IsMonster,
-                "is_spell" => card.IsSpell,
-                "is_trap" => card.IsTrap,
-                "is_faceup" => card.IsFaceUp,
-                "add_counter" => WrapSync(callArgs =>
-                {
-                    int off = callArgs.Length > 0 && ReferenceEquals(callArgs[0], tbl) ? 1 : 0;
-                    ushort ct = callArgs.Length > off && IsNumeric(callArgs[off]) ? Convert.ToUInt16(callArgs[off], CultureInfo.InvariantCulture) : (ushort)0;
-                    ushort cnt = callArgs.Length > off + 1 && IsNumeric(callArgs[off + 1]) ? Convert.ToUInt16(callArgs[off + 1], CultureInfo.InvariantCulture) : (ushort)1;
-                    card.AddCounter(ct, cnt);
-                    return null;
-                }),
-                "get_counter" => WrapSync(callArgs =>
-                {
-                    int off = callArgs.Length > 0 && ReferenceEquals(callArgs[0], tbl) ? 1 : 0;
-                    ushort ct = callArgs.Length > off && IsNumeric(callArgs[off]) ? Convert.ToUInt16(callArgs[off], CultureInfo.InvariantCulture) : (ushort)0;
-                    return (double)card.GetCounter(ct);
-                }),
-                _ => null
-            };
-        }));
-        _backend.SetMetatable(tbl, mt);
-        return tbl;
-    }
-
-    private object BuildCardViewArray(IReadOnlyList<EgoCard> cards)
-    {
-        object arr = _backend.CreateTable();
-        for (int i = 0; i < cards.Count; i++)
-            _backend.SetTableField(arr, (double)(i + 1), BuildV2CardViewTable(cards[i]));
-        return arr;
-    }
-
-    private void InstallAsyncDuelCompatPrimitives()
-    {
-        if (_duel is null)
-            return;
-
-        object? duelObj = _backend.GetGlobal("Duel");
-        if (duelObj is null || !IsBackendTable(duelObj))
-            return;
-
-        // 为传统 YGOPro / EDOPro Lua 脚本也提供协程挂起式交互原语
-        _backend.SetTableField(duelObj, "SelectYesNo", (Func<object?[], CancellationToken, ValueTask<object?>>)(async (args, ct) =>
-        {
-            int player = args.Length > 0 && IsNumeric(args[0]) ? Convert.ToInt32(args[0], CultureInfo.InvariantCulture) : 0;
-            uint desc = args.Length > 1 && IsNumeric(args[1]) ? Convert.ToUInt32(args[1], CultureInfo.InvariantCulture) : 0U;
-            return await _duel.SelectYesNoAsync(player, $"desc:{desc}", desc, ct);
-        }));
-
-        _backend.SetTableField(duelObj, "SelectOption", (Func<object?[], CancellationToken, ValueTask<object?>>)(async (args, ct) =>
-        {
-            int player = args.Length > 0 && IsNumeric(args[0]) ? Convert.ToInt32(args[0], CultureInfo.InvariantCulture) : 0;
-            List<string> opts = [];
-            for (int i = 1; i < args.Length; i++)
-                opts.Add(args[i]?.ToString() ?? $"opt{i}");
-            return (double)await _duel.SelectOptionAsync(player, opts, null, ct);
-        }));
-    }
-
-    private void EnsureEraIntrinsicsBootstrapped()
-    {
-        if (_bootstrapped)
-            return;
-        _bootstrapped = true;
-        _backend.ExecuteLuaAsync(EraRuntimeBootstrap.PureLuaIntrinsicsChunk, "<era_bootstrap>.lua").AsTask().GetAwaiter().GetResult();
-    }
-
-    private async ValueTask<object?[]> InvokeLegacyEffectCallbackAsync(object callable, EgoEffectContext ctx, int? chk, CancellationToken ct, bool isCondition = false)
-    {
-        object? effectProxy = WrapValue(ctx.Effect);
-        bool isSummonProc = ctx.Effect.Code is EgoEffectCode.SpSummonProc or EgoEffectCode.SummonProc or EgoEffectCode.SetProc or EgoEffectCode.SpSummonProcG;
-
-        object?[] args;
+        bool isSummonProc = ctx.Effect.Code is EgoEffectCode.SpSummonProc or EgoEffectCode.SummonProc or EgoEffectCode.SetProc or EgoEffectCode.SpSummonProcG or EgoEffectCode.LimitSummonProc or EgoEffectCode.LimitSetProc;
         if (isSummonProc && isCondition && !chk.HasValue)
+            return [ctx.Effect, ctx.Handler];
+
+        if (chk.HasValue)
         {
-            // 对齐 ocgcore：EFFECT_SPSUMMON_PROC / SUMMON_PROC 的 Condition 签名为 (e, c, ...)
-            args = [effectProxy, WrapValue(ctx.Handler)];
-        }
-        else
-        {
-            object? egProxy = ctx.EventGroup is not null ? WrapValue(ctx.EventGroup) : null;
-            object? reProxy = ctx.ReasonEffect is not null ? WrapValue(ctx.ReasonEffect) : null;
-            if (chk.HasValue)
-            {
-                args = isSummonProc
-                    ? [effectProxy, (double)ctx.TriggerPlayer, egProxy, (double)ctx.EventPlayer, (double)ctx.EventValue, reProxy, (double)(uint)ctx.Reason, (double)ctx.ReasonPlayer, (double)chk.Value, WrapValue(ctx.Handler)]
-                    : [effectProxy, (double)ctx.TriggerPlayer, egProxy, (double)ctx.EventPlayer, (double)ctx.EventValue, reProxy, (double)(uint)ctx.Reason, (double)ctx.ReasonPlayer, (double)chk.Value];
-            }
-            else
-            {
-                args = isSummonProc
-                    ? [effectProxy, (double)ctx.TriggerPlayer, egProxy, (double)ctx.EventPlayer, (double)ctx.EventValue, reProxy, (double)(uint)ctx.Reason, (double)ctx.ReasonPlayer, WrapValue(ctx.Handler)]
-                    : [effectProxy, (double)ctx.TriggerPlayer, egProxy, (double)ctx.EventPlayer, (double)ctx.EventValue, reProxy, (double)(uint)ctx.Reason, (double)ctx.ReasonPlayer];
-            }
+            return isSummonProc
+                ? [ctx.Effect, (long)ctx.TriggerPlayer, ctx.EventGroup, (long)ctx.EventPlayer, (long)ctx.EventValue, ctx.ReasonEffect, (long)(uint)ctx.Reason, (long)ctx.ReasonPlayer, (long)chk.Value, ctx.Handler]
+                : [ctx.Effect, (long)ctx.TriggerPlayer, ctx.EventGroup, (long)ctx.EventPlayer, (long)ctx.EventValue, ctx.ReasonEffect, (long)(uint)ctx.Reason, (long)ctx.ReasonPlayer, (long)chk.Value];
         }
 
+        return isSummonProc
+            ? [ctx.Effect, (long)ctx.TriggerPlayer, ctx.EventGroup, (long)ctx.EventPlayer, (long)ctx.EventValue, ctx.ReasonEffect, (long)(uint)ctx.Reason, (long)ctx.ReasonPlayer, ctx.Handler]
+            : [ctx.Effect, (long)ctx.TriggerPlayer, ctx.EventGroup, (long)ctx.EventPlayer, (long)ctx.EventValue, ctx.ReasonEffect, (long)(uint)ctx.Reason, (long)ctx.ReasonPlayer];
+    }
+
+    private object?[] InvokeLegacyEffectSync(LuaFunction fn, EgoEffectContext ctx, int? chk, bool isCondition)
+    {
         try
         {
-            return await _backend.CallAsync(callable, args, ct);
+            return InvokeLuaSyncLocked(fn, BuildLegacyEffectArgs(ctx, chk, isCondition));
         }
         catch (Exception ex)
         {
-            string? luaErr = _backend.TryExtractRuntimeError(ex);
-            _duel?.Log($"Effect callback error (c{ctx.Handler.OriginalCode}): {luaErr ?? ex.Message}", EgoLogType.Error);
+            _duel?.Log($"[LuaError] Effect callback (c{ctx.Handler.OriginalCode}): {ExtractLuaMessage(ex)}", EgoLogType.Error);
             return [false];
         }
     }
 
-    private static HostTypeCatalog BuildEgoCatalog(EgoLuaApiTarget target)
+    private async ValueTask<object?[]> InvokeLegacyEffectCoroutineAsync(LuaFunction fn, EgoEffectContext ctx, int? chk, CancellationToken ct)
     {
-        HostTypeCatalog catalog = HostTypeCatalog.CreateStandalone()
-            .RegisterConfigKind(EgoErcLoader.RegisteredConfigKinds);
+        try
+        {
+            return await InvokeLuaCoroutineAsync(fn, BuildLegacyEffectArgs(ctx, chk, isCondition: false), $"c{ctx.Handler.OriginalCode}", ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _duel?.Log($"[LuaError] Async effect callback (c{ctx.Handler.OriginalCode}): {ExtractLuaMessage(ex)}", EgoLogType.Error);
+            return [false];
+        }
+    }
 
-        // 加载新一代 EgoScript v2 API 声明并注册自定义 @Hook 特性
-        LuaAnnotationLoader.LoadFromSource(catalog, EgoV2ApiDeclarations.GenerateV2LuaLsDeclarations(), "ego/ego-v2.d.lua");
-        foreach (string hookName in EgoV2ApiDeclarations.RegisteredHookNames)
-            catalog.RegisterHookAttribute(hookName, defaultContextTypeName: "EffectContext", isKojoHook: false);
+    internal object?[] InvokeLuaSyncLocked(LuaFunction fn, ReadOnlySpan<object?> args)
+    {
+        lock (_luaSync)
+        {
+            EnterExecutionScope();
+            try
+            {
+                return InvokeLuaSync(fn, args);
+            }
+            finally
+            {
+                ExitExecutionScope();
+            }
+        }
+    }
 
-        // 同时加载传统兼容 API 声明（ego-ocg.d.lua / ygopro-ocg.d.lua / edopro-ocg.d.lua）
-        string metaLua = EgoLuaApiGenerator.GenerateLuaLsDeclarations(target);
-        LuaAnnotationLoader.LoadFromSource(catalog, metaLua, "ego-ocg.d.lua");
-        return catalog;
+    internal object?[] InvokeLuaSync(LuaFunction fn, ReadOnlySpan<object?> args)
+    {
+        using LuaTable valsTbl = CreateLuaTable();
+        using LuaTable pidsTbl = CreateLuaTable();
+        for (int i = 0; i < args.Length; i++)
+        {
+            (object? raw, int pid) = PrepareForLua(args[i]);
+            if (pid != 0)
+                pidsTbl[i + 1] = (long)pid;
+            else if (raw is not null)
+                valsTbl[i + 1] = raw;
+        }
+
+        object[] rawRes = _callSyncFn.Call(fn, valsTbl, pidsTbl, (long)args.Length) ?? [];
+        object?[] res = new object?[rawRes.Length];
+        for (int i = 0; i < rawRes.Length; i++)
+            res[i] = NormalizeFromLua(rawRes[i]);
+        return res;
+    }
+
+    internal async ValueTask<object?[]> InvokeLuaCoroutineAsync(LuaFunction fn, object?[] args, string label, CancellationToken ct)
+    {
+        object? coroutineThread;
+        object[] stepResult;
+
+        lock (_luaSync)
+        {
+            EnterExecutionScope();
+            try
+            {
+                using LuaTable valsTbl = CreateLuaTable();
+                using LuaTable pidsTbl = CreateLuaTable();
+                for (int i = 0; i < args.Length; i++)
+                {
+                    (object? raw, int pid) = PrepareForLua(args[i]);
+                    if (pid != 0)
+                        pidsTbl[i + 1] = (long)pid;
+                    else if (raw is not null)
+                        valsTbl[i + 1] = raw;
+                }
+
+                stepResult = _coStartFn.Call(fn, valsTbl, pidsTbl, (long)args.Length) ?? [];
+                coroutineThread = stepResult.Length > 0 ? stepResult[0] : null;
+            }
+            finally
+            {
+                ExitExecutionScope();
+            }
+        }
+
+        int offset = 1; // coStart 返回 (co, ok, ...)；coStep 返回 (ok, ...)
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            bool ok = stepResult.Length > offset && stepResult[offset] is true;
+            if (!ok)
+            {
+                string errMsg = stepResult.Length > offset + 1 ? Convert.ToString(stepResult[offset + 1], CultureInfo.InvariantCulture) ?? "unknown error" : "unknown error";
+                _duel?.Log($"[LuaError] Coroutine ({label}): {errMsg}", EgoLogType.Error);
+                return [false];
+            }
+
+            bool isSuspendedOnPrompt = stepResult.Length > offset + 1 &&
+                                       stepResult[offset + 1] is LuaTable yieldedTbl &&
+                                       yieldedTbl.Equals(_yieldSentinel);
+
+            if (!isSuspendedOnPrompt)
+            {
+                int retLen = Math.Max(0, stepResult.Length - (offset + 1));
+                object?[] finalReturns = new object?[retLen];
+                lock (_luaSync)
+                {
+                    for (int i = 0; i < retLen; i++)
+                        finalReturns[i] = NormalizeFromLua(stepResult[offset + 1 + i]);
+                }
+                return finalReturns;
+            }
+
+            Func<CancellationToken, ValueTask<HostReturn>>? pendingOp;
+            lock (_luaSync)
+            {
+                pendingOp = _pendingAsyncOp;
+                _pendingAsyncOp = null;
+            }
+
+            HostReturn resumed = pendingOp is not null ? await pendingOp(ct) : HostReturn.Zero;
+
+            lock (_luaSync)
+            {
+                EnterExecutionScope();
+                try
+                {
+                    long code = EncodeHostReturnCode(in resumed);
+                    stepResult = _coStepFn.Call(coroutineThread, code) ?? [];
+                    offset = 0;
+                }
+                finally
+                {
+                    ExitExecutionScope();
+                }
+            }
+        }
+    }
+
+    internal HostReturn ScheduleOrRunImmediate(bool isYieldable, Func<CancellationToken, ValueTask<HostReturn>> asyncOp)
+    {
+        if (!isYieldable)
+        {
+            ValueTask<HostReturn> vt = asyncOp(CancellationToken.None);
+            return vt.IsCompleted ? vt.Result : vt.AsTask().GetAwaiter().GetResult();
+        }
+
+        _pendingAsyncOp = asyncOp;
+        return HostReturn.Yield;
+    }
+
+    internal LuaFunction CreateLuaCallback(Func<HostCallContext, HostReturn> callback)
+    {
+        int id = ++_nextCallbackId;
+        _callbacks[id] = callback;
+        return (LuaFunction)_makeCbFn.Call((long)id)[0];
+    }
+
+    private long HostDispatch(
+        int id,
+        object? packedObj,
+        object? pidsObj,
+        int argCount,
+        bool isYieldable)
+    {
+        if (!_callbacks.TryGetValue(id, out Func<HostCallContext, HostReturn>? cb))
+            return 0L;
+
+        LuaTable? packed = packedObj as LuaTable;
+        LuaTable? pids = pidsObj as LuaTable;
+        object?[] args = argCount > 0 ? new object?[argCount] : [];
+        for (int i = 1; i <= argCount; i++)
+        {
+            object? pidVal = pids?[i];
+            if (pidVal is not null && IsNumeric(pidVal))
+            {
+                int hid = ToInt32Unchecked(pidVal);
+                args[i - 1] = (uint)hid < (uint)_handleToObject.Count ? _handleToObject[hid] : null;
+            }
+            else
+            {
+                args[i - 1] = NormalizeFromLua(packed?[i]);
+            }
+        }
+
+        packed?.Dispose();
+        pids?.Dispose();
+
+        HostReturn ret = cb(new HostCallContext(this, args, isYieldable));
+        return EncodeHostReturnCode(in ret);
+    }
+
+    private long EncodeHostReturnCode(in HostReturn ret)
+    {
+        if (ret.Tag < 0)
+            return -1L;
+        if (ret.Tag == 0)
+            return 0L;
+
+        if (ret.Tag == 1)
+        {
+            if (ret.FirstProxyId != 0)
+                return ((long)ret.FirstProxyId << 3) | 1L;
+
+            (object? raw, int pid) = PrepareForLua(ret.First);
+            if (pid != 0)
+                return ((long)pid << 3) | 1L;
+            if (raw is null)
+                return 4L;
+            if (raw is bool b)
+                return b ? 3L : 2L;
+            if (raw is long l && l >= int.MinValue && l <= int.MaxValue)
+                return ((l + 0x8000_0000L) << 3) | 5L;
+
+            int singleBase = _retStackTop;
+            _retStackTop += 1;
+            _retPidsTable[singleBase + 1] = null;
+            _retValsTable[singleBase + 1] = raw;
+            return ((long)singleBase << 15) | (1L << 3) | 6L;
+        }
+
+        int count = ret.Tag;
+        int baseIdx = _retStackTop;
+        _retStackTop += count;
+
+        if (count == 2)
+        {
+            (object? r0, int p0) = ret.FirstProxyId != 0 ? (null, ret.FirstProxyId) : PrepareForLua(ret.First);
+            (object? r1, int p1) = ret.SecondProxyId != 0 ? (null, ret.SecondProxyId) : PrepareForLua(ret.Second);
+            _retPidsTable[baseIdx + 1] = p0 != 0 ? (long)p0 : null;
+            _retValsTable[baseIdx + 1] = p0 != 0 ? null : r0;
+            _retPidsTable[baseIdx + 2] = p1 != 0 ? (long)p1 : null;
+            _retValsTable[baseIdx + 2] = p1 != 0 ? null : r1;
+            return ((long)baseIdx << 15) | (2L << 3) | 6L;
+        }
+
+        object?[] vals = ret.MultiValues ?? [];
+        for (int i = 0; i < count; i++)
+        {
+            int explicitPid = ret.MultiProxyIds is not null && i < ret.MultiProxyIds.Length ? ret.MultiProxyIds[i] : 0;
+            (object? raw, int pid) = explicitPid != 0 ? (null, explicitPid) : PrepareForLua(i < vals.Length ? vals[i] : null);
+            if (pid != 0)
+            {
+                _retPidsTable[baseIdx + i + 1] = (long)pid;
+                _retValsTable[baseIdx + i + 1] = null;
+            }
+            else
+            {
+                _retPidsTable[baseIdx + i + 1] = null;
+                _retValsTable[baseIdx + i + 1] = raw;
+            }
+        }
+        return ((long)baseIdx << 15) | ((long)count << 3) | 6L;
+    }
+
+    internal int EnsureObjectHandle(object target)
+    {
+        if (_objectToHandle.TryGetValue(target, out int existing))
+            return existing;
+
+        int id = _handleToObject.Count;
+        _handleToObject.Add(target);
+        _objectToHandle[target] = id;
+
+        (int kind, uint cardCode) = target switch
+        {
+            EgoCard c => (ProxyKindCard, c.OriginalCode),
+            EgoGroup => (ProxyKindGroup, 0U),
+            EgoEffect => (ProxyKindEffect, 0U),
+            _ => (0, 0U)
+        };
+
+        if (kind != 0)
+            _ensureProxyFn.Call((long)id, (long)kind, (long)cardCode);
+
+        return id;
+    }
+
+    internal (object? Raw, int ProxyId) PrepareForLua(object? value) => value switch
+    {
+        null => (null, 0),
+        EgoCard c => (null, EnsureObjectHandle(c)),
+        EgoGroup g => (null, EnsureObjectHandle(g)),
+        EgoEffect e => (null, EnsureObjectHandle(e)),
+        bool b => (b, 0),
+        string s => (s, 0),
+        int i => ((long)i, 0),
+        uint u => ((long)u, 0),
+        long l => (l, 0),
+        ulong ul => (unchecked((long)ul), 0),
+        short s => ((long)s, 0),
+        ushort us => ((long)us, 0),
+        byte by => ((long)by, 0),
+        sbyte sb => ((long)sb, 0),
+        float f => ((double)f, 0),
+        double d => (d, 0),
+        Enum e => (Convert.ToInt64(e, CultureInfo.InvariantCulture), 0),
+        Func<HostCallContext, HostReturn> cb => (CreateLuaCallback(cb), 0),
+        _ => (value, 0)
+    };
+
+    internal object? NormalizeFromLua(object? value)
+    {
+        if (value is null)
+            return null;
+        if (value is LuaTable tbl)
+        {
+            // 若 LuaTable 自身是一个代理（例如从表元素中直接读取），反解为宿主对象
+            object[] raw = _lookupPidFn.Call(tbl);
+            if (raw.Length > 0 && raw[0] is long hid && hid > 0 && hid < _handleToObject.Count)
+            {
+                tbl.Dispose();
+                return _handleToObject[(int)hid];
+            }
+        }
+        return value;
+    }
+
+    internal LuaTable CreateLuaTable() => (LuaTable)_newTableFn.Call()[0];
+
+    internal LuaTable GetOrCreateCardScriptTable(uint cardCode)
+    {
+        if (cardCode != 0 && _cardScriptTables.TryGetValue(cardCode, out LuaTable? cached))
+            return cached;
+
+        LuaTable created = (LuaTable)_ensureCardTableFn.Call((long)cardCode, null)[0];
+        if (cardCode != 0)
+            _cardScriptTables[cardCode] = created;
+        return created;
     }
 
     private void InstallGeneratedConstants()
     {
         foreach (EgoLuaConstantSpec spec in EgoLuaConstantCatalog.All)
-            _backend.SetGlobal(spec.LuaName, (double)spec.Value);
+            _lua[spec.LuaName] = unchecked((long)spec.Value);
+        _lua["SUMMON_VALUE_SELF"] = 1L;
     }
 
     private void InstallGeneratedLibraries()
     {
         foreach ((string libraryName, FrozenDictionary<string, EgoLuaMethodSpec> methods) in LibraryMethodIndex)
         {
-            object libTable = _backend.CreateTable();
+            LuaTable libTable = CreateLuaTable();
             foreach (EgoLuaMethodSpec spec in methods.Values)
             {
                 string lib = spec.Library;
                 string method = spec.LuaName;
-                Func<object?[], CancellationToken, ValueTask<object?>> handler = (rawArgs, _) =>
-                    ValueTask.FromResult(DispatchBridgeCall(lib, method, rawArgs));
-                _backend.SetTableField(libTable, method, handler);
+                libTable[method] = CreateLuaCallback(ctx => DispatchBridgeCall(lib, method, ctx.Args));
             }
 
-            // 对齐 ocgcore 元表模型：Card / Group / Effect 自身作为 __index，支持零闭包方法分发与 getmetatable 识别
-            if (libraryName is "Card" or "Group" or "Effect")
-                _backend.SetTableField(libTable, "__index", libTable);
-
-            if (libraryName == "Group")
+            switch (libraryName)
             {
-                _backend.SetTableField(libTable, "__len", (Func<object?[], CancellationToken, ValueTask<object?>>)((rawArgs, _) =>
-                    ValueTask.FromResult<object?>(rawArgs.Length > 0 && UnwrapValue(rawArgs[0]) is EgoGroup grp ? (double)grp.Count : 0.0)));
-                _groupLibTable = libTable;
+                case "Card": _cardLibTable = libTable; break;
+                case "Group": _groupLibTable = libTable; break;
+                case "Effect": _effectLibTable = libTable; break;
+                case "Duel": _duelLibTable = libTable; break;
+                case "Debug": _debugLibTable = libTable; break;
             }
-            else if (libraryName == "Card")
-            {
-                _cardLibTable = libTable;
-            }
-            else if (libraryName == "Effect")
-            {
-                _effectLibTable = libTable;
-            }
-
-            _backend.SetGlobal(libraryName, libTable);
+            _lua[libraryName] = libTable;
         }
     }
 
-    private void InstallSandboxedLua54StdLibAndBitOps()
+    private HostReturn DispatchBridgeCall(string library, string method, object?[] rawArgs)
     {
-        if (_backend is not LuaCSharpBackend luaCSharp)
-            return;
+        if (_bridge is null)
+            return HostReturn.Zero;
 
-        LuaState state = luaCSharp.State;
-        // 仅打开纯托管安全标准库（严禁 OpenOSLibrary / OpenIOLibrary / OpenModuleLibrary / OpenCoroutineLibrary）
-        state.OpenBasicLibrary();
-        state.OpenTableLibrary();
-        state.OpenStringLibrary();
-        state.OpenMathLibrary();
-        state.OpenBitwiseLibrary();
+        object?[] clrArgs = rawArgs;
+        if (library == "Duel" && method is "GetMatchingGroup" or "GetFieldGroupCount" && clrArgs.Length >= 4 && !IsNumeric(clrArgs[0]))
+            clrArgs = [clrArgs[1], clrArgs[2], clrArgs[3]];
 
-        // 严格剥离动态字节码加载、文件操作与标准输出污染入口
-        state.Environment["load"] = LuaValue.Nil;
-        state.Environment["loadfile"] = LuaValue.Nil;
-        state.Environment["dofile"] = LuaValue.Nil;
-        state.Environment["collectgarbage"] = LuaValue.Nil;
-        state.Environment["print"] = new LuaFunction((ctx, _) => new(ctx.Return()));
-
-        // Lua 5.2 / 5.4 unpack 兼容（utility.lua / procedure.lua 依赖 table.unpack 与全局 unpack）
-        if (state.Environment["table"].TryRead<LuaTable>(out LuaTable tblLib))
-        {
-            LuaValue unpackFn = tblLib["unpack"];
-            if (unpackFn.Type != LuaValueType.Nil)
-                state.Environment["unpack"] = unpackFn;
-        }
-
-        // 硬化 string 库：移除 string.dump 并为 string.rep 增加 64 KiB 输出上限
-        if (state.Environment["string"].TryRead<LuaTable>(out LuaTable strLib))
-        {
-            strLib["dump"] = LuaValue.Nil;
-            if (strLib["rep"].TryRead<LuaFunction>(out LuaFunction origRep))
-            {
-                strLib["rep"] = new LuaFunction(async (ctx, ct) =>
-                {
-                    string s = ctx.ArgumentCount > 0 ? ctx.GetArgument<string>(0) : string.Empty;
-                    int n = ctx.ArgumentCount > 1 ? (int)ctx.GetArgument<double>(1) : 0;
-                    string sep = ctx.ArgumentCount > 2 && ctx.GetArgument(2).Type != LuaValueType.Nil
-                        ? ctx.GetArgument<string>(2)
-                        : string.Empty;
-                    if (n > 0 && ((long)s.Length * n + (long)sep.Length * (n - 1)) > 65536L)
-                        throw new InvalidOperationException("string.rep output exceeds 64 KiB sandbox limit");
-
-                    LuaValue[] callArgs = ctx.ArgumentCount > 2 ? [s, (double)n, sep] : [s, (double)n];
-                    LuaValue[] res = await state.CallAsync(origRep, callArgs, ct);
-                    return res.Length > 0 ? ctx.Return(res[0]) : ctx.Return(string.Empty);
-                });
-            }
-        }
-
-        // 重写 type() 与 getmetatable()：
-        // 1) 宿主 Card/Group/Effect 代理表返回 "userdata"，让官方 utility.lua 的 aux.GetValueType 与原生 ocgcore 100% 一致；
-        // 2) getmetatable 禁止暴露 string 元表，同时允许读取 table 与代理句柄的元表（cXXXX / Group / Effect）
-        state.Environment["type"] = new LuaFunction((ctx, _) =>
-        {
-            LuaValue arg = ctx.ArgumentCount > 0 ? ctx.GetArgument(0) : LuaValue.Nil;
-            if (arg.Type == LuaValueType.Table && arg.TryRead<LuaTable>(out LuaTable t) && _proxyToObject.TryGetValue(t, out object? _))
-                return new(ctx.Return("userdata"));
-
-            string tname = arg.Type switch
-            {
-                LuaValueType.Nil => "nil",
-                LuaValueType.Boolean => "boolean",
-                LuaValueType.Number => "number",
-                LuaValueType.String => "string",
-                LuaValueType.Table => "table",
-                LuaValueType.Function => "function",
-                LuaValueType.Thread => "thread",
-                _ => "userdata"
-            };
-            return new(ctx.Return(tname));
-        });
-
-        state.Environment["getmetatable"] = new LuaFunction((ctx, _) =>
-        {
-            LuaValue arg = ctx.ArgumentCount > 0 ? ctx.GetArgument(0) : LuaValue.Nil;
-            if (arg.Type == LuaValueType.Table && arg.TryRead<LuaTable>(out LuaTable t))
-            {
-                if (_proxyToObject.TryGetValue(t, out object? hostObj))
-                {
-                    object? reportedMt = hostObj switch
-                    {
-                        EgoGroup => _groupLibTable,
-                        EgoEffect => _effectLibTable,
-                        EgoCard card => GetOrCreateCardScriptTable(card.OriginalCode),
-                        _ => null
-                    };
-                    if (reportedMt is LuaTable rmt)
-                        return new(ctx.Return(rmt));
-                }
-
-                if (t.Metatable is not null)
-                {
-                    LuaValue protectedMt = t.Metatable["__metatable"];
-                    return new(ctx.Return(protectedMt.Type != LuaValueType.Nil ? protectedMt : (LuaValue)t.Metatable));
-                }
-            }
-            return new(ctx.Return(LuaValue.Nil));
-        });
-
-        // 零装箱 64 位 Lua 5.4 位运算与整除原语（兼容 Card/Group 集合运算 & | ~）
-        static long ReadInt64(LuaFunctionExecutionContext ctx, int idx) =>
-            ctx.ArgumentCount > idx && ctx.GetArgument(idx).TryRead<double>(out double d) ? unchecked((long)d) : 0L;
-
-        bool TryReadCardOrGroup(LuaValue val, out EgoGroup grp)
-        {
-            if (val.Type == LuaValueType.Table && val.TryRead<LuaTable>(out LuaTable t) && _proxyToObject.TryGetValue(t, out object? obj))
-            {
-                if (obj is EgoGroup g) { grp = g; return true; }
-                if (obj is EgoCard c) { grp = new EgoGroup([c]); return true; }
-            }
-            grp = null!;
-            return false;
-        }
-
-        LuaFunction fnBand = new((ctx, _) =>
-        {
-            if (ctx.ArgumentCount >= 2 && TryReadCardOrGroup(ctx.GetArgument(0), out EgoGroup g0) && TryReadCardOrGroup(ctx.GetArgument(1), out EgoGroup g1))
-            {
-                EgoGroup res = new();
-                foreach (EgoCard c in g0)
-                    if (g1.Contains(c)) res.AddCard(c);
-                return new(ctx.Return(ToLuaProxy(res)));
-            }
-            return new(ctx.Return((double)(ReadInt64(ctx, 0) & ReadInt64(ctx, 1))));
-        });
-        LuaFunction fnBor = new((ctx, _) =>
-        {
-            if (ctx.ArgumentCount >= 2 && TryReadCardOrGroup(ctx.GetArgument(0), out EgoGroup g0) && TryReadCardOrGroup(ctx.GetArgument(1), out EgoGroup g1))
-            {
-                EgoGroup res = g0.Clone();
-                res.Merge(g1);
-                return new(ctx.Return(ToLuaProxy(res)));
-            }
-            return new(ctx.Return((double)(ReadInt64(ctx, 0) | ReadInt64(ctx, 1))));
-        });
-        LuaFunction fnBxor = new((ctx, _) =>
-        {
-            if (ctx.ArgumentCount >= 2 && TryReadCardOrGroup(ctx.GetArgument(0), out EgoGroup g0) && TryReadCardOrGroup(ctx.GetArgument(1), out EgoGroup g1))
-            {
-                EgoGroup res = g0.Clone();
-                foreach (EgoCard c in g1)
-                {
-                    if (!res.RemoveCard(c))
-                        res.AddCard(c);
-                }
-                return new(ctx.Return(ToLuaProxy(res)));
-            }
-            return new(ctx.Return((double)(ReadInt64(ctx, 0) ^ ReadInt64(ctx, 1))));
-        });
-        LuaFunction fnBnot = new((ctx, _) => new(ctx.Return((double)(~ReadInt64(ctx, 0)))));
-        LuaFunction fnShl = new((ctx, _) =>
-        {
-            long a = ReadInt64(ctx, 0);
-            long b = ReadInt64(ctx, 1);
-            if (b >= 64 || b <= -64) return new(ctx.Return(0.0));
-            long res = b >= 0 ? unchecked((long)((ulong)a << (int)b)) : unchecked((long)((ulong)a >> (int)(-b)));
-            return new(ctx.Return((double)res));
-        });
-        LuaFunction fnShr = new((ctx, _) =>
-        {
-            long a = ReadInt64(ctx, 0);
-            long b = ReadInt64(ctx, 1);
-            if (b >= 64 || b <= -64) return new(ctx.Return(0.0));
-            long res = b >= 0 ? unchecked((long)((ulong)a >> (int)b)) : unchecked((long)((ulong)a << (int)(-b)));
-            return new(ctx.Return((double)res));
-        });
-        LuaFunction fnIdiv = new((ctx, _) =>
-        {
-            double a = ctx.ArgumentCount > 0 && ctx.GetArgument(0).TryRead<double>(out double da) ? da : 0.0;
-            double b = ctx.ArgumentCount > 1 && ctx.GetArgument(1).TryRead<double>(out double db) ? db : 1.0;
-            return new(ctx.Return(Math.Floor(a / b)));
-        });
-
-        state.Environment["__ego_band"] = fnBand;
-        state.Environment["__ego_bor"] = fnBor;
-        state.Environment["__ego_bxor"] = fnBxor;
-        state.Environment["__ego_bnot"] = fnBnot;
-        state.Environment["__ego_shl"] = fnShl;
-        state.Environment["__ego_shr"] = fnShr;
-        state.Environment["__ego_idiv"] = fnIdiv;
-
-        // 预装 bit 表，兼容直接调用 bit.band / bit.bor / bit.bxor / bit.lshift / bit.rshift / bit.bnot 的脚本
-        LuaTable bitTbl = new()
-        {
-            ["band"] = fnBand,
-            ["bor"] = fnBor,
-            ["bxor"] = fnBxor,
-            ["bnot"] = fnBnot,
-            ["lshift"] = fnShl,
-            ["rshift"] = fnShr
-        };
-        state.Environment["bit"] = bitTbl;
+        return _bridge.TryInvoke(library, method, clrArgs, out object? result)
+            ? HostReturn.Single(result)
+            : HostReturn.Zero;
     }
 
     private void InstallAuxiliaryHelpers()
     {
-        if (_backend is LuaCSharpBackend luaCSharp)
+        _lua["GetID"] = CreateLuaCallback(_ =>
         {
-            luaCSharp.State.Environment["GetID"] = new Lua.LuaFunction((ctx, _) =>
-            {
-                (object tbl, uint code) = _activeGetIdContext ?? (_backend.CreateTable(), 0U);
-                double offset = code < 100_000_000U ? 1.0 : 100.0;
-                return new(ctx.Return((Lua.LuaTable)tbl, (double)code, offset));
-            });
-        }
-        else
-        {
-            _backend.RegisterFunction("GetID", (_, _) =>
-            {
-                (object tbl, _) = _activeGetIdContext ?? (_backend.CreateTable(), 0U);
-                return ValueTask.FromResult<object?>(tbl);
-            });
-        }
+            (LuaTable tbl, uint code) = _activeGetIdContext ?? (CreateLuaTable(), 0U);
+            long offset = code < 100_000_000U ? 1L : 100L;
+            return HostReturn.Many([tbl, (long)code, offset]);
+        });
 
-        object aux = _backend.CreateTable();
-        Func<object?[], CancellationToken, ValueTask<object?>> alwaysTrue = static (_, _) => ValueTask.FromResult<object?>(true);
-        _backend.SetTableField(aux, "TRUE", alwaysTrue);
-        _backend.SetGlobal("aux", aux);
-        _backend.SetGlobal("Auxiliary", aux);
+        LuaTable aux = CreateLuaTable();
+        aux["TRUE"] = CreateLuaCallback(static _ => HostReturn.Single(true));
+        _lua["aux"] = aux;
+        _lua["Auxiliary"] = aux;
 
-        const string iterBootstrapLua = """
+        _lua.DoString("""
+            if Auxiliary.FALSE == nil then
+                Auxiliary.FALSE = function() return false end
+            end
+            if Auxiliary.Stringid == nil then
+                function Auxiliary.Stringid(code, id)
+                    return id + code * 16
+                end
+            end
+            if Auxiliary.tgoval == nil then
+                function Auxiliary.tgoval(e, re, rp)
+                    return rp == 1 - e:GetHandlerPlayer()
+                end
+            end
             function Auxiliary.Next(g)
                 local first = true
                 return function()
@@ -1330,224 +1085,115 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
                     end
                 end
             end
+            function Auxiliary.GetValueType(v)
+                local t = type(v)
+                if t == "userdata" then
+                    local mt = getmetatable(v)
+                    if mt == Group then return "Group"
+                    elseif mt == Effect then return "Effect"
+                    else return "Card" end
+                end
+                return t
+            end
             if Group and Group.Iter == nil then
                 Group.Iter = Auxiliary.Next
             end
-            """;
-        _backend.ExecuteLuaAsync(iterBootstrapLua, "<ego_aux_bootstrap>.lua").AsTask().GetAwaiter().GetResult();
+            """, "<ego_aux_bootstrap>.lua");
     }
 
-    private object? DispatchBridgeCall(string library, string method, object?[] rawArgs, object? boundSelf = null)
+    private void EnsureEraIntrinsicsBootstrapped()
     {
-        if (_bridge is null)
-            return null;
+        if (_eraIntrinsicsLoaded)
+            return;
+        _eraIntrinsicsLoaded = true;
+#if EGOCG_HAS_ERASCRIPT
+        _lua.DoString(EraRuntimeBootstrap.PureLuaIntrinsicsChunk, "<era_pure_intrinsics>.lua");
+#endif
+        _lua.DoString("""
+            __era_tick = function() end
+            __era_panic = error
+            __era_str = tostring
+            __era_str_contains = function(s, sub)
+                return type(s) == "string" and type(sub) == "string" and string.find(s, sub, 1, true) ~= nil
+            end
+            __era_len = function(x) return x ~= nil and #x or 0 end
+            __era_say = function() end
+            __era_register_config = function() end
+            """, "<era_host_intrinsics>.lua");
+    }
 
-        object?[] clrArgs;
-        if (boundSelf is not null)
+    private void EnterExecutionScope()
+    {
+        if (_execScopeDepth == 0)
         {
-            bool hasExplicitSelf = rawArgs.Length > 0 && ReferenceEquals(UnwrapValue(rawArgs[0]), boundSelf);
-            int start = hasExplicitSelf ? 1 : 0;
-            clrArgs = new object?[1 + (rawArgs.Length - start)];
-            clrArgs[0] = boundSelf;
-            for (int i = start; i < rawArgs.Length; i++)
-                clrArgs[1 + (i - start)] = UnwrapValue(rawArgs[i]);
+            TimeSpan timeout = _duel?.Options.ScriptExecutionTimeout ?? TimeSpan.FromSeconds(2);
+            int timeoutMs = timeout > TimeSpan.Zero ? (int)Math.Clamp(timeout.TotalMilliseconds, 25, 30000) : 2000;
+            _maxInstructionBatches = Math.Max(20, timeoutMs * 4);
+            _currentBatches = 0;
+            _budgetExceeded = false;
+            _deadlineTickCount = Environment.TickCount64 + timeoutMs;
         }
-        else
+        _execScopeDepth++;
+    }
+
+    private void ExitExecutionScope()
+    {
+        if (_execScopeDepth > 0)
         {
-            clrArgs = new object?[rawArgs.Length];
-            for (int i = 0; i < rawArgs.Length; i++)
-                clrArgs[i] = UnwrapValue(rawArgs[i]);
+            _execScopeDepth--;
+            if (_execScopeDepth == 0)
+                _retStackTop = 0;
         }
-
-        if (library == "Duel" && method is "GetMatchingGroup" or "GetFieldGroupCount" && clrArgs.Length >= 4 && !IsNumeric(clrArgs[0]))
-            clrArgs = [clrArgs[1], clrArgs[2], clrArgs[3]];
-
-        return _bridge.TryInvoke(library, method, clrArgs, out object? result)
-            ? WrapValue(result)
-            : null;
     }
 
-    private object? WrapValue(object? value) => value switch
+    private void CheckExecutionBudget()
     {
-        null => null,
-        EgoCard card => GetOrCreateProxy(card, "Card"),
-        EgoEffect effect => GetOrCreateProxy(effect, "Effect"),
-        EgoGroup group => GetOrCreateProxy(group, "Group"),
-        bool b => b,
-        string s => s,
-        int i => (double)i,
-        uint u => (double)u,
-        long l => (double)l,
-        ulong ul => (double)ul,
-        float f => (double)f,
-        double d => d,
-        Enum e => Convert.ToDouble(e, CultureInfo.InvariantCulture),
-        _ => value
-    };
-
-    private object? UnwrapValue(object? value)
-    {
-        if (value is null)
-            return null;
-
-        // O(1) 引用身份反解：零表字段查找、零 try/catch，彻底免疫脚本构造假表伪造句柄
-        if (_proxyToObject.TryGetValue(value, out object? hostObject))
-            return hostObject;
-
-        return value;
-    }
-
-    private EgoCard? TryUnwrapCard(object? value) => UnwrapValue(value) as EgoCard;
-
-    private List<EgoCard> ExtractCardList(object? value)
-    {
-        List<EgoCard> result = [];
-        if (value is null)
-            return result;
-
-        object? unwrapped = UnwrapValue(value);
-        if (unwrapped is EgoCard single)
+        if (_execScopeDepth <= 0)
+            return;
+        _currentBatches++;
+        if (_currentBatches > _maxInstructionBatches || Environment.TickCount64 > _deadlineTickCount)
         {
-            result.Add(single);
-            return result;
+            _budgetExceeded = true;
+            throw new TimeoutException("Lua execution budget exceeded.");
         }
-        if (unwrapped is EgoGroup grp)
-        {
-            result.AddRange(grp.ToList());
-            return result;
-        }
-        if (IsBackendTable(value))
-        {
-            foreach (object? item in _backend.ReadArray(value))
-            {
-                if (TryUnwrapCard(item) is { } card)
-                    result.Add(card);
-            }
-        }
-        return result;
     }
 
-    private CancellationTokenSource? CreateSyncExecutionTimeoutSource()
-    {
-        TimeSpan timeout = _duel?.Options.ScriptExecutionTimeout ?? TimeSpan.Zero;
-        return timeout > TimeSpan.Zero ? new CancellationTokenSource(timeout) : null;
-    }
+    internal static string ExtractLuaMessage(Exception ex) =>
+        ex is LuaException le ? le.Message : ex.Message;
 
-    private object GetOrCreateCardScriptTable(uint cardCode)
-    {
-        if (cardCode != 0)
-        {
-            if (_backend.GetGlobal($"c{cardCode}") is { } globalTbl && IsBackendTable(globalTbl))
-            {
-                if (!_cardScriptTables.TryGetValue(cardCode, out object? cachedTbl) || !ReferenceEquals(cachedTbl, globalTbl))
-                {
-                    _backend.SetTableField(globalTbl, "__index", globalTbl);
-                    if (_cardLibTable is not null)
-                        _backend.SetMetatable(globalTbl, _cardLibTable);
-                    _cardScriptTables[cardCode] = globalTbl;
-                }
-                return globalTbl;
-            }
-
-            if (_cardScriptTables.TryGetValue(cardCode, out object? existing))
-                return existing;
-        }
-
-        object scriptTable = _backend.CreateTable();
-        _backend.SetTableField(scriptTable, "__index", scriptTable);
-        if (_cardLibTable is not null)
-            _backend.SetMetatable(scriptTable, _cardLibTable);
-
-        if (cardCode != 0)
-        {
-            _backend.SetGlobal($"c{cardCode}", scriptTable);
-            _cardScriptTables[cardCode] = scriptTable;
-        }
-        return scriptTable;
-    }
-
-    private object GetOrCreateProxy(object target, string libraryName)
-    {
-        if (_objectToProxy.TryGetValue(target, out object? cached))
-            return cached;
-
-        object proxy = _backend.CreateTable();
-        // 3 张共享代理元表（Card / Group / Effect）：
-        // 1) 同时兼容传统 Lua 冒号调用 (c:Method) 与 EraScript 点号调用 (c.Method)；
-        // 2) getmetatable(v) 严格返回 c<code> / Group / Effect，保证 utility.lua 的 aux.GetValueType 100% 一致；
-        // 3) Card/Group/Effect 全局表保持未绑定函数，支持 Card.IsFaceup / Card.IsHasEffect 作为过滤器回调传入。
-        object? metatable = target switch
-        {
-            EgoCard => _cardProxyMt,
-            EgoGroup => _groupProxyMt,
-            EgoEffect => _effectProxyMt,
-            _ => null
-        };
-
-        if (metatable is not null)
-            _backend.SetMetatable(proxy, metatable);
-
-        _proxyToObject.AddOrUpdate(proxy, target);
-        _objectToProxy[target] = proxy;
-        return proxy;
-    }
-
-    private bool TryGetV2Hooks(EgoCard card, out List<V2HookRegistration>? hooks) =>
-        _cardV2Hooks.TryGetValue(card.CardKey, out hooks) ||
-        _cardV2Hooks.TryGetValue(EgoCardKey.FromLegacyCode(card.OriginalCode), out hooks);
-
-    private bool TryGetV2Setup(EgoCard card, out object? setupFn) =>
-        _cardV2SetupFunctions.TryGetValue(card.CardKey, out setupFn) ||
-        _cardV2SetupFunctions.TryGetValue(EgoCardKey.FromLegacyCode(card.OriginalCode), out setupFn);
-
-    private object? TryReadFunctionField(object? tableCandidate, string fieldName)
-    {
-        if (tableCandidate is null || !IsBackendTable(tableCandidate))
-            return null;
-        return _backend.GetTableField(tableCandidate, fieldName);
-    }
-
-    private static EgoEffectCode ParseEventCode(string eventName) => eventName.Trim().ToLowerInvariant() switch
-    {
-        "summon" or "summon_success" => EgoEffectCode.EventSummonSuccess,
-        "spsummon" or "special_summon" or "spsummon_success" => EgoEffectCode.EventSpSummonSuccess,
-        "flip" or "flip_summon" => EgoEffectCode.EventFlipSummonSuccess,
-        "attack" or "attack_announce" => EgoEffectCode.EventAttackAnnounce,
-        "to_grave" or "grave" => EgoEffectCode.EventToGrave,
-        "destroyed" or "destroy" => EgoEffectCode.EventDestroyed,
-        _ => EgoEffectCode.FreeChain
-    };
-
-    private static CardLocation ParseLocationRange(string range) => range.Trim().ToLowerInvariant() switch
-    {
-        "hand" => CardLocation.Hand,
-        "monster" or "mzone" => CardLocation.MonsterZone,
-        "spell" or "szone" => CardLocation.SpellZone,
-        "grave" or "gy" => CardLocation.Grave,
-        "banished" or "removed" => CardLocation.Removed,
-        "field" or "onfield" => CardLocation.Onfield,
-        _ => CardLocation.Onfield
-    };
-
-    private static bool ReadBoolOption(IReadOnlyDictionary<string, object?> opts, string key) =>
-        opts.TryGetValue(key, out object? v) && v is bool b && b;
-
-    private static Func<object?[], CancellationToken, ValueTask<object?>> WrapSync(Func<object?[], object?> fn) =>
-        (args, _) => ValueTask.FromResult(fn(args));
-
-    private static bool IsBackendTable(object value)
-    {
-        if (value is Lua.LuaTable)
-            return true;
-        if (value is string or bool or Delegate or EgoCard or EgoEffect or EgoGroup || IsNumeric(value))
-            return false;
-        return value.GetType().Name.Contains("Table", StringComparison.Ordinal);
-    }
-
-    private static bool IsNumeric(object? value) =>
+    internal static bool IsNumeric(object? value) =>
         value is byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal;
 
-    private static bool IsLuaTruthy(object? value) => value is not null && value is not false;
+    internal static bool IsLuaTruthy(object? value) => value is not null && value is not false;
+
+    internal static long ToInt64Unchecked(object value) => value switch
+    {
+        long l => l,
+        int i => i,
+        uint u => u,
+        ulong ul => unchecked((long)ul),
+        double d => double.IsFinite(d) ? unchecked((long)d) : 0L,
+        float f => float.IsFinite(f) ? unchecked((long)f) : 0L,
+        short s => s,
+        ushort us => us,
+        byte b => b,
+        sbyte sb => sb,
+        Enum e => Convert.ToInt64(e, CultureInfo.InvariantCulture),
+        _ => Convert.ToInt64(value, CultureInfo.InvariantCulture)
+    };
+
+    internal static ulong ToUInt64Unchecked(object value) => value switch
+    {
+        ulong ul => ul,
+        long l => unchecked((ulong)l),
+        uint u => u,
+        int i => unchecked((ulong)i),
+        double d => double.IsFinite(d) ? (d >= 0.0 ? unchecked((ulong)d) : unchecked((ulong)(long)d)) : 0UL,
+        _ => unchecked((ulong)ToInt64Unchecked(value))
+    };
+
+    internal static int ToInt32Unchecked(object value) => unchecked((int)ToInt64Unchecked(value));
+    internal static uint ToUInt32Unchecked(object value) => unchecked((uint)ToInt64Unchecked(value));
 
     private static uint TryExtractCardCode(string scriptName)
     {
@@ -1561,5 +1207,353 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
     private static partial Regex CardCodeFileRegex();
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
+
+    private const string BootstrapLuaSource = """
+        local _raw_type = type
+        local _raw_getmt = getmetatable
+        local _raw_setmt = setmetatable
+        local _raw_rawget = rawget
+        local _raw_rawset = rawset
+        local _raw_pcall = pcall
+        local _raw_xpcall = xpcall
+        local _select = select
+        local _unpack = table.unpack
+        local _co_create = coroutine.create
+        local _co_resume = coroutine.resume
+        local _co_yield = coroutine.yield
+        local _co_isyieldable = coroutine.isyieldable
+        local _dispatch = __ego_host_dispatch
+        local _step_guard = __ego_step_guard
+        local _is_exceeded = __ego_is_budget_exceeded
+
+        __ego_host_dispatch = nil
+        __ego_step_guard = nil
+        __ego_is_budget_exceeded = nil
+
+        local _proxies = {}
+        local _proxy_to_id = _raw_setmt({}, { __mode = "k" })
+        local _proxy_kind = _raw_setmt({}, { __mode = "k" })
+        local _card_codes = {}
+        local _card_tables = {}
+        local _bound_cache = _raw_setmt({}, { __mode = "k" })
+        local _protected_tables = _raw_setmt({}, { __mode = "k" })
+        local _ret_vals = {}
+        local _ret_pids = {}
+        local _yield_sentinel = {}
+
+        local _card_lib, _group_lib, _effect_lib
+        local _card_mt, _group_mt, _effect_mt = {}, {}, {}
+
+        local function lookup_pid(t)
+            return _proxy_to_id[t] or 0
+        end
+
+        local function ensure_card_table(code, explicit_tbl)
+            if code == 0 then
+                local anon = explicit_tbl or {}
+                _raw_rawset(anon, "__index", anon)
+                if _card_lib ~= nil then _raw_setmt(anon, _card_lib) end
+                return anon
+            end
+            local key = "c" .. tostring(code)
+            local tbl = explicit_tbl or _raw_rawget(_G, key)
+            if _raw_type(tbl) ~= "table" then
+                tbl = _card_tables[code] or {}
+                _raw_rawset(_G, key, tbl)
+            end
+            _raw_rawset(tbl, "__index", tbl)
+            if _card_lib ~= nil then _raw_setmt(tbl, _card_lib) end
+            _card_tables[code] = tbl
+            return tbl
+        end
+
+        local function ensure_proxy(id, kind, card_code)
+            local p = _proxies[id]
+            if p ~= nil then
+                if kind == 1 and card_code ~= 0 then _card_codes[id] = card_code end
+                return p
+            end
+            p = {}
+            local mt = (kind == 1 and _card_mt) or (kind == 2 and _group_mt) or _effect_mt
+            _raw_setmt(p, mt)
+            _proxies[id] = p
+            _proxy_to_id[p] = id
+            _proxy_kind[p] = kind
+            if kind == 1 then _card_codes[id] = card_code end
+            return p
+        end
+
+        local function update_card_code(id, new_code)
+            _card_codes[id] = new_code
+        end
+
+        local function bind_method(self, lib, k)
+            local fn = _raw_rawget(lib, k)
+            if fn == nil then return nil end
+            if _raw_type(fn) ~= "function" then return fn end
+            local per_self = _bound_cache[self]
+            if per_self == nil then
+                per_self = {}
+                _bound_cache[self] = per_self
+            end
+            local cached = per_self[k]
+            if cached ~= nil then return cached end
+            cached = function(...)
+                if _select(1, ...) == self then
+                    return fn(...)
+                else
+                    return fn(self, ...)
+                end
+            end
+            per_self[k] = cached
+            return cached
+        end
+
+        _card_mt.__index = function(self, k)
+            local pid = _proxy_to_id[self]
+            if pid ~= nil then
+                local code = _card_codes[pid] or 0
+                if code ~= 0 then
+                    local st = ensure_card_table(code, nil)
+                    local sv = _raw_rawget(st, k)
+                    if sv ~= nil then return sv end
+                end
+            end
+            if _card_lib == nil then return nil end
+            return bind_method(self, _card_lib, k)
+        end
+
+        _card_mt.__newindex = function(self, k, v)
+            local pid = _proxy_to_id[self]
+            if pid ~= nil then
+                local code = _card_codes[pid] or 0
+                if code ~= 0 then
+                    local st = ensure_card_table(code, nil)
+                    _raw_rawset(st, k, v)
+                end
+            end
+        end
+
+        _card_mt.__tostring = function(self)
+            local pid = _proxy_to_id[self] or 0
+            local code = _card_codes[pid] or 0
+            return "Card: c" .. tostring(code)
+        end
+
+        _group_mt.__index = function(self, k)
+            if _group_lib == nil then return nil end
+            return bind_method(self, _group_lib, k)
+        end
+
+        _effect_mt.__index = function(self, k)
+            if _effect_lib == nil then return nil end
+            return bind_method(self, _effect_lib, k)
+        end
+
+        local function install_libs(card_lib, group_lib, effect_lib, duel_lib, debug_lib)
+            _card_lib = card_lib
+            _group_lib = group_lib
+            _effect_lib = effect_lib
+            _raw_rawset(card_lib, "__index", card_lib)
+            _raw_rawset(group_lib, "__index", group_lib)
+            _raw_rawset(effect_lib, "__index", effect_lib)
+
+            _protected_tables[card_lib] = true
+            _protected_tables[group_lib] = true
+            _protected_tables[effect_lib] = true
+            if duel_lib ~= nil then _protected_tables[duel_lib] = true end
+            if debug_lib ~= nil then _protected_tables[debug_lib] = true end
+
+            for _, mname in ipairs({ "__len", "__add", "__bor", "__sub", "__band", "__bxor", "__eq", "__lt", "__le" }) do
+                local mfn = _raw_rawget(group_lib, mname)
+                if mfn ~= nil then
+                    _group_mt[mname] = mfn
+                    if mname == "__add" or mname == "__bor" or mname == "__sub" or mname == "__band" or mname == "__bxor" then
+                        _card_mt[mname] = mfn
+                    end
+                end
+            end
+        end
+
+        local function unpack_ret(code)
+            if code == 0 then return end
+            local kind = code & 7
+            if kind == 1 then return _proxies[code >> 3] end
+            if kind == 2 then return false end
+            if kind == 3 then return true end
+            if kind == 4 then return nil end
+            if kind == 5 then return (code >> 3) - 0x80000000 end
+            local count = (code >> 3) & 0xFFF
+            local base = code >> 15
+            if count == 1 then
+                local idx = base + 1
+                local pid = _ret_pids[idx]
+                if pid ~= nil then
+                    _ret_pids[idx] = nil
+                    return _proxies[pid]
+                end
+                local v = _ret_vals[idx]
+                _ret_vals[idx] = nil
+                return v
+            end
+            local out = {}
+            for i = 1, count do
+                local idx = base + i
+                local pid = _ret_pids[idx]
+                if pid ~= nil then
+                    out[i] = _proxies[pid]
+                    _ret_pids[idx] = nil
+                else
+                    out[i] = _ret_vals[idx]
+                    _ret_vals[idx] = nil
+                end
+            end
+            return _unpack(out, 1, count)
+        end
+
+        local function make_cb(id)
+            return function(...)
+                local n = _select('#', ...)
+                local packed, pids
+                if n > 0 then
+                    packed = {}
+                    for i = 1, n do
+                        local v = _select(i, ...)
+                        local pid = _proxy_to_id[v]
+                        if pid ~= nil then
+                            if pids == nil then pids = {} end
+                            pids[i] = pid
+                        else
+                            packed[i] = v
+                        end
+                    end
+                end
+                local code = _dispatch(id, packed, pids, n, _co_isyieldable())
+                if code == -1 then
+                    local rcode = _co_yield(_yield_sentinel)
+                    return unpack_ret(rcode)
+                end
+                return unpack_ret(code)
+            end
+        end
+
+        local function hydrate_args(args, pids, n)
+            for i = 1, n do
+                local pid = pids[i]
+                if pid ~= nil and pid ~= 0 then
+                    args[i] = _proxies[pid]
+                end
+            end
+        end
+
+        local function call_sync(fn, args, pids, n)
+            hydrate_args(args, pids, n)
+            return fn(_unpack(args, 1, n))
+        end
+
+        local function co_start(fn, args, pids, n)
+            hydrate_args(args, pids, n)
+            local co = _co_create(fn)
+            return co, _co_resume(co, _unpack(args, 1, n))
+        end
+
+        local function co_step(co, rcode)
+            return _co_resume(co, rcode)
+        end
+
+        local function new_tbl() return {} end
+        local function set_mt_internal(t, mt) return _raw_setmt(t, mt) end
+
+        -- 兼容旧版 Lua 5.2 / bit 库调用
+        unpack = _unpack
+        bit = {
+            band = function(a, b) return (a or 0) & (b or 0) end,
+            bor = function(a, b) return (a or 0) | (b or 0) end,
+            bxor = function(a, b) return (a or 0) ~ (b or 0) end,
+            bnot = function(a) return ~(a or 0) end,
+            lshift = function(a, b) return (a or 0) << (b or 0) end,
+            rshift = function(a, b) return (a or 0) >> (b or 0) end
+        }
+        bit32 = bit
+
+        -- 沙箱化 type / getmetatable / setmetatable / string / pcall / xpcall
+        type = function(v)
+            if _proxy_to_id[v] ~= nil then return "userdata" end
+            return _raw_type(v)
+        end
+
+        getmetatable = function(v)
+            local kind = _proxy_kind[v]
+            if kind ~= nil then
+                if kind == 2 then return _group_lib end
+                if kind == 3 then return _effect_lib end
+                local pid = _proxy_to_id[v] or 0
+                return ensure_card_table(_card_codes[pid] or 0, nil)
+            end
+            if _raw_type(v) ~= "table" then return nil end
+            return _raw_getmt(v)
+        end
+
+        setmetatable = function(t, mt)
+            if _raw_type(t) ~= "table" or _proxy_to_id[t] ~= nil or _protected_tables[t] then
+                error("Sandbox violation: modifying protected or userdata metatable is forbidden.", 2)
+            end
+            return _raw_setmt(t, mt)
+        end
+
+        if string ~= nil then
+            string.dump = nil
+            local raw_rep = string.rep
+            string.rep = function(s, n, sep)
+                local slen = _raw_type(s) == "string" and #s or 0
+                local seplen = _raw_type(sep) == "string" and #sep or 0
+                local count = tonumber(n) or 0
+                if count > 0 and (slen * count + seplen * math.max(0, count - 1)) > 65536 then
+                    error("Sandbox violation: string.rep output exceeds 64 KB limit.", 2)
+                end
+                return raw_rep(s, n, sep)
+            end
+        end
+
+        pcall = function(f, ...)
+            local res = { _raw_pcall(f, ...) }
+            if _is_exceeded() then
+                error(res[2] or "Lua execution budget exceeded.", 0)
+            end
+            return _unpack(res, 1, #res)
+        end
+
+        xpcall = function(f, msgh, ...)
+            local res = { _raw_xpcall(f, function(err)
+                if _is_exceeded() then return err end
+                return msgh and msgh(err) or err
+            end, ...) }
+            if _is_exceeded() then
+                error(res[2] or "Lua execution budget exceeded.", 0)
+            end
+            return _unpack(res, 1, #res)
+        end
+
+        if debug ~= nil and debug.sethook ~= nil then
+            debug.sethook(function() _step_guard() end, "", 2000)
+        end
+
+        print = function() end
+        os = nil
+        io = nil
+        package = nil
+        debug = nil
+        dofile = nil
+        loadfile = nil
+        load = nil
+        loadstring = nil
+        require = nil
+        luanet = nil
+        import = nil
+        collectgarbage = nil
+        warn = nil
+
+        return make_cb, ensure_proxy, update_card_code, ensure_card_table, install_libs,
+               call_sync, co_start, co_step, new_tbl, set_mt_internal, _ret_vals, _ret_pids, _yield_sentinel, lookup_pid
+        """;
 }
-#endif

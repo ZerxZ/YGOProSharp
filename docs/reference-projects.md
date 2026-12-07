@@ -2,7 +2,7 @@
 
 本页记录 YGOProSharp 阅读和对比过的外部项目。它们用于理解协议、房间状态机、数据格式、Bot 客户端和线程模型，不表示当前仓库直接依赖这些项目。
 
-本轮实现状态记录见 [参考项目审计](reference-audit.md)。如果后续从某个项目复制代码、资源、配置或数据文件，必须单独检查 license，并更新根目录 [LICENSE](../LICENSE) 的 Third-Party Notices。只作为阅读参考时，不加入 notice。
+如果后续从某个项目复制代码、资源、配置或数据文件，必须单独检查 license，并更新根目录 [LICENSE](../LICENSE) 的 Third-Party Notices。只作为阅读参考时，不加入 notice。
 
 ## 服务端与房间状态机
 
