@@ -343,7 +343,7 @@ public static class EgoResponseDecoder
         selected = [];
 
         // 1. 优先识别经典 YGOPro 紧凑格式：[u8 count][u8 idx0...]（恰好满足长度匹配时）
-        if (responseBytes.Length >= 2 &&
+        if (!responseBytes.IsEmpty &&
             responseBytes.Length == 1 + responseBytes[0] &&
             responseBytes[0] >= min &&
             responseBytes[0] <= max)
@@ -358,19 +358,20 @@ public static class EgoResponseDecoder
             return true;
         selected.Clear();
 
-        // 3. 兼容经典带尾部填充字节的 [u8 count][u8 idx...] 缓冲
+        // 3. 仅允许零填充，避免把无效扩展帧的类型字节误读为经典格式的选卡数量。
         if (responseBytes.Length >= 2 &&
             responseBytes[0] >= min &&
             responseBytes[0] <= max &&
-            responseBytes.Length >= 1 + responseBytes[0])
+            responseBytes.Length > 1 + responseBytes[0] &&
+            responseBytes[(1 + responseBytes[0])..].IndexOfAnyExcept((byte)0) < 0)
         {
             if (TryReadClassicBytes(responseBytes, candidates, selected))
                 return true;
             selected.Clear();
         }
 
-        // 4. 单选整数回退
-        if (min <= 1 && max >= 1 && (uint)responseInt < (uint)candidates.Count)
+        // 4. 只有整数重载才使用单选索引。非空字节帧解析失败应重试。
+        if (responseBytes.IsEmpty && min <= 1 && max >= 1 && (uint)responseInt < (uint)candidates.Count)
         {
             selected.Add(candidates[responseInt]);
             return true;

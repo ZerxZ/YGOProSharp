@@ -53,8 +53,12 @@ internal sealed class EgoInteractionGate
         }
 
         Task task;
+        // Step 同步等待协程推进。若 await 捕获了客户端的单线程上下文，
+        // 选卡后的续体会排到正在等待它的同一线程上。仅隔离引擎协程的启动范围。
+        SynchronizationContext? caller = SynchronizationContext.Current;
         try
         {
+            SynchronizationContext.SetSynchronizationContext(null);
             task = coroutineFactory(CancellationToken.None);
         }
         catch
@@ -65,6 +69,10 @@ internal sealed class EgoInteractionGate
                 _onCompleted = null;
             }
             throw;
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(caller);
         }
 
         lock (_sync)

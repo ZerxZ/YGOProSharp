@@ -73,7 +73,8 @@ public sealed partial class EgoDuel : IDisposable
     private EgoPendingPrompt? _pendingPrompt;
     private bool _hasResponse;
     private int _responseInt;
-    private byte[] _responseBytes = [];
+    // null 表示通过整数重载响应，长度为零的字节帧则是无效输入。
+    private byte[]? _responseBytes;
 
     internal EgoZoneManager Zones { get; }
     internal EgoChainResolver Chains { get; }
@@ -1083,7 +1084,7 @@ public sealed partial class EgoDuel : IDisposable
     public void SetResponse(int response)
     {
         _responseInt = response;
-        _responseBytes = [];
+        _responseBytes = null;
         _hasResponse = true;
     }
 

@@ -148,8 +148,9 @@ public sealed class EgoOcgEngineAndFormatsTests
 
             if (EgoErcLoader.IsAvailable)
             {
-                _ = dirSource.LoadAll(catalog, registry);
-                AssertTrue(catalog.TryGetCard(new EgoCardKey("ego:flame_burst"), out EgoCardDefinition? flame) && flame is not null);
+                IReadOnlyList<string> diagnostics = dirSource.LoadAll(catalog, registry);
+                Assert.True(catalog.TryGetCard("ego:flame_burst", out var flame), string.Join(Environment.NewLine, diagnostics));
+                Assert.Contains("ego_starter", flame!.Archetypes);
                 AssertFalse(registry.TryGetEraNamedSource("polluted.ers", out _));
                 AssertTrue(registry.TryGetEraNamedSource("cards/flame_burst.ers", out _));
                 AssertTrue(catalog.TryGetBanlist("ego:2026_test", out EgoBanlistManifest? banlist));
@@ -204,6 +205,53 @@ public sealed class EgoOcgEngineAndFormatsTests
             if (Directory.Exists(tempWorkspace))
                 Directory.Delete(tempWorkspace, recursive: true);
         }
+    }
+
+    [Fact]
+    public void ErcExportsRoundTripAllContentKindsAndEscapedText()
+    {
+        const string text = "标题 \"A\" \\ {x, y}\r\n第二行\t//不应成为注释";
+        EgoContentBundle bundle = new()
+        {
+            Archetypes = [new() { Key = "test", Name = "系列", LegacySetCode = 0x1234 }],
+            Cards = [new()
+            {
+                Key = "ego:dragon", Name = text, Archetypes = ["test"], Description = text,
+                Monster = new() { Attack = 2100, PendulumLeft = 1, PendulumRight = 5, LinkMarkers = ["top", "left"] },
+                LocalizedNames = new Dictionary<string, string> { ["en"] = "Dragon" }
+            }],
+            Decks = [new() { Key = "ego:deck", Name = "卡组", Main = ["ego:dragon", "ego:dragon"] }],
+            Rulesets = [new() { Key = "ego:rules", Name = "规则", ThreeColumns = false, NoHandLimit = true }],
+            Banlists = [new() { Key = "ego:limit", Name = "限制", Limits = new Dictionary<string, int> { ["ego:dragon"] = 1 } }],
+            Skills = [new() { Key = "ego:skill", Name = "技能", Speed = EgoSkillSpeed.Chain, MaxUsesPerDuel = 3 }],
+            Relics = [new() { Key = "ego:relic", Name = "遗物", EveryN = 2, Script = "relics/test.ers" }]
+        };
+        string source = EgoFormatCodec.SerializeErc(bundle);
+        Assert.Contains("card(\"ego:dragon\")", source);
+        Assert.Contains("    set_every_n(2)", source);
+        Assert.Contains("    set_max_uses_per_duel(3)", source);
+        if (!EgoErcLoader.IsAvailable) return;
+
+        EgoErcLoadResult result = EgoErcLoader.LoadFromSource(source);
+        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+        var card = Assert.Single(result.Bundle.Cards);
+        Assert.Equal(text, card.Name);
+        Assert.Equal(text, card.Description);
+        Assert.Equal("Dragon", card.LocalizedNames!["en"]);
+        Assert.Equal(5U, card.Monster!.PendulumRight);
+        Assert.Equal(["top", "left"], card.Monster.LinkMarkers);
+        Assert.Equal(source, EgoFormatCodec.SerializeErc(result.Bundle));
+
+        var mixed = EgoErcLoader.LoadFromSource("""
+            // card "unused" { name: "注释" }
+            skill "ego:old" { name: "旧版：{a,b}", speed: "chain", }
+            relic("ego:new")
+                set_name("新版")
+            """);
+        Assert.True(mixed.Success, string.Join(Environment.NewLine, mixed.Diagnostics));
+        Assert.Equal("旧版：{a,b}", Assert.Single(mixed.Bundle.Skills).Name);
+        Assert.Equal("新版", Assert.Single(mixed.Bundle.Relics).Name);
+        Assert.False(EgoErcLoader.LoadFromSource("card \"bad\" { name: }").Success);
     }
 
     [Fact]
@@ -427,7 +475,8 @@ public sealed class EgoOcgEngineAndFormatsTests
         if (EgoErcLoader.IsAvailable)
         {
             EgoContentCatalog skillCat = new();
-            AssertTrue(EgoErcLoader.LoadIntoCatalog(skillCat, skillDoc.EmitErcConfig(), "ego/skills/emitted.erc").Success);
+            EgoErcLoadResult load = EgoErcLoader.LoadIntoCatalog(skillCat, skillDoc.EmitErcConfig(), "ego/skills/emitted.erc");
+            Assert.True(load.Success, string.Join(Environment.NewLine, load.Diagnostics));
             AssertTrue(skillCat.TryGetSkill("ego:skill_destiny_conjure", out _));
         }
 

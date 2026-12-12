@@ -1337,7 +1337,10 @@ public sealed class EgoCard
                 continue;
             flag.ResetCount--;
             if (flag.ResetCount <= 0)
+            {
+                flag.Effect.IsActive = false;
                 FlagEffects.RemoveAt(i);
+            }
         }
     }
 

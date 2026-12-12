@@ -5,6 +5,7 @@ using YGOProSharp.EgoOcg.Core;
 using EraScript;
 using EraScript.CodeGen;
 using EraScript.Diagnostics;
+using EraScript.Lexing;
 using EraScript.Runtime.Abstractions;
 using EraScript.Runtime.NLua;
 using EraScript.Semantics;
@@ -19,7 +20,7 @@ public sealed record EgoErcLoadResult(
 
 /// <summary>
 /// 基于真实 <c>EraScript</c>（<c>HostTypeCatalog.RegisterConfigKind</c>）的 <c>.erc</c> 声明式数据加载器。
-/// 支持 <c>card</c> / <c>archetype</c> / <c>deck</c> / <c>ruleset</c> / <c>banlist</c> 五类配置块，
+/// 支持卡片、系列、卡组、规则、禁限表、技能与圣遗物配置，
 /// 继承 <c>defaults(...)</c> / <c>extends(...)</c> / <c>#assert</c> 静态校验与多语言提取。
 /// </summary>
 public static class EgoErcLoader
@@ -44,7 +45,7 @@ public static class EgoErcLoader
         using EraEngine engine = new EraEngine(backend, catalog).UseCoreStd();
         engine.Compiler.DiagnosticOptions.EnableLuaCompatHints = false;
 
-        (EraCompileResult compiled, _) = engine.LoadConfigAsync(ercSource, filePath, throwOnCompileErrors: false)
+        (EraCompileResult compiled, _) = engine.LoadConfigAsync(UpgradeLegacyBlocks(ercSource, filePath), filePath, throwOnCompileErrors: false)
             .AsTask().GetAwaiter().GetResult();
 
         string[] diagnostics = compiled.Diagnostics
@@ -121,6 +122,67 @@ public static class EgoErcLoader
     }
 
 #if EGOCG_HAS_ERASCRIPT
+    // 仅在内存中迁移旧版工坊导出的 kind "key" { field: value }。
+    // 使用 EraScript 自身的词法边界，保留注释、行号及嵌套表，不改写字符串里的标点。
+    private static string UpgradeLegacyBlocks(string source, string filePath)
+    {
+        if (!source.Contains('{'))
+            return source;
+
+        var (tokens, diagnostics) = EraLexer.Tokenize(source, filePath);
+        if (diagnostics.Any(static d => d.Severity == DiagnosticSeverity.Error))
+            return source;
+
+        List<int> lines = [0];
+        for (int i = 0; i < source.Length; i++)
+            if (source[i] == '\n') lines.Add(i + 1);
+        System.Text.StringBuilder result = new();
+        int cursor = 0;
+        void Replace(EraToken token, string replacement)
+        {
+            int start = lines[token.Span.Line - 1] + token.Span.Column - 1;
+            result.Append(source, cursor, start - cursor).Append(replacement);
+            cursor = start + token.Span.Length;
+        }
+
+        for (int i = 0; i + 2 < tokens.Count; i++)
+        {
+            if (tokens[i].Kind != EraTokenKind.Identifier || !RegisteredConfigKinds.Contains(tokens[i].Text) ||
+                tokens[i + 1].Kind != EraTokenKind.StringLiteral || tokens[i + 2].Kind != EraTokenKind.LBrace)
+                continue;
+
+            Replace(tokens[i], tokens[i].Text + "(");
+            Replace(tokens[i + 2], ") ");
+            i += 3;
+            while (i < tokens.Count && tokens[i].Kind != EraTokenKind.RBrace)
+            {
+                if (i + 2 >= tokens.Count || tokens[i].Kind != EraTokenKind.Identifier || tokens[i + 1].Kind != EraTokenKind.Colon)
+                    return source;
+                Replace(tokens[i], "set_" + tokens[i].Text);
+                Replace(tokens[i + 1], "(");
+                i += 2;
+                int depth = 0;
+                for (; i < tokens.Count; i++)
+                {
+                    EraTokenKind kind = tokens[i].Kind;
+                    if (depth == 0 && kind is EraTokenKind.Comma or EraTokenKind.RBrace)
+                        break;
+                    if (kind is EraTokenKind.LBrace or EraTokenKind.LBracket or EraTokenKind.LParen) depth++;
+                    if (kind is EraTokenKind.RBrace or EraTokenKind.RBracket or EraTokenKind.RParen) depth--;
+                }
+                if (i == tokens.Count)
+                    return source;
+                if (tokens[i].Kind == EraTokenKind.RBrace)
+                    break;
+                Replace(tokens[i++], ") ");
+            }
+            if (i == tokens.Count)
+                return source;
+            Replace(tokens[i], tokens[i - 1].Kind is EraTokenKind.Comma or EraTokenKind.LBrace ? " " : ") ");
+        }
+        return cursor == 0 ? source : result.Append(source, cursor, source.Length - cursor).ToString();
+    }
+
     private static Dictionary<string, object?> NormalizeFields(IReadOnlyDictionary<object, object?> raw)
     {
         Dictionary<string, object?> map = new(StringComparer.OrdinalIgnoreCase);
@@ -167,6 +229,14 @@ public static class EgoErcLoader
             };
         }
 
+        Dictionary<string, string>? localizedNames = null;
+        if (f.TryGetValue("localized_names", out object? names) && names is not null)
+        {
+            localizedNames = new(StringComparer.OrdinalIgnoreCase);
+            foreach ((object lang, object? text) in backend.ReadDictionary(names))
+                if (lang is string locale && text is string name) localizedNames[locale] = name;
+        }
+
         return new EgoCardDefinition
         {
             Key = new EgoCardKey(key),
@@ -178,7 +248,8 @@ public static class EgoErcLoader
             Monster = monster,
             Script = GetString(f, "script"),
             Description = GetString(f, "desc") ?? GetString(f, "description"),
-            Tags = GetStringList(f, "tags", backend)
+            Tags = GetStringList(f, "tags", backend),
+            LocalizedNames = localizedNames
         };
     }
 

@@ -106,24 +106,30 @@ export function SmallCopy({
   onCopied?: () => void;
 }) {
   const [ok, setOk] = useState(false);
+  const [failed, setFailed] = useState(false);
   return (
     <span onClick={(e) => e.stopPropagation()} className="inline-flex">
       <Tooltip delay={250}>
         <Button
           size="sm"
           variant={ok ? 'secondary' : 'ghost'}
-          isIconOnly={!label}
+          isIconOnly={!label && !failed}
           aria-label={label || `复制 ${text}`}
           className="h-7 min-w-0 px-2 text-xs text-muted data-[hovered=true]:text-foreground"
-          onPress={() => {
-            navigator.clipboard?.writeText(text);
-            setOk(true);
-            onCopied?.();
-            setTimeout(() => setOk(false), 1400);
+          onPress={async () => {
+            try {
+              await navigator.clipboard.writeText(text);
+              setOk(true);
+              setFailed(false);
+              onCopied?.();
+            } catch {
+              setFailed(true);
+            }
+            setTimeout(() => { setOk(false); setFailed(false); }, 1600);
           }}
         >
           {ok ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-          {label && <span className="text-[11px]">{ok ? '已复制' : label}</span>}
+          {(label || failed) && <span className="text-[11px]">{failed ? '复制失败' : ok ? '已复制' : label}</span>}
         </Button>
         <Tooltip.Content>
           <p className="text-xs font-mono">点击复制: {text}</p>

@@ -953,6 +953,7 @@ public sealed partial class EgoLuaBridge
             DuelPhase.Main1 => EgoEffectCode.SkipM1,
             DuelPhase.Battle or DuelPhase.BattleStart or DuelPhase.BattleStep => EgoEffectCode.SkipBp,
             DuelPhase.Main2 => EgoEffectCode.SkipM2,
+            DuelPhase.End => EgoEffectCode.SkipEp,
             _ => EgoEffectCode.None
         };
         if (skipCode == EgoEffectCode.None)

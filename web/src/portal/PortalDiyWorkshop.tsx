@@ -248,10 +248,10 @@ export function PortalDiyWorkshop({
         <Card.Header className="p-0 flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <Card.Title className="text-sm sm:text-base font-bold flex items-center gap-2 text-emerald-400">
-              <Download className="w-4 h-4" /> 本服 DIY 扩展卡包展厅 (.ypk 透视与导出)
+              <Download className="w-4 h-4" /> 扩展卡包
             </Card.Title>
             <Card.Description className="text-[11px] mt-0.5">
-              在线透视每个 <code className="text-emerald-400 font-mono">.ypk</code> 包内的文件树、卡片画廊与脚本，或一键下载放入客户端{' '}
+              查看 <code className="text-emerald-400 font-mono">.ypk</code> 包内的文件、卡图和脚本，或下载到客户端的{' '}
               <code className="text-foreground font-mono">expansions/</code>
             </Card.Description>
           </div>
@@ -320,21 +320,21 @@ export function PortalDiyWorkshop({
             </div>
           ) : (
             <Surface variant="secondary" className="rounded-xl py-8 px-4 text-center text-xs text-muted border border-border">
-              本服当前暂未启用自定义 DIY 扩展包，欢迎在下方工作台在线制作新卡或导入本地 .ypk 扩展包！
+              暂无已启用的扩展包，可在下方制卡或导入 .ypk。
             </Surface>
           )}
         </Card.Content>
       </Card>
 
-      {/* 2. 可视化在线制卡器 & .ypk 透视导入工作台 */}
+      {/* 2. 在线制卡器 & .ypk 透视导入工作台 */}
       <Card className="rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-separator pb-3.5">
           <div>
             <h2 className="text-sm sm:text-base font-bold flex items-center gap-2 text-foreground">
-              <Palette className="w-4 h-4 text-amber-400" /> 社区 DIY 制卡工作台 · 实时卡面渲染与 .ypk 透视投稿
+              <Palette className="w-4 h-4 text-amber-400" /> 设计卡片
             </h2>
             <p className="text-[11px] text-muted mt-0.5">
-              支持单卡可视化制作，或上传本地 <code className="text-amber-400 font-mono">.ypk</code>（最大 256MB）先浏览包内全部文件树、卡面与 Lua 源码再零重传投递
+              在线制卡，或上传本地 <code className="text-amber-400 font-mono">.ypk</code>（最大 256 MB），预览后再投稿。
             </p>
           </div>
 
@@ -347,12 +347,12 @@ export function PortalDiyWorkshop({
               <Tabs.List aria-label="制卡或整包导入切换">
                 <Tabs.Tab id="visual" className="text-xs px-3 gap-1.5">
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>可视化在线制卡</span>
+                  <span>在线制卡</span>
                   <Tabs.Indicator />
                 </Tabs.Tab>
                 <Tabs.Tab id="ypk" className="text-xs px-3 gap-1.5">
                   <FolderUp className="w-3.5 h-3.5" />
-                  <span>透视 & 导入 .ypk</span>
+                  <span>导入 .ypk</span>
                   <Tabs.Indicator />
                 </Tabs.Tab>
               </Tabs.List>
@@ -400,7 +400,7 @@ export function PortalDiyWorkshop({
               </Button>
             </Surface>
 
-            <div className="lg:col-span-7 space-y-3.5">
+            <div className="lg:col-span-7 space-y-3.5 min-w-0">
               <Tabs
                 selectedKey={makerTab}
                 onSelectionChange={(k) => setMakerTab(String(k) as MakerTab)}
@@ -408,20 +408,20 @@ export function PortalDiyWorkshop({
               >
                 <Tabs.ListContainer>
                   <Tabs.List aria-label="卡片属性与脚本分栏" className="w-full">
-                    <Tabs.Tab id="composer" className="flex-1 text-xs">
-                      ✦ 积木组合 / 技能肉鸽
+                    <Tabs.Tab id="composer" className="flex-1 px-1 text-xs">
+                      效果组合
                       <Tabs.Indicator />
                     </Tabs.Tab>
-                    <Tabs.Tab id="stats" className="flex-1 text-xs">
-                      1. 卡种 / 数值
+                    <Tabs.Tab id="stats" className="flex-1 px-1 text-xs">
+                      卡种数值
                       <Tabs.Indicator />
                     </Tabs.Tab>
-                    <Tabs.Tab id="text" className="flex-1 text-xs">
-                      2. 效果文本
+                    <Tabs.Tab id="text" className="flex-1 px-1 text-xs">
+                      卡文
                       <Tabs.Indicator />
                     </Tabs.Tab>
-                    <Tabs.Tab id="script" className="flex-1 text-xs">
-                      3. Lua 脚本
+                    <Tabs.Tab id="script" className="flex-1 px-1 text-xs">
+                      脚本
                       <Tabs.Indicator />
                     </Tabs.Tab>
                   </Tabs.List>

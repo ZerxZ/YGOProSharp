@@ -1,6 +1,6 @@
 # YGOProSharp.EgoOcg
 
-`YGOProSharp.EgoOcg`（**Ego OCG**）是零 C++ 原生 DLL 依赖的纯 C# 14 / .NET 10 OCG 决斗内核，采用 **「新一代无历史包袱内核（Ego Native v2）+ 边缘兼容适配器（YGOPro / EDOPro）」** 双层架构，并深度集成真正的 **[EraScript](https://github.com/ZerxZ/EraScript)**（`.erc` 声明式配置 + `.ers` 带类型 Lua 超集 + 纯 C# `LuaCSharp` 沙箱虚拟机）。
+`YGOProSharp.EgoOcg` 是 C# 14 / .NET 10 决斗内核，使用 NLua（Lua 5.4）运行卡片脚本，无需原生 ocgcore。构建时检测到同级 [EraScript](https://github.com/ZerxZ/EraScript) 仓库后，额外启用 `.erc` 配置加载与 `.ers` 编译。独立构建仍可使用 `.ego.json` 和传统 Lua 脚本。
 
 ## 架构分层
 
@@ -42,6 +42,16 @@
    - **肉鸽圣遗物与单卡实例刻印（`EgoRelicDefinition` / `EgoCardStamp`）**：每张 `EgoCard` 独立克隆 `EgoCardData`，`duel.ApplyStamp(card, stamp)` 仅修改当前实体卡的攻守/星级/词条与附加效果，绝不污染其它同名卡副本；圣遗物不占场格，监听 `EgoEventBus` 按累计次数自动触发。
 
 ## 快速示例（Ego Native v2）
+
+新版工坊按 EraScript 的函数调用语法导出配置。加载器也能在内存中转换旧版工坊生成的花括号声明，保留原文件。
+
+```erc
+// ego/data/flame_burst.erc
+card("ego:flame_burst")
+    set_name("烈焰爆发")
+    set_kind("spell")
+    set_script("cards/flame_burst.ers")
+```
 
 ```ers
 // ego/cards/flame_burst.ers（风格 A：声明式 @Hook + 零 await 选卡）

@@ -342,7 +342,7 @@ public sealed class EgoOcgGameplayRegressionTests
     [Fact]
     public void NLua54NativeSyntaxAndSandboxedStdlibHandleBitwiseHexCommentsAndCallbackFilters()
     {
-        if (!EraScriptEgoRuntimeFactory.IsAvailable)
+        if (!EraScriptEgoRuntimeFactory.IsLuaAvailable)
             return;
 
         // 验证原生 NLua (Lua 5.4) 位运算、整除、<const>、十六进制紧贴注释/括号、沙箱危险全局剥离、string.rep 64KiB 限流及卡片回调
@@ -435,7 +435,7 @@ public sealed class EgoOcgGameplayRegressionTests
     [Fact]
     public void RealOfficialYgoProCoreScriptsAndBlueEyesVsBurnDuelRunWithZeroErrorsWhenLocalAssetsExist()
     {
-        if (!EraScriptEgoRuntimeFactory.IsAvailable)
+        if (!EraScriptEgoRuntimeFactory.IsLuaAvailable)
             return;
 
         string root = FindRepositoryRoot();
@@ -743,8 +743,8 @@ public sealed class EgoOcgGameplayRegressionTests
         AssertTrue(handTrapSawValidChainContext);
         AssertTrue(duel.CurrentPrompt is EgoChainPrompt chainPrompt && chainPrompt.Player == 1);
 
-        // 6. 若启用 Lua-CSharp，验证实卡脚本中的 [0x1002]=true、多值 SetLabel/GetLabel、多返回 GetFirstTarget、Card.IsHasEffect 返回 Effect 对象与 Duel.GetOperationInfo
-        if (EraScriptEgoRuntimeFactory.IsAvailable)
+        // 6. 使用 NLua 验证实卡脚本中的 [0x1002]=true、多值 SetLabel/GetLabel、多返回 GetFirstTarget、Card.IsHasEffect 返回 Effect 对象与 Duel.GetOperationInfo
+        if (EraScriptEgoRuntimeFactory.IsLuaAvailable)
         {
             List<string> luaErrors = [];
             string probeLua = """
@@ -1009,7 +1009,7 @@ public sealed class EgoOcgGameplayRegressionTests
         AssertTrue(duel.LuaBridge.EffectIsActivatable(testEff, 0));
 
         // 3. Lua VM 端多返回值 + Group.Remove / SelectWithSumEqual / Group 集合运算符 (& | ~)
-        if (EraScriptEgoRuntimeFactory.IsAvailable)
+        if (EraScriptEgoRuntimeFactory.IsLuaAvailable)
         {
             string luaCheck = """
                 local c1 = Duel.GetFieldCard(0, LOCATION_MZONE, 0)
@@ -1268,8 +1268,8 @@ public sealed class EgoOcgGameplayRegressionTests
             AssertEqual(8000, duel.Players[0].LifePoints);
         }
 
-        // 4b: 验证 EraScript 运行时下 GetID() 三返回值、多张融合怪兽独立 getmetatable(c).material、以及 ACTIVITY_CHAIN 传参 Effect
-        if (EraScriptEgoRuntimeFactory.IsAvailable)
+        // 4b: 验证 NLua 运行时下 GetID() 三返回值、多张融合怪兽独立 getmetatable(c).material、以及 ACTIVITY_CHAIN 传参 Effect
+        if (EraScriptEgoRuntimeFactory.IsLuaAvailable)
         {
             List<string> luaErrors = [];
             EgoScriptRegistry luaReg = new();
@@ -1473,7 +1473,7 @@ public sealed class EgoOcgGameplayRegressionTests
     [Fact]
     public void PhaseTriggersPhaseSkipsInteractiveHandLimitFourBucketSegocAndMissTimingFollowOcgRules()
     {
-        if (!EraScriptEgoRuntimeFactory.IsAvailable)
+        if (!EraScriptEgoRuntimeFactory.IsLuaAvailable)
             return;
 
         const uint phaseWatcherCode = 99710001U;
@@ -1683,7 +1683,7 @@ public sealed class EgoOcgGameplayRegressionTests
     [Fact]
     public void BatchSpecialSummonStepReviveLimitSevenArgLockKaijuAndNestedLinkMaterialsWork()
     {
-        if (!EraScriptEgoRuntimeFactory.IsAvailable)
+        if (!EraScriptEgoRuntimeFactory.IsLuaAvailable)
             return;
 
         const uint batchSpellCode = 99720001U;
@@ -1926,7 +1926,7 @@ public sealed class EgoOcgGameplayRegressionTests
     [Fact]
     public void ChainNegationVeilerBookDodgeSkillDrainOffFieldCostCancelToGraveAndOptionStringIdWork()
     {
-        if (!EraScriptEgoRuntimeFactory.IsAvailable)
+        if (!EraScriptEgoRuntimeFactory.IsLuaAvailable)
             return;
 
         const uint exiledMonCode = 99730001U;
@@ -2150,7 +2150,7 @@ public sealed class EgoOcgGameplayRegressionTests
     [Fact]
     public void RedirectsDestroyReplaceIndestructableCountTokenEvaporationTempControlXyzOverlayAndDamageStepWork()
     {
-        if (!EraScriptEgoRuntimeFactory.IsAvailable)
+        if (!EraScriptEgoRuntimeFactory.IsLuaAvailable)
             return;
 
         const uint macroFieldCode = 99740001U;

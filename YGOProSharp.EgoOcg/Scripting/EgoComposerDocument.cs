@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using YGOProSharp.Abstractions.Ocg.Enums;
 using YGOProSharp.EgoOcg.Core;
+using YGOProSharp.EgoOcg.Formats;
 
 namespace YGOProSharp.EgoOcg.Scripting;
 
@@ -262,47 +263,37 @@ public sealed record EgoComposerDocument
 
     public string EmitErcConfig()
     {
-        StringBuilder sb = new();
-        string desc = SynthesizeChineseText().Replace("\"", "\\\"", StringComparison.Ordinal).Replace("\r\n", "\\n", StringComparison.Ordinal).Replace("\n", "\\n", StringComparison.Ordinal);
-        string safeKey = Key.Replace("\"", string.Empty, StringComparison.Ordinal);
-        string safeName = Name.Replace("\"", "\\\"", StringComparison.Ordinal);
-
-        switch (EntityKind)
+        string description = SynthesizeChineseText();
+        EgoContentBundle bundle = EntityKind switch
         {
-            case EgoComposerEntityKind.Skill:
-                sb.Append("skill \"").Append(safeKey).AppendLine("\" {");
-                sb.Append("    name: \"").Append(safeName).AppendLine("\",");
-                sb.Append("    speed: \"").Append(SkillSpeed == EgoSkillSpeed.Rule ? "rule" : "chain").AppendLine("\",");
-                if (!string.IsNullOrWhiteSpace(Character))
-                    sb.Append("    character: \"").Append(Character.Replace("\"", "\\\"", StringComparison.Ordinal)).AppendLine("\",");
-                sb.Append("    desc: \"").Append(desc).AppendLine("\"");
-                sb.AppendLine("}");
-                break;
-
-            case EgoComposerEntityKind.Relic:
-                sb.Append("relic \"").Append(safeKey).AppendLine("\" {");
-                sb.Append("    name: \"").Append(safeName).AppendLine("\",");
-                sb.Append("    rarity: \"").Append(RelicRarity).AppendLine("\",");
-                if (Slots.Count > 0)
+            EgoComposerEntityKind.Skill => new()
+            {
+                Skills = [new EgoSkillManifest
                 {
-                    sb.Append("    trigger: \"").Append(Slots[0].Trigger).AppendLine("\",");
-                    sb.Append("    every_n: ").Append(Math.Max(1, Slots[0].EveryNTriggers)).AppendLine(",");
-                }
-                sb.Append("    desc: \"").Append(desc).AppendLine("\"");
-                sb.AppendLine("}");
-                break;
-
-            default:
-                sb.Append("card \"").Append(safeKey).AppendLine("\" {");
-                sb.Append("    legacy_code: ").Append(CardCode).AppendLine(",");
-                sb.Append("    name: \"").Append(safeName).AppendLine("\",");
-                sb.Append("    script: \"cards/c").Append(CardCode).AppendLine(".ers\",");
-                sb.Append("    desc: \"").Append(desc).AppendLine("\"");
-                sb.AppendLine("}");
-                break;
-        }
-
-        return sb.ToString();
+                    Key = Key, Name = Name, Speed = SkillSpeed,
+                    Character = Character, Description = description
+                }]
+            },
+            EgoComposerEntityKind.Relic => new()
+            {
+                Relics = [new EgoRelicManifest
+                {
+                    Key = Key, Name = Name, Rarity = RelicRarity,
+                    Trigger = Slots.FirstOrDefault()?.Trigger ?? "turn_end",
+                    EveryN = Math.Max(1, Slots.FirstOrDefault()?.EveryNTriggers ?? 1),
+                    Description = description
+                }]
+            },
+            _ => new()
+            {
+                Cards = [new EgoCardDefinition
+                {
+                    Key = Key, Name = Name, LegacyCode = CardCode,
+                    Script = $"cards/c{CardCode}.ers", Description = description
+                }]
+            }
+        };
+        return EgoFormatCodec.SerializeErc(bundle);
     }
 
     private EgoEffectBlueprint CompileEffectSlot(EgoComposerSlotSpec slot, int index)

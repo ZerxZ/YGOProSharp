@@ -45,113 +45,133 @@ public static class EgoFormatCodec
         sb.AppendLine("// Auto-generated EgoOcg v2 content manifest (.erc)");
         sb.AppendLine();
 
+        void Begin(string kind, string key, string name)
+        {
+            sb.Append(kind).Append('(').Append(Quote(key)).AppendLine(")");
+            Text("name", name);
+        }
+
+        void Set(string field, string expression) =>
+            sb.Append("    set_").Append(field).Append('(').Append(expression).AppendLine(")");
+
+        void Text(string field, string? value)
+        {
+            if (value is not null) Set(field, Quote(value));
+        }
+
+        void Number(string field, long value) => Set(field, value.ToString(CultureInfo.InvariantCulture));
+
+        void Flag(string field, bool? value)
+        {
+            if (value.HasValue) Set(field, value.Value ? "true" : "false");
+        }
+
+        void Strings(string field, IEnumerable<string> values) =>
+            Set(field, "[" + string.Join(", ", values.Select(Quote)) + "]");
+
+        void Map<T>(string field, IReadOnlyDictionary<string, T> map, Func<T, string> format)
+        {
+            var entries = map.OrderBy(static kv => kv.Key, StringComparer.Ordinal)
+                .Select(kv => $"{Quote(kv.Key)}: {format(kv.Value)}");
+            Set(field, "{ " + string.Join(", ", entries) + " }");
+        }
+
         foreach (EgoArchetypeDefinition a in bundle.Archetypes)
         {
-            sb.Append("archetype ").Append(Quote(a.Key)).AppendLine(" {");
-            sb.Append("    name: ").Append(Quote(a.Name)).AppendLine(",");
-            if (a.LegacySetCode.HasValue)
-                sb.Append("    legacy_setcode: 0x").Append(a.LegacySetCode.Value.ToString("X4", CultureInfo.InvariantCulture)).AppendLine(",");
-            if (!string.IsNullOrWhiteSpace(a.Description))
-                sb.Append("    desc: ").Append(Quote(a.Description)).AppendLine(",");
-            sb.AppendLine("}");
+            Begin("archetype", a.Key, a.Name);
+            if (a.LegacySetCode.HasValue) Set("legacy_setcode", $"0x{a.LegacySetCode.Value:X4}");
+            Text("desc", a.Description);
             sb.AppendLine();
         }
 
         foreach (EgoCardDefinition c in bundle.Cards)
         {
-            sb.Append("card ").Append(Quote(c.Key.Value)).AppendLine(" {");
-            if (c.LegacyCode.HasValue)
-                sb.Append("    legacy_code: ").Append(c.LegacyCode.Value).AppendLine(",");
-            sb.Append("    name: ").Append(Quote(c.Name)).AppendLine(",");
-            sb.Append("    kind: ").Append(Quote(c.Kind.ToString().ToLowerInvariant())).AppendLine(",");
-            if (c.Subtypes.Count > 0)
-                sb.Append("    subtypes: ").Append(FormatStringArray(c.Subtypes.Select(ToSnakeLower))).AppendLine(",");
-            if (c.Archetypes.Count > 0)
-                sb.Append("    archetypes: ").Append(FormatStringArray(c.Archetypes)).AppendLine(",");
+            Begin("card", c.Key.Value, c.Name);
+            if (c.LegacyCode.HasValue) Number("legacy_code", c.LegacyCode.Value);
+            Text("kind", c.Kind.ToString().ToLowerInvariant());
+            if (c.Subtypes.Count > 0) Strings("subtypes", c.Subtypes.Select(ToSnakeLower));
+            if (c.Archetypes.Count > 0) Strings("archetypes", c.Archetypes);
             if (c.Monster is { } m)
             {
-                sb.Append("    atk: ").Append(m.Attack).AppendLine(",");
-                sb.Append("    def: ").Append(m.Defense).AppendLine(",");
-                if (m.Level > 0) sb.Append("    level: ").Append(m.Level).AppendLine(",");
-                if (m.Rank > 0) sb.Append("    rank: ").Append(m.Rank).AppendLine(",");
-                if (m.Link > 0) sb.Append("    link: ").Append(m.Link).AppendLine(",");
-                sb.Append("    attribute: ").Append(Quote(m.Attribute)).AppendLine(",");
-                if (m.Races.Count > 0)
-                    sb.Append("    races: ").Append(FormatStringArray(m.Races)).AppendLine(",");
+                Number("atk", m.Attack);
+                Number("def", m.Defense);
+                if (m.Level > 0) Number("level", m.Level);
+                if (m.Rank > 0) Number("rank", m.Rank);
+                if (m.Link > 0) Number("link", m.Link);
+                Text("attribute", m.Attribute);
+                if (m.Races.Count > 0) Strings("races", m.Races);
+                if (m.PendulumLeft > 0) Number("pendulum_left", m.PendulumLeft);
+                if (m.PendulumRight > 0) Number("pendulum_right", m.PendulumRight);
+                if (m.LinkMarkers.Count > 0) Strings("link_markers", m.LinkMarkers);
             }
-            if (!string.IsNullOrWhiteSpace(c.Script))
-                sb.Append("    script: ").Append(Quote(c.Script)).AppendLine(",");
-            if (!string.IsNullOrWhiteSpace(c.Description))
-                sb.Append("    desc: ").Append(Quote(c.Description)).AppendLine(",");
-            if (c.Tags.Count > 0)
-                sb.Append("    tags: ").Append(FormatStringArray(c.Tags)).AppendLine(",");
-            sb.AppendLine("}");
+            Text("script", c.Script);
+            Text("desc", c.Description);
+            if (c.Tags.Count > 0) Strings("tags", c.Tags);
+            if (c.LocalizedNames is { Count: > 0 }) Map("localized_names", c.LocalizedNames, Quote);
             sb.AppendLine();
         }
 
         foreach (EgoDeckManifest d in bundle.Decks)
         {
-            sb.Append("deck ").Append(Quote(d.Key)).AppendLine(" {");
-            sb.Append("    name: ").Append(Quote(d.Name)).AppendLine(",");
-            sb.Append("    format: ").Append(Quote(d.Format)).AppendLine(",");
-            if (!string.IsNullOrWhiteSpace(d.Author))
-                sb.Append("    author: ").Append(Quote(d.Author)).AppendLine(",");
-            if (d.Tags.Count > 0)
-                sb.Append("    tags: ").Append(FormatStringArray(d.Tags)).AppendLine(",");
-            sb.Append("    main: ").Append(FormatStringArray(d.Main.Select(static k => k.Value))).AppendLine(",");
-            if (d.Extra.Count > 0)
-                sb.Append("    extra: ").Append(FormatStringArray(d.Extra.Select(static k => k.Value))).AppendLine(",");
-            if (d.Side.Count > 0)
-                sb.Append("    side: ").Append(FormatStringArray(d.Side.Select(static k => k.Value))).AppendLine(",");
-            sb.AppendLine("}");
+            Begin("deck", d.Key, d.Name);
+            Text("format", d.Format);
+            Text("author", d.Author);
+            if (d.Tags.Count > 0) Strings("tags", d.Tags);
+            Strings("main", d.Main.Select(static k => k.Value));
+            if (d.Extra.Count > 0) Strings("extra", d.Extra.Select(static k => k.Value));
+            if (d.Side.Count > 0) Strings("side", d.Side.Select(static k => k.Value));
             sb.AppendLine();
         }
 
         foreach (EgoRulesetManifest r in bundle.Rulesets)
         {
-            sb.Append("ruleset ").Append(Quote(r.Key)).AppendLine(" {");
-            sb.Append("    name: ").Append(Quote(r.Name)).AppendLine(",");
-            sb.Append("    base: ").Append(Quote(r.BasePreset)).AppendLine(",");
-            sb.Append("    start_lp: ").Append(r.StartLp).AppendLine(",");
-            sb.Append("    start_hand: ").Append(r.StartHand).AppendLine(",");
-            sb.Append("    draw_count: ").Append(r.DrawCount).AppendLine(",");
-            if (r.ThreeColumns.HasValue)
-                sb.Append("    three_columns: ").Append(r.ThreeColumns.Value ? "true" : "false").AppendLine(",");
-            if (r.UnlimitedNormalSummons.HasValue)
-                sb.Append("    unlimited_normal_summons: ").Append(r.UnlimitedNormalSummons.Value ? "true" : "false").AppendLine(",");
-            if (r.DrawUntil5.HasValue)
-                sb.Append("    draw_until_5: ").Append(r.DrawUntil5.Value ? "true" : "false").AppendLine(",");
-            if (r.NoHandLimit || !r.HandLimit.HasValue)
-                sb.AppendLine("    no_hand_limit: true,");
-            else
-                sb.Append("    hand_limit: ").Append(r.HandLimit.Value).AppendLine(",");
-            sb.AppendLine("}");
+            Begin("ruleset", r.Key, r.Name);
+            Text("base", r.BasePreset);
+            Number("start_lp", r.StartLp);
+            Number("start_hand", r.StartHand);
+            Number("draw_count", r.DrawCount);
+            Flag("three_columns", r.ThreeColumns);
+            Flag("unlimited_normal_summons", r.UnlimitedNormalSummons);
+            Flag("draw_until_5", r.DrawUntil5);
+            if (r.NoHandLimit || !r.HandLimit.HasValue) Flag("no_hand_limit", true);
+            else Number("hand_limit", r.HandLimit.Value);
             sb.AppendLine();
         }
 
         foreach (EgoBanlistManifest b in bundle.Banlists)
         {
-            sb.Append("banlist ").Append(Quote(b.Key)).AppendLine(" {");
-            sb.Append("    name: ").Append(Quote(b.Name)).AppendLine(",");
-            if (!string.IsNullOrWhiteSpace(b.EffectiveDate))
-                sb.Append("    effective_date: ").Append(Quote(b.EffectiveDate)).AppendLine(",");
-            sb.Append("    default_max_copies: ").Append(b.DefaultMaxCopies).AppendLine(",");
-            if (b.Limits.Count > 0)
-            {
-                sb.AppendLine("    limits: {");
-                foreach ((string k, int v) in b.Limits.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
-                    sb.Append("        ").Append(Quote(k)).Append(": ").Append(v).AppendLine(",");
-                sb.AppendLine("    },");
-            }
-            sb.AppendLine("}");
+            Begin("banlist", b.Key, b.Name);
+            Text("effective_date", b.EffectiveDate);
+            Number("default_max_copies", b.DefaultMaxCopies);
+            if (b.Limits.Count > 0) Map("limits", b.Limits, static v => v.ToString(CultureInfo.InvariantCulture));
+            sb.AppendLine();
+        }
+
+        foreach (EgoSkillManifest skill in bundle.Skills)
+        {
+            Begin("skill", skill.Key, skill.Name);
+            Text("speed", skill.Speed.ToString().ToLowerInvariant());
+            Text("character", skill.Character);
+            Number("max_uses_per_turn", skill.MaxUsesPerTurn);
+            Number("max_uses_per_duel", skill.MaxUsesPerDuel);
+            Text("script", skill.Script);
+            Text("desc", skill.Description);
+            sb.AppendLine();
+        }
+
+        foreach (EgoRelicManifest relic in bundle.Relics)
+        {
+            Begin("relic", relic.Key, relic.Name);
+            Text("rarity", relic.Rarity);
+            Text("trigger", relic.Trigger);
+            Number("every_n", relic.EveryN);
+            Text("script", relic.Script);
+            Text("desc", relic.Description);
             sb.AppendLine();
         }
 
         return sb.ToString();
     }
-
-    private static string FormatStringArray(IEnumerable<string> values) =>
-        "[" + string.Join(", ", values.Select(Quote)) + "]";
 
     private static string ToSnakeLower(EgoCardSubtype subtype) => subtype switch
     {
@@ -161,5 +181,9 @@ public static class EgoFormatCodec
     };
 
     private static string Quote(string value) =>
-        "\"" + value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
+        "\"" + value.Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("\"", "\\\"", StringComparison.Ordinal)
+            .Replace("\r", "\\r", StringComparison.Ordinal)
+            .Replace("\n", "\\n", StringComparison.Ordinal)
+            .Replace("\t", "\\t", StringComparison.Ordinal) + "\"";
 }

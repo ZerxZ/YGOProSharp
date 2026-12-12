@@ -246,7 +246,7 @@ export function EgoCompositionalBuilder({
             ? `script/c${card.id}.lua (YGOPro 兼容导出)`
             : `ego/blueprints/c${card.id}.composer.json`;
 
-  const inputCls = accent === 'emerald' ? 'input-modern' : 'input-modern input-modern-indigo';
+  const inputCls = `min-w-0 max-w-full input-modern ${accent === 'emerald' ? '' : 'input-modern-indigo'}`;
 
   return (
     <div className="space-y-4 text-xs">
@@ -255,9 +255,9 @@ export function EgoCompositionalBuilder({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Blocks className="w-4 h-4 text-amber-400" />
-            <span className="font-bold text-foreground">EgoOcg 可视化积木组合器</span>
+            <span className="font-bold text-foreground">EgoOcg 效果组合</span>
             <Chip size="sm" variant="soft" color="accent" className="h-5 px-2 text-[10px]">
-              零手写 Lua · 4 端同源编译
+              多端编译
             </Chip>
           </div>
 
@@ -287,7 +287,7 @@ export function EgoCompositionalBuilder({
         </div>
 
         {/* 三大机制形态按钮组 */}
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           {(
             [
               {
@@ -295,21 +295,21 @@ export function EgoCompositionalBuilder({
                 title: '标准卡牌 + 肉鸽刻印',
                 sub: '怪兽 / 魔法 / 陷阱 / 实例刻印',
                 icon: <Layers className="w-3.5 h-3.5 text-amber-300" />,
-                activeCls: 'border-amber-400/70 bg-amber-500/15 text-amber-100'
+                activeCls: 'border-amber-400/70 bg-amber-500/15 text-foreground'
               },
               {
                 k: 'skill' as const,
                 title: '专属技能 (Skill)',
                 sub: '规则四速不入连锁 / 开局钩子',
                 icon: <Zap className="w-3.5 h-3.5 text-cyan-300" />,
-                activeCls: 'border-cyan-400/70 bg-cyan-500/15 text-cyan-100'
+                activeCls: 'border-cyan-400/70 bg-cyan-500/15 text-foreground'
               },
               {
                 k: 'relic' as const,
                 title: '肉鸽圣遗物 (Relic)',
                 sub: '场外全局事件监听 / 累计触发',
                 icon: <Flame className="w-3.5 h-3.5 text-orange-300" />,
-                activeCls: 'border-orange-400/70 bg-orange-500/15 text-orange-100'
+                activeCls: 'border-orange-400/70 bg-orange-500/15 text-foreground'
               }
             ]
           ).map((item) => {
@@ -336,7 +336,7 @@ export function EgoCompositionalBuilder({
         {/* 命名空间键 & 技能/圣遗物专属头信息 */}
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-1">
           <div className="sm:col-span-5">
-            <label className="block text-[10px] text-muted mb-1">Ego 命名空间语义主键 (无数字卡密上限)</label>
+            <label className="block text-[10px] text-muted mb-1">Ego 唯一标识</label>
             <input
               value={doc.key}
               onChange={(e) => commitDoc({ ...doc, key: e.target.value })}
@@ -402,7 +402,7 @@ export function EgoCompositionalBuilder({
 
         {/* 一键模板画廊 */}
         <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-separator">
-          <span className="text-[10px] text-muted shrink-0">一键载入范例积木：</span>
+          <span className="text-[10px] text-muted shrink-0">示例：</span>
           {COMPOSER_TEMPLATES.map((tpl) => (
             <button
               key={tpl.id}
@@ -421,7 +421,7 @@ export function EgoCompositionalBuilder({
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <span className="font-bold text-foreground">
-            组合效果槽流水线 ({doc.slots.length} 个效果槽)
+            效果列表 ({doc.slots.length} 个效果槽)
           </span>
           <Button size="sm" variant="secondary" className="h-7 px-2.5 text-xs" onPress={addSlot}>
             <Plus className="w-3.5 h-3.5" /> 新增效果槽 (② / ③)
@@ -438,7 +438,7 @@ export function EgoCompositionalBuilder({
             >
               {/* 槽位顶栏：序号 + 触发时机 + HOPT/决斗1次/累计次数 */}
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-separator">
-                <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+                <div className="flex items-center gap-2 basis-full sm:flex-1 min-w-0 sm:min-w-[220px]">
                   <span className="w-6 h-6 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-200 font-black flex items-center justify-center shrink-0">
                     {sIdx + 1}
                   </span>
@@ -449,7 +449,7 @@ export function EgoCompositionalBuilder({
                   >
                     {allowedTriggers.map((tr) => (
                       <option key={tr.value} value={tr.value}>
-                        【触发 When】{tr.label}
+                        触发 · {tr.label}
                       </option>
                     ))}
                   </select>
@@ -488,7 +488,7 @@ export function EgoCompositionalBuilder({
                     onClick={() => updateSlot(sIdx, { oncePerDuel: !slot.oncePerDuel })}
                     className={`px-2 py-1 rounded-lg border text-[10px] font-semibold cursor-pointer ${
                       slot.oncePerDuel
-                        ? 'bg-rose-500/25 border-rose-400/60 text-rose-200'
+                        ? 'bg-rose-500/25 border-rose-400/60 text-danger'
                         : 'bg-background border-border text-muted'
                     }`}
                   >
@@ -515,7 +515,7 @@ export function EgoCompositionalBuilder({
                   <button
                     type="button"
                     onClick={() => addCondition(sIdx)}
-                    className="px-2 py-0.5 rounded-md bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-[10px] text-sky-200 cursor-pointer"
+                    className="px-2 py-0.5 rounded-md bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-[10px] text-accent cursor-pointer"
                   >
                     + 添加条件积木
                   </button>
@@ -688,7 +688,7 @@ export function EgoCompositionalBuilder({
                 {slot.actions.map((act, aIdx) => (
                   <div
                     key={act.id}
-                    className="flex flex-wrap items-center gap-1.5 p-2 rounded-lg bg-emerald-950/20 border border-emerald-500/30"
+                    className="flex flex-wrap items-center gap-1.5 p-2 rounded-lg bg-emerald-500/5 border border-emerald-500/30"
                   >
                     <span className="text-[10px] font-mono text-emerald-300 px-1">#{aIdx + 1}</span>
                     <select
@@ -816,7 +816,7 @@ export function EgoCompositionalBuilder({
                     )}
 
                     {(act.kind === 'negate_chain' || act.kind === 'boost_atk' || act.kind === 'boost_def') && (
-                      <label className="flex items-center gap-1 text-[10px] text-slate-300 cursor-pointer">
+                      <label className="flex items-center gap-1 text-[10px] text-foreground cursor-pointer">
                         <input
                           type="checkbox"
                           checked={Boolean(act.flag)}
@@ -930,7 +930,7 @@ export function EgoCompositionalBuilder({
                       onClick={() => toggleStampKeyword(idx, kw.value)}
                       className={`px-2 py-0.5 rounded-md border text-[10px] cursor-pointer transition ${
                         on
-                          ? 'bg-amber-500/25 border-amber-300 text-amber-100 font-semibold'
+                          ? 'bg-amber-500/25 border-amber-300 text-foreground font-semibold'
                           : 'bg-background border-border text-muted'
                       }`}
                     >
@@ -950,16 +950,16 @@ export function EgoCompositionalBuilder({
           <Tabs
             selectedKey={codeTab}
             onSelectionChange={(k) => setCodeTab(String(k) as CodeViewTab)}
-            className="max-w-full"
+            className="min-w-0 max-w-full"
           >
-            <Tabs.ListContainer>
+            <Tabs.ListContainer className="overflow-x-auto">
               <Tabs.List aria-label="多端同源编译产物切换">
                 <Tabs.Tab id="ers" className="text-[11px] px-2.5">
-                  ego/*.ers (EraScript)
+                  EraScript
                   <Tabs.Indicator />
                 </Tabs.Tab>
                 <Tabs.Tab id="erc" className="text-[11px] px-2.5">
-                  ego/*.erc (声明配置)
+                  ERC 配置
                   <Tabs.Indicator />
                 </Tabs.Tab>
                 <Tabs.Tab id="edo_lua" className="text-[11px] px-2.5">

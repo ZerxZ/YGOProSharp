@@ -121,7 +121,7 @@ public sealed class EgoOcgCppParityTests
         AssertFalse(ygoDecl.Contains("Card:Recreate(", StringComparison.Ordinal));
 
         // 4. 在真实 Lua VM 中验证 YGO + EDO 并集全部符号（含所有 Group 元方法与 Card.lua_name）均可解析
-        if (EraScriptEgoRuntimeFactory.IsAvailable)
+        if (EraScriptEgoRuntimeFactory.IsLuaAvailable)
         {
             List<string> runtimeErrors = [];
             using EgoDuel duel = new(new EgoDuelOptions
@@ -313,7 +313,7 @@ public sealed class EgoOcgCppParityTests
         AssertEqual(3000, db[blueEyesAltArt].Attack);
         cAlt.Data.Attack = 3000;
 
-        if (!EraScriptEgoRuntimeFactory.IsAvailable)
+        if (!EraScriptEgoRuntimeFactory.IsLuaAvailable)
             return;
 
         // --- B. 真实 Lua VM 深度 C++ 语义一致性回归 ---

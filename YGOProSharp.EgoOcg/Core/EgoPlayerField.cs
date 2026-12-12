@@ -201,6 +201,12 @@ public sealed class EgoPlayerField(int teamId)
 
     public void ResetTurnCounters(int previousTurnPlayer)
     {
+        ClearTurnCounters();
+        RemoveResetEffectsOnPhase(DuelPhase.End, previousTurnPlayer);
+    }
+
+    internal void ClearTurnCounters()
+    {
         NormalSummonsUsedThisTurn = 0;
         SpecialSummonsUsedThisTurn = 0;
         FlipSummonsUsedThisTurn = 0;
@@ -230,14 +236,17 @@ public sealed class EgoPlayerField(int teamId)
         {
             spell.Status &= ~EgoCardStatus.SetTurn;
         }
+    }
 
+    internal void RemoveResetEffectsOnPhase(DuelPhase phase, int turnPlayer)
+    {
         foreach (EgoCard card in EnumerateAllCards())
-            card.RemoveResetEffectsOnPhase(DuelPhase.End, previousTurnPlayer);
+            card.RemoveResetEffectsOnPhase(phase, turnPlayer);
 
         for (int i = PlayerFlagEffects.Count - 1; i >= 0; i--)
         {
             EgoFlagEffect flag = PlayerFlagEffects[i];
-            if (!EgoCard.MatchesPhaseReset(flag.Reset, (uint)DuelPhase.End, TeamId, previousTurnPlayer))
+            if (!EgoCard.MatchesPhaseReset(flag.Reset, (uint)phase, TeamId, turnPlayer))
                 continue;
             flag.ResetCount--;
             if (flag.ResetCount <= 0)

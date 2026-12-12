@@ -175,10 +175,10 @@ export function DeckSixDimRadarSection({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div>
           <h2 className="text-sm sm:text-base font-bold flex items-center gap-2 text-foreground">
-            <Radar className="w-4 h-4 text-accent" /> 卡组静态特征剖析器 & 0~100 六维能力雷达
+            <Radar className="w-4 h-4 text-accent" /> 卡组分析与六维雷达
           </h2>
           <p className="text-[11px] text-muted mt-0.5">
-            确定性统计怪魔陷曲线、字段与效果词频，结合外部 MCP AI 提交的 0~100 六维评分渲染雷达图与套路图鉴
+            查看卡片构成与效果词频。有外部 MCP 评分时，可查看六维雷达和连招。
           </p>
         </div>
 

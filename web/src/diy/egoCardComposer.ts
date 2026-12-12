@@ -958,20 +958,35 @@ export function compileComposerOutputs(
   }
 
   // 2. 生成隔离目录 ego/*.erc 配置
-  const escapedDesc = synthesizedDesc.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
-  let ercSource = '';
+  const ercPath = doc.entityKind === 'card'
+    ? `data/c${cardId}`
+    : `${doc.entityKind}s/${safeKey.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+  const ercLines = [
+    `// 保存路径: ego/${ercPath}.erc`,
+    `${doc.entityKind}(${JSON.stringify(safeKey)})`,
+    `    set_name(${JSON.stringify(safeName)})`
+  ];
   if (doc.entityKind === 'skill') {
-    ercSource = `// 保存路径: ego/skills/${safeKey.replace(/[^a-zA-Z0-9_-]/g, '_')}.erc\nskill "${safeKey}" {\n    name: "${safeName}",\n    speed: "${doc.skillSpeed}",\n${
-      doc.character.trim() ? `    character: "${doc.character.trim()}",\n` : ''
-    }    max_uses_per_turn: 1,\n    max_uses_per_duel: 1,\n    desc: "${escapedDesc}"\n}\n`;
+    ercLines.push(`    set_speed(${JSON.stringify(doc.skillSpeed)})`);
+    if (doc.character.trim()) ercLines.push(`    set_character(${JSON.stringify(doc.character.trim())})`);
+    ercLines.push('    set_max_uses_per_turn(1)', '    set_max_uses_per_duel(1)');
   } else if (doc.entityKind === 'relic') {
     const s0 = doc.slots[0];
-    ercSource = `// 保存路径: ego/relics/${safeKey.replace(/[^a-zA-Z0-9_-]/g, '_')}.erc\nrelic "${safeKey}" {\n    name: "${safeName}",\n    rarity: "${doc.relicRarity}",\n    trigger: "${
-      s0?.trigger || 'turn_end'
-    }",\n    every_n: ${Math.max(1, s0?.everyNTriggers || 1)},\n    desc: "${escapedDesc}"\n}\n`;
+    ercLines.push(
+      `    set_rarity(${JSON.stringify(doc.relicRarity)})`,
+      `    set_trigger(${JSON.stringify(s0?.trigger || 'turn_end')})`,
+      `    set_every_n(${Math.max(1, s0?.everyNTriggers || 1)})`
+    );
   } else {
-    ercSource = `// 保存路径: ego/data/c${cardId}.erc (与传统 script/*.lua 严格物理隔离)\ncard "${safeKey}" {\n    legacy_code: ${cardId},\n    name: "${safeName}",\n    script: "cards/c${cardId}.ers",\n    desc: "${escapedDesc}"\n}\n`;
+    const kind = card.type & CARD_BITS.SPELL ? 'spell' : card.type & CARD_BITS.TRAP ? 'trap' : 'monster';
+    ercLines.push(
+      `    set_legacy_code(${cardId})`,
+      `    set_kind("${kind}")`,
+      `    set_script("cards/c${cardId}.ers")`
+    );
   }
+  ercLines.push(`    set_desc(${JSON.stringify(synthesizedDesc)})`, '');
+  const ercSource = ercLines.join('\n');
 
   // 3. 生成 EraScript (.ers) 与 EDOPro / YGOPro Lua
   const buildLua = (edoStyle: boolean): string => {

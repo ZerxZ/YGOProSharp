@@ -19,9 +19,11 @@ export type UiColorMode = 'dark' | 'light';
 
 export function useUiColorMode(): [UiColorMode, () => void] {
   const [mode, setMode] = useState<UiColorMode>(() => {
-    if (typeof window === 'undefined') return 'dark';
-    const saved = window.localStorage.getItem('ygo_ui_theme');
-    return saved === 'light' ? 'light' : 'dark';
+    try {
+      return window.localStorage.getItem('ygo_ui_theme') === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
   });
 
   useEffect(() => {
@@ -29,6 +31,7 @@ export function useUiColorMode(): [UiColorMode, () => void] {
     root.classList.remove('dark', 'light');
     root.classList.add(mode);
     root.setAttribute('data-theme', mode);
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', mode === 'dark' ? '#101d34' : '#ecf5ff');
     try {
       window.localStorage.setItem('ygo_ui_theme', mode);
     } catch {
@@ -190,14 +193,10 @@ export function WorkspaceShell({
   const renderSidebarContent = (isMobileDrawer: boolean) => (
     <div className="flex flex-col h-full bg-[var(--sidebar-bg)] text-foreground select-none">
       {/* 顶部品牌栏 (对齐 T3 Code 左上角) */}
-      <div className="h-11 px-3 border-b border-border flex items-center justify-between gap-2 shrink-0">
+      <div className="h-15 px-3 border-b border-border flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <span
-            className={`w-5 h-5 rounded-md border text-[10px] font-extrabold tracking-tight flex items-center justify-center shrink-0 ${monogramClass}`}
-          >
-            {monogram}
-          </span>
-          <span className="font-semibold text-[13px] truncate">{workspaceName}</span>
+          <img src="/duel/mark.svg" width="30" height="28" alt="" />
+          <span className="font-black italic text-base tracking-tight truncate">{workspaceName}</span>
           {workspaceBranchTag && (
             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-surface-secondary text-muted border border-border/70 shrink-0">
               {workspaceBranchTag}
@@ -284,7 +283,7 @@ export function WorkspaceShell({
       <div className="flex-1 overflow-y-auto px-2 py-1.5 space-y-4">
         <div className="space-y-0.5">
           <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted/80">
-            工作区视图
+            管理功能
           </div>
           {visibleNavItems.map((item) => {
             const active = item.key === activeNavKey;
@@ -296,9 +295,10 @@ export function WorkspaceShell({
                   onSelectNav(item.key);
                   if (isMobileDrawer) setMobileNavOpen(false);
                 }}
-                className={`w-full h-8 px-2.5 rounded-lg text-[12.5px] flex items-center justify-between gap-2 transition cursor-pointer ${
+                aria-current={active ? 'page' : undefined}
+                className={`w-full h-11 px-3 rounded-xl text-sm flex items-center justify-between gap-2 transition cursor-pointer ${
                   active
-                    ? 'bg-surface-secondary text-foreground font-semibold border border-border/80 shadow-2xs'
+                    ? 'bg-accent/10 text-accent font-bold border border-accent/20'
                     : 'text-muted hover:text-foreground hover:bg-surface/65 border border-transparent'
                 }`}
               >
@@ -443,7 +443,7 @@ export function WorkspaceShell({
       {/* 2. 中央主工作区 (顶栏面包屑 + 主画布 + 底部可折叠实时终端) */}
       <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
         {/* 纤薄面包屑顶栏 (h-11) */}
-        <header className="h-11 shrink-0 border-b border-border bg-background/90 backdrop-blur-md px-2.5 sm:px-3.5 flex items-center justify-between gap-2 z-20">
+        <header className="h-15 shrink-0 border-b border-border bg-background/90 backdrop-blur-md px-2.5 sm:px-3.5 flex items-center justify-between gap-2 z-20">
           <div className="flex items-center gap-2 min-w-0">
             {/* 移动端打开左抽屉 */}
             <Button

@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+using YGOProSharp.Abstractions.Logging;
 using YGOProSharp.Abstractions.Ocg;
 using YGOProSharp.EgoOcg.Core;
 using YGOProSharp.EgoOcg.Formats;
@@ -35,7 +37,9 @@ public sealed class EgoOcgRuntime(Func<IEgoLuaRuntime?>? luaRuntimeFactory = nul
             EgoDirectoryContentSource eraDir = new(options.RootPath, ContentLayout);
             if (Directory.Exists(eraDir.EraRootFullPath))
             {
-                eraDir.LoadAll(ContentCatalog, ScriptRegistry);
+                var logger = AppLog.For<EgoOcgRuntime>();
+                foreach (string diagnostic in eraDir.LoadAll(ContentCatalog, ScriptRegistry))
+                    logger.LogWarning("EgoOcg 加载内容时收到诊断 {Diagnostic}", diagnostic);
                 _eraScriptReader = eraDir.TryReadEraScript;
             }
         }

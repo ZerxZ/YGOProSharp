@@ -1,110 +1,97 @@
 @import "tailwindcss";
 @import "@heroui/styles";
+@import "./duel.css" layer(components);
 
 @layer theme {
   :root {
-    --radius: 0.5rem;
-    --field-radius: 0.5rem;
+    --radius: 0.75rem;
+    --field-radius: 0.625rem;
     --field-border-width: 1px;
-  }
-
-  :root,
-  .light,
-  [data-theme="light"] {
-    color-scheme: light;
-    --sidebar-bg: oklch(0.968 0.003 285);
-    --console-bg: oklch(0.958 0.004 285);
-    --background: oklch(0.988 0.002 285);
-    --foreground: oklch(0.185 0.01 285);
-    --surface: oklch(1 0 0);
+    --field-shadow: 0 0 0 0 transparent;
+    --focus: var(--accent);
     --surface-foreground: var(--foreground);
-    --surface-secondary: oklch(0.962 0.003 285);
     --surface-secondary-foreground: var(--foreground);
-    --surface-tertiary: oklch(0.938 0.004 285);
     --surface-tertiary-foreground: var(--foreground);
-    --overlay: oklch(1 0 0);
+    --overlay: var(--surface);
     --overlay-foreground: var(--foreground);
-    --backdrop: oklch(0.15 0.01 285 / 0.45);
-    --muted: oklch(0.51 0.012 285);
-    --default: oklch(0.942 0.004 285);
+    --field-background: var(--surface);
+    --field-foreground: var(--foreground);
     --default-foreground: var(--foreground);
-    --segment: oklch(1 0 0);
+    --segment: var(--surface);
     --segment-foreground: var(--foreground);
-    --border: oklch(0.895 0.005 285);
-    --separator: oklch(0.922 0.004 285);
-    --field-background: oklch(1 0 0);
-    --field-foreground: var(--foreground);
-    --field-placeholder: oklch(0.56 0.01 285);
-    --field-border: oklch(0.875 0.006 285);
-    --accent: oklch(0.58 0.165 162);
-    --accent-foreground: var(--snow);
-    --focus: var(--accent);
-    --surface-shadow: 0 1px 2px 0 rgba(9, 9, 11, 0.04);
-    --overlay-shadow: 0 16px 40px -10px rgba(9, 9, 11, 0.16), 0 0 0 1px rgba(9, 9, 11, 0.06);
-    --field-shadow: 0 0 0 0 transparent;
+    --link: var(--accent);
+    --brand-sky: oklch(0.78 0.139 222);
+    --brand-yellow: oklch(0.9 0.17 95);
+    --on-banner: oklch(0.29 0.083 258);
+    --banner-fade: oklch(0.988 0.009 222);
+    --banner-blue: oklch(0.54 0.191 253);
+    --banner-white: oklch(1 0 0);
+    --server-ink: oklch(0.33 0.095 260);
+    --server-blue: oklch(0.46 0.15 254);
   }
 
-  .dark,
-  [data-theme="dark"] {
-    color-scheme: dark;
-    /* T3 Code / Linear 风格纯净哑光碳黑中性色阶 (Carbon Obsidian, Hue 285, 低色度) */
-    --sidebar-bg: oklch(0.136 0.004 285);
-    --console-bg: oklch(0.126 0.004 285);
-    --background: oklch(0.152 0.004 285);
-    --foreground: oklch(0.965 0.003 285);
-    --surface: oklch(0.182 0.005 285);
-    --surface-foreground: var(--foreground);
-    --surface-secondary: oklch(0.212 0.006 285);
-    --surface-secondary-foreground: var(--foreground);
-    --surface-tertiary: oklch(0.242 0.007 285);
-    --surface-tertiary-foreground: var(--foreground);
-    --overlay: oklch(0.188 0.006 285);
-    --overlay-foreground: var(--foreground);
-    --backdrop: oklch(0.06 0.004 285 / 0.72);
-    --muted: oklch(0.665 0.01 285);
-    --default: oklch(0.235 0.006 285);
-    --default-foreground: var(--snow);
-    --segment: oklch(0.258 0.007 285);
-    --segment-foreground: var(--foreground);
-    --border: oklch(0.258 0.006 285);
-    --separator: oklch(0.228 0.005 285);
-    --field-background: oklch(0.162 0.005 285);
-    --field-foreground: var(--foreground);
-    --field-placeholder: oklch(0.52 0.008 285);
-    --field-border: oklch(0.275 0.006 285);
-    --accent: oklch(0.696 0.165 162.48);
-    --accent-foreground: oklch(0.145 0.025 165);
-    --success: oklch(0.735 0.175 156);
-    --success-foreground: oklch(0.145 0.025 160);
-    --warning: oklch(0.815 0.145 78);
-    --warning-foreground: oklch(0.18 0.03 78);
-    --danger: oklch(0.625 0.205 22);
+  :root, .light, [data-theme="light"] {
+    color-scheme: light;
+    --background: oklch(0.967 0.018 241);
+    --foreground: oklch(0.297 0.07 257);
+    --muted: oklch(0.493 0.045 253);
+    --surface: oklch(1 0 0);
+    --surface-secondary: oklch(0.971 0.012 246);
+    --surface-tertiary: oklch(0.943 0.023 245);
+    --default: oklch(0.936 0.025 246);
+    --border: oklch(0.898 0.024 245);
+    --separator: oklch(0.922 0.02 245);
+    --field-border: oklch(0.86 0.033 246);
+    --field-placeholder: oklch(0.529 0.047 251);
+    --accent: oklch(0.535 0.199 256);
+    --accent-foreground: var(--snow);
+    --success: oklch(0.505 0.121 164);
+    --warning: oklch(0.563 0.146 64);
+    --danger: oklch(0.55 0.211 22);
+    --success-foreground: var(--snow);
+    --warning-foreground: var(--snow);
     --danger-foreground: var(--snow);
-    --focus: var(--accent);
-    --surface-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.03);
-    --overlay-shadow:
-      0 20px 48px -12px rgba(0, 0, 0, 0.82),
-      0 0 0 1px rgba(255, 255, 255, 0.07);
-    --field-shadow: 0 0 0 0 transparent;
+    --surface-shadow: 0 5px 16px -6px oklch(0.42 0.107 250 / 0.13);
+    --overlay-shadow: 0 20px 60px -12px oklch(0.3 0.1 250 / 0.25);
+    --backdrop: oklch(0.22 0.065 257 / 0.5);
+    --sidebar-bg: oklch(0.992 0.004 250);
+    --console-bg: oklch(0.945 0.016 250);
+    --admin-accent: oklch(0.5 0.2 264);
   }
 
-  /* 前台决斗工作台语义主色：极光青绿 */
-  .portal-theme {
-    --accent: oklch(0.685 0.165 162.48);
-    --accent-foreground: oklch(0.14 0.025 165);
-    --focus: var(--accent);
+  .dark, [data-theme="dark"] {
+    color-scheme: dark;
+    --background: oklch(0.199 0.045 259);
+    --foreground: oklch(0.96 0.014 246);
+    --muted: oklch(0.757 0.036 248);
+    --surface: oklch(0.258 0.05 258);
+    --surface-secondary: oklch(0.3 0.052 258);
+    --surface-tertiary: oklch(0.345 0.056 258);
+    --default: oklch(0.345 0.056 258);
+    --border: oklch(0.387 0.058 252);
+    --separator: oklch(0.34 0.052 252);
+    --field-background: oklch(0.226 0.044 255);
+    --field-placeholder: oklch(0.695 0.045 247);
+    --field-border: oklch(0.423 0.067 249);
+    --accent: oklch(0.78 0.135 228);
+    --accent-foreground: var(--on-banner);
+    --success: oklch(0.777 0.157 162);
+    --warning: oklch(0.83 0.16 78);
+    --danger: oklch(0.716 0.182 22);
+    --success-foreground: var(--on-banner);
+    --warning-foreground: var(--on-banner);
+    --danger-foreground: var(--on-banner);
+    --surface-shadow: 0 6px 20px -8px oklch(0.12 0.06 260 / 0.38);
+    --overlay-shadow: 0 24px 60px -10px oklch(0.1 0.05 260 / 0.7);
+    --backdrop: oklch(0.095 0.04 260 / 0.68);
+    --sidebar-bg: oklch(0.228 0.047 259);
+    --console-bg: oklch(0.173 0.04 259);
+    --admin-accent: oklch(0.779 0.119 262);
+    --banner-fade: oklch(0.218 0.071 258);
   }
 
-  .light .portal-theme,
-  [data-theme="light"] .portal-theme {
-    --accent: oklch(0.56 0.16 162.48);
-    --accent-foreground: var(--snow);
-  }
-
-  /* 后台控制工作台语义主色：星云紫靛 */
   .admin-theme {
-    --accent: oklch(0.615 0.2 276);
-    --accent-foreground: var(--snow);
+    --accent: var(--admin-accent);
     --focus: var(--accent);
   }
 }
@@ -116,7 +103,7 @@
   }
 
   body {
-    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     background-color: var(--background);
     color: var(--foreground);
   }
@@ -166,20 +153,15 @@
   }
 
   .button {
-    @apply font-medium;
+    @apply font-semibold;
   }
-}
-
-/* 保持微克制的顶光氛围，不破坏纯净碳黑对比度 */
-.portal-ambient-bg {
-  background-image: radial-gradient(ellipse 70% 32% at 50% -12%, rgba(16, 185, 129, 0.06), transparent 70%);
 }
 
 .admin-ambient-bg {
   background-image: radial-gradient(ellipse 70% 32% at 50% -12%, rgba(99, 102, 241, 0.07), transparent 70%);
 }
 
-/* 兼容现有所有业务子面板的卡片与输入框样式（自动跟随 Carbon Dark / Crisp Light） */
+/* 业务子面板使用相同的卡片和输入框语义色。 */
 .glass-card {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -262,4 +244,20 @@
 
 .animate-slide-up {
   animation: slideUpSheet 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .animate-fade-in, .animate-slide-up { animation: none; }
+}
+
+/* 浅色表面的文字需要比夜间模式更深，保留卡面预览的独立着色。 */
+@layer utilities {
+  .light :is(.portal-theme, .admin-theme) {
+    & :is(.text-emerald-200,.text-emerald-300,.text-emerald-400) { color: var(--success); }
+    & :is(.text-cyan-300,.text-cyan-400,.text-sky-300,.text-sky-400,.text-blue-300,.text-blue-400) { color: var(--accent); }
+    & :is(.text-violet-300,.text-violet-400,.text-purple-300,.text-purple-400,.text-indigo-200,.text-indigo-300,.text-indigo-400) { color: var(--admin-accent); }
+    & :is(.text-amber-200,.text-amber-300,.text-amber-400,.text-yellow-400) { color: var(--warning); }
+    & :is(.text-rose-300,.text-rose-400,.text-red-300,.text-red-400) { color: var(--danger); }
+  }
 }

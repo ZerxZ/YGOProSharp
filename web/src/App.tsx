@@ -25,9 +25,10 @@ import {
 import { apiFetch, AuthUser, hasPerm, setCsrfToken, subscribeAuthenticatedWebSocket } from './api';
 import { SurfaceInfo, UserPortalApp } from './PortalView';
 import { DashboardView, RoomsView } from './admin/AdminDashboardAndRooms';
-import { StudioView } from './admin/AdminStudioView';
 import { McpHubView, SecurityView } from './admin/AdminMcpAndSecurity';
 import { ConsoleLogEntry, WorkspaceShell } from './components/WorkspaceShell';
+
+const StudioView = React.lazy(() => import('./admin/AdminStudioView').then(m => ({ default: m.StudioView })));
 
 type TabKey = 'dashboard' | 'rooms' | 'studio' | 'mcp' | 'security';
 
@@ -42,6 +43,10 @@ export default function App() {
   const [adminLogs, setAdminLogs] = useState<ConsoleLogEntry[]>([]);
 
   const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
+
+  useEffect(() => {
+    if (isAdminRoute) document.title = 'YGOProSharp · 管理控制台';
+  }, [isAdminRoute]);
 
   const navigateTo = useCallback((nextPath: string) => {
     if (window.location.pathname !== nextPath) {
@@ -137,7 +142,7 @@ export default function App() {
     return (
       <div className="min-h-screen flex items-center justify-center gap-2.5 bg-background text-muted text-xs">
         <Spinner size="sm" />
-        <span>正在初始化工作台...</span>
+        <span>正在连接服务器…</span>
       </div>
     );
   }
@@ -193,21 +198,21 @@ export default function App() {
   const tabs: { key: TabKey; label: string; shortLabel: string; icon: React.ReactNode; show: boolean }[] = [
     {
       key: 'dashboard',
-      label: '总览与缓存',
+      label: '运行总览',
       shortLabel: '总览',
       icon: <Activity className="w-3.5 h-3.5" />,
       show: hasPerm(user, 'dashboard:view')
     },
     {
       key: 'rooms',
-      label: '房间 / 裁判 / 录像',
+      label: '房间与录像',
       shortLabel: '房间',
       icon: <Gamepad2 className="w-3.5 h-3.5" />,
       show: hasPerm(user, 'room:view')
     },
     {
       key: 'studio',
-      label: '卡组池 & DIY 工作台',
+      label: '卡组与制卡',
       shortLabel: '工作台',
       icon: <Layers className="w-3.5 h-3.5" />,
       show: hasPerm(user, 'deck_pool:view') || hasPerm(user, 'diy:view') || hasPerm(user, 'card:search')
@@ -221,7 +226,7 @@ export default function App() {
     },
     {
       key: 'security',
-      label: '用户 / 封禁 / 审计',
+      label: '用户与安全',
       shortLabel: '安全',
       icon: <Shield className="w-3.5 h-3.5" />,
       show: true
@@ -239,7 +244,7 @@ export default function App() {
       monogram="YP"
       monogramClass="bg-indigo-500/20 text-indigo-300 border-indigo-500/35"
       workspaceName="YGOProSharp"
-      workspaceBranchTag="/admin"
+      workspaceBranchTag="管理"
       breadcrumbCurrent={currentTabObj?.label || '管理控制台'}
       statusBadge={
         user.isStreamerOnly ? (
@@ -336,7 +341,9 @@ export default function App() {
     >
       {effectiveTab === 'dashboard' && <DashboardView user={user} notify={notify} />}
       {effectiveTab === 'rooms' && <RoomsView user={user} notify={notify} />}
-      {effectiveTab === 'studio' && <StudioView user={user} notify={notify} />}
+      {effectiveTab === 'studio' && (
+        <React.Suspense fallback={<Spinner aria-label="正在加载制卡工具" />}><StudioView user={user} notify={notify} /></React.Suspense>
+      )}
       {effectiveTab === 'mcp' && <McpHubView user={user} notify={notify} />}
       {effectiveTab === 'security' && <SecurityView user={user} notify={notify} onRefreshMe={refreshMe} />}
     </WorkspaceShell>
@@ -374,23 +381,22 @@ function LoginScreen({
   };
 
   return (
-    <div className="admin-theme min-h-screen flex items-center justify-center bg-background admin-ambient-bg p-4">
-      <Card className="w-full max-w-md rounded-2xl p-6 shadow-2xl animate-slide-up">
+    <div className="admin-theme admin-access min-h-screen grid place-items-center p-4">
+      <Card className="w-full max-w-md rounded-2xl p-6 shadow-xl animate-slide-up">
+        <div className="admin-banner" aria-hidden="true" />
         <Card.Header className="p-0 flex-row items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <span className="w-8 h-8 rounded-lg bg-indigo-500/20 border border-indigo-500/35 text-indigo-300 flex items-center justify-center font-extrabold text-xs shrink-0">
-              YP
-            </span>
+            <img src="/duel/mark.svg" width="38" alt="" />
             <div className="min-w-0">
-              <Card.Title className="text-base font-bold truncate">管理控制台 (/admin)</Card.Title>
+              <Card.Title className="text-base font-bold truncate">管理控制台</Card.Title>
               <Card.Description className="text-[11px] truncate">
-                Argon2id 认证 · 细粒度 RBAC · 零外发大模型密钥
+                YGOProSharp
               </Card.Description>
             </div>
           </div>
           {onBackToPortal && (
             <Button size="sm" variant="secondary" onPress={onBackToPortal} className="shrink-0 text-xs">
-              返回玩家页
+              返回大厅
             </Button>
           )}
         </Card.Header>

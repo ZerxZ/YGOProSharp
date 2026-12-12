@@ -93,7 +93,9 @@ public sealed class EgoDirectoryContentSource
             }
             string source = File.ReadAllText(ercFile);
             EgoErcLoadResult res = EgoErcLoader.LoadIntoCatalog(catalog, source, ercFile);
-            diagnostics.AddRange(res.Diagnostics);
+            string relativePath = Path.GetRelativePath(_eraRootFullPath, ercFile);
+            foreach (string diagnostic in res.Diagnostics)
+                diagnostics.Add($"{relativePath}: {diagnostic}");
         }
 
         // 2. 加载等构 .json 内容包（跳过非内容包的配置文件）

@@ -101,11 +101,33 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
         if (attacker is null || attacker.Location != CardLocation.MonsterZone || (uint)attacker.Controller > 1U)
             return [];
 
-        List<EgoCard> targets = [.. duel.Players[1 - attacker.Controller].EnumerateMonsters()
-            .Where(static m => !m.HasActiveEffect(EgoEffectCode.CannotBeBattleTarget))];
-        canDirect = (targets.Count == 0 || attacker.HasActiveEffect(EgoEffectCode.DirectAttack)) &&
-                    !attacker.HasActiveEffect(EgoEffectCode.CannotDirectAttack);
+        // 对怪兽的额外攻击次数不能转为直接攻击，直接攻击后也不能靠它追加攻击。
+        bool monsterOnly = attacker.AttackedCount > ExtraAttacks(EgoEffectCode.ExtraAttack);
+        if (monsterOnly && (attacker.DirectAttackedThisTurn || attacker.AttackedCount > ExtraAttacks(EgoEffectCode.ExtraAttackMonster)))
+            return [];
+
+        // 只有 IGNORE_BATTLE_TARGET 才能视为不在场。不能成为攻击对象的怪兽仍阻挡直接攻击。
+        bool blocked = false;
+        List<EgoCard> targets = [];
+        foreach (EgoCard defender in duel.Players[1 - attacker.Controller].EnumerateMonsters())
+        {
+            if (defender.HasActiveEffect(EgoEffectCode.IgnoreBattleTarget))
+                continue;
+            blocked = true;
+            if (!defender.HasActiveEffect(EgoEffectCode.CannotBeBattleTarget))
+                targets.Add(defender);
+        }
+        canDirect = !monsterOnly && (!blocked || attacker.HasActiveEffect(EgoEffectCode.DirectAttack))
+                    && !attacker.HasActiveEffect(EgoEffectCode.CannotDirectAttack);
         return targets;
+
+        int ExtraAttacks(EgoEffectCode code)
+        {
+            int count = 0;
+            foreach (var effect in attacker.EnumerateAppliedEffects(exactCode: code))
+                count = Math.Max(count, effect.EvaluateIntValue(attacker));
+            return count;
+        }
     }
 
     public void CalculateDamage(EgoCard attacker, EgoCard? target, bool newAttack = false)
@@ -141,12 +163,38 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
 
         if (oppMonsters.Count == 0)
         {
+            if (!canDirect)
+            {
+                ClearPendingAttack();
+                return;
+            }
             _pendingAttackTarget = null;
             AnnounceAttackAndOpenChain();
             return;
         }
 
-        if (oppMonsters.Count == 1 && !canDirect)
+        if (canDirect)
+        {
+            bool direct = false;
+            EgoPendingPrompt? suspended = duel.Interactions.StartAndPump(
+                async ct => { direct = await duel.SelectYesNoAsync(attacker.Controller, "direct_attack", 31, ct); },
+                onCompleted: () =>
+                {
+                    if (duel.IsEnded) return;
+                    if (!direct)
+                    {
+                        duel.IssuePrompt(new EgoAttackTargetPrompt(attacker.Controller, attacker, oppMonsters));
+                        return;
+                    }
+                    _pendingAttackTarget = null;
+                    AnnounceAttackAndOpenChain();
+                });
+            if (suspended is not null)
+                duel.IssuePrompt(suspended);
+            return;
+        }
+
+        if (oppMonsters.Count == 1)
         {
             _pendingAttackTarget = oppMonsters[0];
             AnnounceAttackAndOpenChain();
@@ -204,16 +252,12 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
 
         // 攻击卷回（Battle Replay）：若攻击宣言连锁期间对手怪兽数量改变或原攻击对象离场/不可成为攻击目标
         int currentOppCount = duel.Players[1 - attacker.Controller].GetMainMonsterCount();
-        bool targetMissing = target is not null &&
-            (target.Location != CardLocation.MonsterZone ||
-             target.Controller == attacker.Controller ||
-             target.HasActiveEffect(EgoEffectCode.CannotBeBattleTarget));
-        bool directInvalidated = target is null && currentOppCount > 0 && !attacker.HasActiveEffect(EgoEffectCode.DirectAttack);
+        List<EgoCard> newTargets = GetAttackableTargets(attacker, out bool canDirect);
+        bool targetMissing = target is null ? !canDirect : !newTargets.Contains(target);
 
-        if (targetMissing || directInvalidated || currentOppCount != _oppMonsterCountAtDeclare)
+        if (targetMissing || currentOppCount != _oppMonsterCountAtDeclare)
         {
             _oppMonsterCountAtDeclare = currentOppCount;
-            List<EgoCard> newTargets = GetAttackableTargets(attacker, out bool canDirect);
             if (newTargets.Count == 0 && !canDirect)
             {
                 attacker.AttackedCount++;
@@ -228,12 +272,12 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
             EgoPendingPrompt? suspended = duel.Interactions.StartAndPump(
                 async ct =>
                 {
-                    // DESC_BATTLE_REPLAY = 31（是否继续攻击？卷回不会重新触发 EVENT_ATTACK_ANNOUNCE）
-                    continueAttack = await duel.SelectYesNoAsync(attacker.Controller, "battle_replay", 31, ct);
+                    // 两个独立问题：30 为攻击卷回，31 为是否直接攻击。
+                    continueAttack = await duel.SelectYesNoAsync(attacker.Controller, "battle_replay", 30, ct);
                     if (!continueAttack)
                         return;
 
-                    if (newTargets.Count == 0 && canDirect)
+                    if (canDirect && (newTargets.Count == 0 || await duel.SelectYesNoAsync(attacker.Controller, "direct_attack", 31, ct)))
                     {
                         reselectedTarget = null;
                     }
@@ -246,13 +290,13 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
                         IReadOnlyList<EgoCard> picked = await duel.SelectCardsAsync(
                             attacker.Controller,
                             newTargets,
-                            min: canDirect ? 0 : 1,
+                            min: 1,
                             max: 1,
-                            cancelable: canDirect,
+                            cancelable: true,
                             message: "replay_target",
                             ct);
                         reselectedTarget = picked.Count > 0 ? picked[0] : null;
-                        if (reselectedTarget is null && !canDirect)
+                        if (reselectedTarget is null)
                             aborted = true;
                     }
                 },

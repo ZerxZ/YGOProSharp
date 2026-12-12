@@ -361,6 +361,7 @@ public enum EgoEffectCode : uint
     CannotTurnSet = 69,
     CannotBeBattleTarget = 70,
     CannotBeEffectTarget = 71,
+    IgnoreBattleTarget = 72,
     CannotDirectAttack = 73,
     DirectAttack = 74,
     DualStatus = 75,

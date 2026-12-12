@@ -7,41 +7,45 @@ public sealed partial class EgoDuel
 {
     // ==================== 回合、阶段流转与协程挂起交互 ====================
 
+    private bool _skipCurrentTurn;
+    private bool _endAfterBattle;
+
     internal void SetPhaseSilent(DuelPhase phase) => CurrentPhase = phase;
 
     private void BeginNewTurn(int player)
     {
-        int prevTurnPlayer = TurnPlayer;
-        TurnCount++;
-        TurnPlayer = player;
-        _pendulumSummonedThisTurn = false;
-
-        if (TurnCount > 1)
+        // 跨回合只按刚结束的玩家结算一次 PHASE_END，之后进入抽卡阶段不再重复扣次数。
+        if (TurnCount > 0)
         {
-            ResetPhaseEffectsInternal(DuelPhase.End, prevTurnPlayer);
-            Players[0].ResetTurnCounters(prevTurnPlayer);
-            Players[1].ResetTurnCounters(prevTurnPlayer);
+            ResetPhaseEffectsInternal(DuelPhase.End, TurnPlayer);
+            Players[0].ClearTurnCounters();
+            Players[1].ClearTurnCounters();
             _customActivityCounts.Clear();
             _spSummonedOnceThisTurn.Clear();
             AdjustFieldControl();
         }
 
-        // 若目标玩家受 EFFECT_SKIP_TURN 影响，消耗一次跳过直接切换到对手回合
-        if (IsPlayerAffectedByEffect(player, EgoEffectCode.SkipTurn))
-        {
-            ResetPhaseEffectsInternal(DuelPhase.End, player);
-            BeginNewTurn(1 - player);
-            return;
-        }
+        TurnCount++;
+        TurnPlayer = player;
+        _pendulumSummonedThisTurn = false;
+        _endAfterBattle = false;
 
         EmitEvent(new EgoTurnStartedEvent(TurnCount, player));
 
-        if (!Ruleset.IsRelayMode &&
-            ((Ruleset.Flags & EgoDuelFlags.ClassicTagMode) != 0 || Players[player].ReserveTeammates.Count > 0) &&
-            TurnCount > 1 &&
-            HasTagPartnerDeck(player))
+        // 双打按席位轮换，即使下一位已经无牌，也要交接后由抽卡规则决定胜负。
+        if (TurnCount > 1 && !Ruleset.IsRelayMode &&
+            ((Ruleset.Flags & EgoDuelFlags.ClassicTagMode) != 0 || Players[player].ReserveTeammates.Count > 0))
         {
             PerformTagSwap(player);
+        }
+
+        // 跳过的回合仍发出 MSG_NEW_TURN 并轮换队友。交回 Step 推进，避免连续跳过时递归。
+        _skipCurrentTurn = IsPlayerAffectedByEffect(player, EgoEffectCode.SkipTurn);
+        if (_skipCurrentTurn)
+        {
+            ResetPhaseEffectsInternal(DuelPhase.Draw, player);
+            ResetPhaseEffectsInternal(DuelPhase.Standby, player);
+            return;
         }
 
         EnterPhase(DuelPhase.Draw);
@@ -49,7 +53,7 @@ public sealed partial class EgoDuel
 
     private void EnterPhase(DuelPhase phase)
     {
-        if (CurrentPhase != phase)
+        if (phase != DuelPhase.Draw && CurrentPhase != phase)
         {
             ResetPhaseEffectsInternal(CurrentPhase, TurnPlayer);
             AdjustFieldControl();
@@ -58,6 +62,8 @@ public sealed partial class EgoDuel
         CurrentPhase = phase;
         _phaseEventRaised = false;
         _handLimitCheckedThisEndPhase = false;
+        if (phase == DuelPhase.End && IsPlayerAffectedByEffect(TurnPlayer, EgoEffectCode.SkipEp))
+            return;
 
         if (phase == DuelPhase.BattleStart && (uint)TurnPlayer <= 1U)
             Players[TurnPlayer].BattlePhasesEnteredThisTurn++;
@@ -86,14 +92,17 @@ public sealed partial class EgoDuel
         }
 
         for (int p = 0; p < 2; p++)
-        {
-            foreach (EgoCard card in Players[p].EnumerateAllCards())
-                card.RemoveResetEffectsOnPhase(endedPhase, turnPlayer);
-        }
+            Players[p].RemoveResetEffectsOnPhase(endedPhase, turnPlayer);
     }
 
     private void AdvanceStateMachine()
     {
+        if (_skipCurrentTurn)
+        {
+            BeginNewTurn(1 - TurnPlayer);
+            return;
+        }
+
         while (!IsEnded && _pendingPrompt is null)
         {
             AdjustSelfDestroy();
@@ -201,7 +210,7 @@ public sealed partial class EgoDuel
                         if (!IsEnded && EventBus.TryProcessPendingTriggers(EgoChainContinuation.BattlePhase))
                             return;
                     }
-                    EnterPhase(Ruleset.GetPhaseAfterBattleEnd());
+                    EnterPhase(_endAfterBattle ? DuelPhase.End : Ruleset.GetPhaseAfterBattleEnd());
                     break;
 
                 case DuelPhase.Main2:
@@ -219,7 +228,7 @@ public sealed partial class EgoDuel
                         IsPlayerAffectedByEffect(TurnPlayer, EgoEffectCode.CannotEp))
                     {
                         BeginNewTurn(1 - TurnPlayer);
-                        break;
+                        return;
                     }
                     if (!_phaseEventRaised)
                     {
@@ -248,7 +257,7 @@ public sealed partial class EgoDuel
                     }
                     if (!IsEnded)
                         BeginNewTurn(1 - TurnPlayer);
-                    break;
+                    return;
 
                 default:
                     EnterPhase(DuelPhase.End);
@@ -442,7 +451,6 @@ public sealed partial class EgoDuel
     private void PromptBattleCommands()
     {
         EgoPlayerField self = Players[TurnPlayer];
-        bool oppHasMonsters = Players[1 - TurnPlayer].GetMainMonsterCount() > 0;
 
         List<EgoEffect> activatable = [];
         List<EgoAttackCandidate> attackable = [];
@@ -453,17 +461,14 @@ public sealed partial class EgoDuel
         {
             bool canPosAttack = monster.Position == CardPosition.FaceUpAttack ||
                 (monster.Position == CardPosition.FaceUpDefence && monster.HasActiveEffect(EgoEffectCode.DefenseAttack));
-            int maxAttacks = 1 + Math.Max(monster.GetEffectSum(EgoEffectCode.ExtraAttack), monster.GetEffectSum(EgoEffectCode.ExtraAttackMonster));
 
             if (canPosAttack &&
-                monster.AttackedCount < maxAttacks &&
                 !monster.HasActiveEffect(EgoEffectCode.CannotAttack) &&
                 !monster.HasActiveEffect(EgoEffectCode.CannotAttackAnnounce))
             {
                 List<EgoCard> targets = Battle.GetAttackableTargets(monster, out bool direct);
                 if (targets.Count > 0 || direct)
                     attackable.Add(new EgoAttackCandidate(monster, direct));
-                _ = oppHasMonsters;
             }
         }
 
@@ -697,6 +702,11 @@ public sealed partial class EgoDuel
     private void HandlePendingResponse()
     {
         EgoPendingPrompt? prompt = _pendingPrompt;
+        if (_responseBytes is { Length: 0 })
+        {
+            RejectAndRetry(prompt);
+            return;
+        }
         _pendingPrompt = null;
 
         switch (prompt)
@@ -751,8 +761,15 @@ public sealed partial class EgoDuel
         ResumeCoroutine(new EgoCardsSelectedAnswer(selected));
     }
 
-    private void HandleCoroutineYesNoResponse(EgoYesNoPrompt prompt) =>
-        ResumeCoroutine(new EgoYesNoAnswer(_responseInt != 0));
+    private void HandleCoroutineYesNoResponse(EgoYesNoPrompt prompt)
+    {
+        if (_responseInt is not (0 or 1))
+        {
+            RejectAndRetry(prompt);
+            return;
+        }
+        ResumeCoroutine(new EgoYesNoAnswer(_responseInt == 1));
+    }
 
     private void HandleCoroutineOptionResponse(EgoOptionPrompt prompt)
     {
@@ -767,7 +784,7 @@ public sealed partial class EgoDuel
     private void HandleCoroutinePositionResponse(EgoPositionPrompt prompt)
     {
         CardPosition chosen = (CardPosition)_responseInt;
-        if (chosen == 0 || (chosen & prompt.AllowedPositions) == 0)
+        if (!System.Numerics.BitOperations.IsPow2((uint)chosen) || (chosen & prompt.AllowedPositions) == 0)
         {
             RejectAndRetry(prompt);
             return;
@@ -851,10 +868,9 @@ public sealed partial class EgoDuel
                 Battle.BeginAttackDeclaration(prompt.Attackable[idx].Card);
                 break;
             case EgoBattleCommand.ToMainPhase2 when prompt.CanEnterMain2:
-                EnterPhase(DuelPhase.Battle);
-                break;
             case EgoBattleCommand.ToEndPhase when prompt.CanEnterEnd:
-                EnterPhase(DuelPhase.End);
+                _endAfterBattle = (EgoBattleCommand)rawCmd == EgoBattleCommand.ToEndPhase;
+                EnterPhase(DuelPhase.Battle);
                 break;
             default:
                 RejectAndRetry(prompt);

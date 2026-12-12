@@ -109,7 +109,7 @@ export function PortalAuthModal({
               {mode === 'register'
                 ? '注册玩家通行证'
                 : mode === 'login'
-                  ? '玩家账号登录'
+                  ? '玩家登录'
                   : `账号与密码设置 (${currentUser?.username})`}
             </Modal.Heading>
           </Modal.Header>
@@ -131,7 +131,7 @@ export function PortalAuthModal({
                       <Tabs.Indicator />
                     </Tabs.Tab>
                     <Tabs.Tab id="register" className="flex-1 text-xs font-semibold">
-                      10 秒免费注册
+                      注册新账号
                       <Tabs.Indicator />
                     </Tabs.Tab>
                   </Tabs.List>
@@ -200,7 +200,7 @@ export function PortalAuthModal({
                     onChange={setUsername}
                   >
                     <Label className="text-xs">玩家用户名（2~32 位字符）</Label>
-                    <Input autoFocus variant="secondary" placeholder="如 Duelist_Yugi" />
+                    <Input autoFocus variant="secondary" placeholder="输入玩家用户名" />
                   </TextField>
 
                   <TextField
@@ -224,7 +224,7 @@ export function PortalAuthModal({
                       </Button>
                     </div>
                     <Input variant="secondary" placeholder="至少 6 位字符" />
-                    <Description className="text-[11px]">采用 Argon2id 单向慢哈希保护存储</Description>
+                    <Description className="text-[11px]">请使用玩家账号，管理账号需从控制台登录。</Description>
                   </TextField>
 
                   {mode === 'register' && (
