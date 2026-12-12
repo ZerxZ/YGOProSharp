@@ -208,6 +208,7 @@ public sealed class EgoOcgEngineAndFormatsTests
     }
 
     [Fact]
+    [Trait("Requires", "EraScript")]
     public void ErcExportsRoundTripAllContentKindsAndEscapedText()
     {
         const string text = "标题 \"A\" \\ {x, y}\r\n第二行\t//不应成为注释";
@@ -224,13 +225,11 @@ public sealed class EgoOcgEngineAndFormatsTests
             Rulesets = [new() { Key = "ego:rules", Name = "规则", ThreeColumns = false, NoHandLimit = true }],
             Banlists = [new() { Key = "ego:limit", Name = "限制", Limits = new Dictionary<string, int> { ["ego:dragon"] = 1 } }],
             Skills = [new() { Key = "ego:skill", Name = "技能", Speed = EgoSkillSpeed.Chain, MaxUsesPerDuel = 3 }],
-            Relics = [new() { Key = "ego:relic", Name = "遗物", EveryN = 2, Script = "relics/test.ers" }]
         };
         string source = EgoFormatCodec.SerializeErc(bundle);
         Assert.Contains("card(\"ego:dragon\")", source);
-        Assert.Contains("    set_every_n(2)", source);
         Assert.Contains("    set_max_uses_per_duel(3)", source);
-        if (!EgoErcLoader.IsAvailable) return;
+        Assert.SkipUnless(EgoErcLoader.IsAvailable, "ERC 回读需要启用本地 EraScript 编译器。");
 
         EgoErcLoadResult result = EgoErcLoader.LoadFromSource(source);
         Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
@@ -245,12 +244,12 @@ public sealed class EgoOcgEngineAndFormatsTests
         var mixed = EgoErcLoader.LoadFromSource("""
             // card "unused" { name: "注释" }
             skill "ego:old" { name: "旧版：{a,b}", speed: "chain", }
-            relic("ego:new")
+            card("ego:new")
                 set_name("新版")
             """);
         Assert.True(mixed.Success, string.Join(Environment.NewLine, mixed.Diagnostics));
         Assert.Equal("旧版：{a,b}", Assert.Single(mixed.Bundle.Skills).Name);
-        Assert.Equal("新版", Assert.Single(mixed.Bundle.Relics).Name);
+        Assert.Equal("新版", Assert.Single(mixed.Bundle.Cards).Name);
         Assert.False(EgoErcLoader.LoadFromSource("card \"bad\" { name: }").Success);
     }
 
@@ -428,9 +427,9 @@ public sealed class EgoOcgEngineAndFormatsTests
     }
 
     [Fact]
-    public void EraScriptV2DualStyleCoroutineSelectionAndSkillRoguelikeComposerWork()
+    public void EraScriptV2DualStyleCoroutineSelectionAndSkillComposerWork()
     {
-        // 1. 组合器 JSON + 中文 PSCT 合成 + 规则级四速印卡技能 + 肉鸽刻印隔离与圣遗物触发
+        // 1. 组合器 JSON + 中文 PSCT 合成 + 规则级四速印卡技能
         const uint fillerCode = 99300010U;
         const uint blueEyesCode = 89631139U;
 
@@ -464,7 +463,6 @@ public sealed class EgoOcgEngineAndFormatsTests
                             CardCode = blueEyesCode,
                             CardName = "青眼白龙",
                             Zone = "hand",
-                            Stamp = new EgoComposerStampSpec { Key = "stamp:dragon_might", Name = "苍穹龙威", AttackDelta = 500, Keywords = ["pierce"] }
                         }
                     ]
                 }
@@ -501,15 +499,6 @@ public sealed class EgoOcgEngineAndFormatsTests
             duel.AddCard(fillerCode, 1, 1, CardLocation.Deck);
         }
 
-        EgoRelicInstance relic = duel.RegisterRelic(0, new EgoRelicDefinition
-        {
-            Key = "ego:relic_summon_engine",
-            Name = "召唤共鸣圣杯",
-            Rarity = "legendary",
-            TriggerEvent = EgoEffectCode.EventSpSummonSuccess,
-            EveryNTriggers = 1,
-            Actions = [new RecoverAction(EgoTargetPlayer.Self, 500)]
-        });
         duel.RegisterSkill(0, skillDoc.CompileSkillDefinition());
         duel.Start();
         AssertEqual(9000, duel.Players[0].LifePoints);
@@ -537,16 +526,18 @@ public sealed class EgoOcgEngineAndFormatsTests
 
         EgoCard? conjured = duel.Players[0].Hand.FirstOrDefault(static c => c.Code == blueEyesCode);
         AssertTrue(conjured is not null);
-        AssertEqual(3500, conjured!.GetAttack());
-        AssertEqual(3000, sharedDragon.Attack); // 模板未被刻印污染
+        AssertEqual(3000, conjured!.GetAttack());
+        AssertEqual(3000, sharedDragon.Attack);
 
         AssertTrue(duel.SpecialSummon(conjured, 0, CardPosition.FaceUpAttack));
-        AssertEqual(1, relic.TotalTriggers);
-        AssertEqual(6000, duel.Players[0].LifePoints);
+        AssertEqual(5500, duel.Players[0].LifePoints);
+    }
 
-        // 2. EraScript v2 声明式 @Activate 与 setup(card) 协程挂起选卡/YesNo/Option
-        if (!EraScriptEgoRuntimeFactory.IsAvailable)
-            return;
+    [Fact]
+    [Trait("Requires", "EraScript")]
+    public void EraScriptActivationSuspendsAndResumesSelection()
+    {
+        Assert.SkipUnless(EraScriptEgoRuntimeFactory.IsAvailable, "需要本地 EraScript 编译器。");
 
         EgoCardKey keyFlameSelect = new("ego:flame_select");
         EgoCardKey keyLowMon = new("ego:small_knight");

@@ -111,8 +111,9 @@ internal sealed class EgoEventBus(EgoDuel duel)
         if (duel.IsEnded)
             return;
 
+        duel.RecordTiming(code, triggerPlayer);
         EgoChainLink? activeLink = duel.Chains.ActiveContextLink;
-        EgoEffect? resolvedEffect = reasonEffect ?? activeLink?.Effect ?? subjectCard?.ReasonEffect;
+        EgoEffect? resolvedEffect = reasonEffect ?? duel.Chains.ReasonEffect ?? subjectCard?.ReasonEffect;
         int resolvedReasonPlayer = reasonPlayer ?? activeLink?.TriggerPlayer ?? subjectCard?.ReasonPlayer ?? triggerPlayer;
 
         EgoRuleEvent ev = new(
@@ -316,8 +317,19 @@ internal sealed class EgoEventBus(EgoDuel duel)
             return false;
 
         List<EgoRuleEvent> batch = [];
-        while (_pendingEvents.Count > 0)
-            batch.Add(_pendingEvents.Dequeue());
+        // 召唤无效窗口只处理宣言本身。上级召唤解放、手续素材等诱发要留到窗口结束。
+        int pending = _pendingEvents.Count;
+        for (int i = 0; i < pending; i++)
+        {
+            EgoRuleEvent next = _pendingEvents.Dequeue();
+            if (continuation == EgoChainContinuation.NormalSummoning &&
+                next.Code is not (EgoEffectCode.EventSummon or EgoEffectCode.EventSpSummon or EgoEffectCode.EventFlipSummon))
+                _pendingEvents.Enqueue(next);
+            else
+                batch.Add(next);
+        }
+        if (batch.Count == 0)
+            return false;
 
         uint latestStamp = _currentStepStamp;
         for (int i = 0; i < _segocBuckets.Length; i++)

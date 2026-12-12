@@ -56,33 +56,50 @@ public sealed partial class OperationalStore
             });
         }
 
+        // 基于开局身份去重。结束时间、动态生成的房号后缀可能随重试而改变。
+        string key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            JsonSerializer.SerializeToUtf8Bytes(new { request.RoomName, request.StartedAt, request.Seed, request.DuelCount })));
+        Task<DuelRecordEntity?> FindSavedAsync() => db.DuelRecords.AsNoTracking().Include(r => r.Players)
+            .SingleOrDefaultAsync(r => EF.Property<string>(r, "ArchiveKey") == key, cancellationToken);
+        if (await FindSavedAsync().ConfigureAwait(false) is { } existing)
+            return existing;
+
+        using ReplayPublication files = new(Path.GetFullPath(_options.ReplayDirectory));
+        await files.StageAsync("yrp", request.YrpBytes, cancellationToken).ConfigureAwait(false);
+        await files.StageAsync("obs", request.ObserverPacketFrames, cancellationToken).ConfigureAwait(false);
+
+        // 大文件先暂存，只有申请编号、改名与记录提交占用数据库写事务。
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         db.DuelRecords.Add(record);
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-
-        string replayDir = Path.GetFullPath(_options.ReplayDirectory);
-        Directory.CreateDirectory(replayDir);
-
-        bool updatedFiles = false;
-        if (request.YrpBytes is { Length: > 0 })
+        db.Entry(record).Property("ArchiveKey").CurrentValue = key;
+        try
         {
-            string yrpFileName = $"replay_{record.Id}.yrp";
-            string fullYrpPath = Path.Combine(replayDir, yrpFileName);
-            await File.WriteAllBytesAsync(fullYrpPath, request.YrpBytes, cancellationToken).ConfigureAwait(false);
-            record.YrpPath = yrpFileName;
-            updatedFiles = true;
-        }
-
-        if (request.ObserverPacketFrames is { Length: > 0 })
-        {
-            string obsFileName = $"replay_{record.Id}.obs";
-            string fullObsPath = Path.Combine(replayDir, obsFileName);
-            await File.WriteAllBytesAsync(fullObsPath, request.ObserverPacketFrames, cancellationToken).ConfigureAwait(false);
-            record.ObserverFramesPath = obsFileName;
-            updatedFiles = true;
-        }
-
-        if (updatedFiles)
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbUpdateException)
+        {
+            await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            if (await FindSavedAsync().ConfigureAwait(false) is { } concurrent)
+                return concurrent;
+            throw;
+        }
+
+        try
+        {
+            files.Prepare(record.Id);
+            record.YrpPath = files.Publish("yrp");
+            record.ObserverFramesPath = files.Publish("obs");
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        catch
+        {
+            files.Rollback();
+            throw;
+        }
+        // 提交时连接中断无法判断是否已生效。保留日志，在下次启动时由已提交的记录判定。
+        await tx.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+        files.Complete();
 
         _logger.LogInformation("Saved duel record R#{ReplayId} for room '{RoomName}' (Mode={Mode}, WinnerTeam={WinnerTeam}).", record.Id, record.RoomName, record.Mode, record.WinnerTeam);
         return record;
@@ -124,18 +141,17 @@ public sealed partial class OperationalStore
 
     public async Task<byte[]?> GetReplayYrpBytesAsync(long id, CancellationToken cancellationToken = default)
     {
-        return await _cache.GetOrCreateAsync<byte[]?>(
+        // SQLite 回滚后可以复用编号，未提交战报的空查询不能进入录像缓存。
+        await using var db = _dbManager.CreateDbContext();
+        string? path = await db.DuelRecords.Where(r => r.Id == id).Select(r => r.YrpPath)
+            .SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        string fullPath = ResolveReplayFilePath(path);
+        if (!File.Exists(fullPath)) return null;
+        return await _cache.GetOrCreateAsync<byte[]>(
             "replay",
-            $"yrp:{id}",
-            async ct =>
-            {
-                DuelRecordEntity? record = await GetDuelRecordByIdAsync(id, ct).ConfigureAwait(false);
-                if (record is null || string.IsNullOrWhiteSpace(record.YrpPath))
-                    return null;
-
-                string fullPath = ResolveReplayFilePath(record.YrpPath);
-                return File.Exists(fullPath) ? await File.ReadAllBytesAsync(fullPath, ct).ConfigureAwait(false) : null;
-            },
+            $"yrp:{id}:{path}",
+            async ct => await File.ReadAllBytesAsync(fullPath, ct).ConfigureAwait(false),
             ttl: TimeSpan.FromMinutes(10),
             l1Ttl: TimeSpan.FromMinutes(5),
             cancellationToken: cancellationToken).ConfigureAwait(false);

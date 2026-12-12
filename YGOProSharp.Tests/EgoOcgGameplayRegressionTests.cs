@@ -342,8 +342,7 @@ public sealed class EgoOcgGameplayRegressionTests
     [Fact]
     public void NLua54NativeSyntaxAndSandboxedStdlibHandleBitwiseHexCommentsAndCallbackFilters()
     {
-        if (!EraScriptEgoRuntimeFactory.IsLuaAvailable)
-            return;
+        Assert.True(EraScriptEgoRuntimeFactory.IsLuaAvailable);
 
         // 验证原生 NLua (Lua 5.4) 位运算、整除、<const>、十六进制紧贴注释/括号、沙箱危险全局剥离、string.rep 64KiB 限流及卡片回调
         const uint luaCardCode = 99100201U;
@@ -433,20 +432,21 @@ public sealed class EgoOcgGameplayRegressionTests
     }
 
     [Fact]
+    [Trait("Requires", "CardAssets")]
     public void RealOfficialYgoProCoreScriptsAndBlueEyesVsBurnDuelRunWithZeroErrorsWhenLocalAssetsExist()
     {
-        if (!EraScriptEgoRuntimeFactory.IsLuaAvailable)
-            return;
+        Assert.True(EraScriptEgoRuntimeFactory.IsLuaAvailable);
 
         string root = FindRepositoryRoot();
-        string cliBinDir = Path.Combine(root, "YGOProSharp.Cli", "bin", "Release", "net10.0");
+        string cliBinDir = Environment.GetEnvironmentVariable("YGO_TEST_ASSETS")
+            ?? Path.Combine(root, "YGOProSharp.Cli", "bin", "Release", "net10.0");
         string cdbPath = Path.Combine(cliBinDir, "cards.cdb");
         string constantLua = Path.Combine(cliBinDir, "script", "constant.lua");
         string deck1Path = Path.Combine(cliBinDir, "Decks", "AI_BlueEyes.ydk");
         string deck2Path = Path.Combine(cliBinDir, "Decks", "AI_Burn.ydk");
 
-        if (!File.Exists(cdbPath) || !File.Exists(constantLua) || !File.Exists(deck1Path) || !File.Exists(deck2Path))
-            return;
+        foreach (string asset in new[] { cdbPath, constantLua, deck1Path, deck2Path })
+            Assert.SkipUnless(File.Exists(asset), $"缺少实卡对局资产 {asset}，可通过 YGO_TEST_ASSETS 指定资源目录。");
 
         SqliteCardDatabaseManager dbMgr = new();
         ICardRepository repo = dbMgr.LoadCards([cdbPath]);
@@ -1473,8 +1473,7 @@ public sealed class EgoOcgGameplayRegressionTests
     [Fact]
     public void PhaseTriggersPhaseSkipsInteractiveHandLimitFourBucketSegocAndMissTimingFollowOcgRules()
     {
-        if (!EraScriptEgoRuntimeFactory.IsLuaAvailable)
-            return;
+        Assert.True(EraScriptEgoRuntimeFactory.IsLuaAvailable);
 
         const uint phaseWatcherCode = 99710001U;
         const uint segocTpMand = 99710002U;
@@ -1683,8 +1682,7 @@ public sealed class EgoOcgGameplayRegressionTests
     [Fact]
     public void BatchSpecialSummonStepReviveLimitSevenArgLockKaijuAndNestedLinkMaterialsWork()
     {
-        if (!EraScriptEgoRuntimeFactory.IsLuaAvailable)
-            return;
+        Assert.True(EraScriptEgoRuntimeFactory.IsLuaAvailable);
 
         const uint batchSpellCode = 99720001U;
         const uint watcherMonCode = 99720002U;
@@ -1926,8 +1924,7 @@ public sealed class EgoOcgGameplayRegressionTests
     [Fact]
     public void ChainNegationVeilerBookDodgeSkillDrainOffFieldCostCancelToGraveAndOptionStringIdWork()
     {
-        if (!EraScriptEgoRuntimeFactory.IsLuaAvailable)
-            return;
+        Assert.True(EraScriptEgoRuntimeFactory.IsLuaAvailable);
 
         const uint exiledMonCode = 99730001U;
         const uint skillDrainCode = 99730002U;
@@ -2102,9 +2099,21 @@ public sealed class EgoOcgGameplayRegressionTests
         // B. CL1 targetMon 起动烧血 -> CL2 veilerTrap NegateRelatedChain(RESET_TURN_SET) -> CL3 月之书把 targetMon 盖成里侧躲避无效 -> 900 伤害正常生效！
         EgoCard targetMon = duel.AddCard(targetMonCode, 0, 0, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
         duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.ToEndPhase));
-        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step()); // P1
+        PassToMainPhase(1);
         duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.ToEndPhase));
-        AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step()); // P0
+        PassToMainPhase(0);
+
+        void PassToMainPhase(int player)
+        {
+            Assert.Equal(EgoDuelStatus.Awaiting, duel.Step());
+            for (int i = 0; i < 3 && duel.CurrentPrompt is EgoChainPrompt chain; i++)
+            {
+                Assert.True(chain.Continuation is EgoChainContinuation.MainEnd or EgoChainContinuation.AfterDraw);
+                duel.SetResponse(-1);
+                Assert.Equal(EgoDuelStatus.Awaiting, duel.Step());
+            }
+            Assert.Equal(player, Assert.IsType<EgoIdlePrompt>(duel.CurrentPrompt).Player);
+        }
 
         int monActIdx = ((EgoIdlePrompt)duel.CurrentPrompt!).Activatable.ToList().FindIndex(e => ReferenceEquals(e.Handler, targetMon));
         duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Activate, monActIdx)); // CL1
@@ -2150,8 +2159,7 @@ public sealed class EgoOcgGameplayRegressionTests
     [Fact]
     public void RedirectsDestroyReplaceIndestructableCountTokenEvaporationTempControlXyzOverlayAndDamageStepWork()
     {
-        if (!EraScriptEgoRuntimeFactory.IsLuaAvailable)
-            return;
+        Assert.True(EraScriptEgoRuntimeFactory.IsLuaAvailable);
 
         const uint macroFieldCode = 99740001U;
         const uint shieldMonCode = 99740002U;

@@ -151,7 +151,22 @@ target("ocgcore_kcg")
             end
         end
 
-        target:add("files", path.join(ocg_dir, "*.cpp"))
+        -- 旧版单卡素材查询仅保留素材位，无法定位宿主。只修正构建副本，保留上游检出原样。
+        for _, source in ipairs(os.files(path.join(ocg_dir, "*.cpp"))) do
+            if path.filename(source) == "ocgapi.cpp" then
+                local text = io.readfile(source)
+                local fixed, count = text:gsub("(get_field_card%(info%.con, %(info%.loc & )LOCATION_OVERLAY", "%1~LOCATION_OVERLAY")
+                if count > 0 then
+                    local stage = path.join(os.projectdir(), "build", "overlay-query")
+                    os.mkdir(stage)
+                    source = path.join(stage, "ocgapi.cpp")
+                    if not os.isfile(source) or io.readfile(source) ~= fixed then
+                        io.writefile(source, fixed)
+                    end
+                end
+            end
+            target:add("files", source)
+        end
         target:add("includedirs", ocg_dir, {public = true})
         target:add("includedirs", path.join(ocg_dir, "RNG"), {public = true})
     end)

@@ -459,6 +459,8 @@ public sealed partial class UserPortalHost
 
         if (body.Card?.Id is null or <= 0 || string.IsNullOrWhiteSpace(body.Card.Name))
             return Results.BadRequest(new { message = "请填写有效的正整数卡密与卡片名称。" });
+        if (!body.Card.TryGetMasks(out _, out _))
+            return Results.BadRequest(new { message = DiyCardEntryDto.InvalidMaskMessage });
 
         if (!string.IsNullOrEmpty(body.LuaScript))
         {
@@ -618,7 +620,7 @@ public sealed partial class UserPortalHost
                             c.Ot,
                             c.Alias,
                             c.Setcode,
-                            $"0x{c.Setcode:x}",
+                            c.SetcodeHex,
                             c.Type,
                             c.Level,
                             c.LScale,
@@ -631,7 +633,7 @@ public sealed partial class UserPortalHost
                             c.Category,
                             c.Name,
                             c.Desc,
-                            c.Strings.ToArray()),
+                            c.Strings.ToArray()) { CategoryHex = c.CategoryHex },
                         null);
                 })
                 .ToArray();

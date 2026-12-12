@@ -140,61 +140,74 @@ public sealed class DuelLobbyAndTurnTools(McpRuntimeDependencies deps, DeckAndRe
         if (!ok || session is null)
             return ToolOutcome.Fail(new { success = false, message = msg });
 
-        session.PersonaStyle = caller.PersonaStyle;
-
-        string? opponentKeyword = null;
-        if (deps.ServerHost.Server.TryGetRoom(session.RoomName, out Game? game) && game is not null)
+        try
         {
-            foreach (Player? p in game.Players)
+            ct.ThrowIfCancellationRequested();
+            session.PersonaStyle = caller.PersonaStyle;
+
+            string? opponentKeyword = null;
+            if (deps.ServerHost.Server.TryGetRoom(session.RoomName, out Game? game) && game is not null)
             {
-                if (p is not null && string.Equals(p.Name, session.PlayerName, StringComparison.Ordinal))
-                    p.SeatOrigin = "mcp_ai";
-                else if (p is not null && !string.IsNullOrWhiteSpace(p.Name) && opponentKeyword is null)
-                    opponentKeyword = p.Name;
+                foreach (Player? p in game.Players)
+                {
+                    if (p is not null && string.Equals(p.Name, session.PlayerName, StringComparison.Ordinal))
+                        p.SeatOrigin = "mcp_ai";
+                    else if (p is not null && !string.IsNullOrWhiteSpace(p.Name) && opponentKeyword is null)
+                        opponentKeyword = p.Name;
+                }
+                foreach (Player? obs in game.Observers)
+                {
+                    if (obs is not null && string.Equals(obs.Name, session.PlayerName, StringComparison.Ordinal))
+                        obs.SeatOrigin = "mcp_ai";
+                }
             }
-            foreach (Player? obs in game.Observers)
+
+            var recalledMemories = await deps.Store.QueryAiDuelistMemoriesAsync(caller.TokenId, null, opponentKeyword, 3, ct).ConfigureAwait(false);
+            if (recalledMemories.Count == 0 && opponentKeyword is not null)
+                recalledMemories = await deps.Store.QueryAiDuelistMemoriesAsync(caller.TokenId, null, null, 3, ct).ConfigureAwait(false);
+
+            await deps.Store.AppendAuditAsync(
+                "mcp_token",
+                caller.TokenId.ToString(),
+                $"{caller.OwnerUsername}:{caller.Name}",
+                "mcp.duel_join_room",
+                caller.McpRole,
+                session.RoomName,
+                scope.RemoteIp,
+                "ok",
+                session.SessionId,
+                ct).ConfigureAwait(false);
+
+            ct.ThrowIfCancellationRequested();
+            var observation = session.GetObservation(obsDetail);
+            ct.ThrowIfCancellationRequested();
+            return ToolOutcome.Ok(new
             {
-                if (obs is not null && string.Equals(obs.Name, session.PlayerName, StringComparison.Ordinal))
-                    obs.SeatOrigin = "mcp_ai";
-            }
+                success = true,
+                message = msg,
+                sessionId = session.SessionId,
+                playerName = session.PlayerName,
+                personaStyle = session.PersonaStyle,
+                roomName = session.RoomName,
+                recentMemories = recalledMemories.Select(static m => new
+                {
+                    m.Id,
+                    m.DeckHash,
+                    m.OpponentArchetype,
+                    m.OpponentName,
+                    m.Result,
+                    m.StrategicNote,
+                    m.CreatedAt
+                }).ToArray(),
+                observation
+            });
         }
-
-        var recalledMemories = await deps.Store.QueryAiDuelistMemoriesAsync(caller.TokenId, null, opponentKeyword, 3, ct).ConfigureAwait(false);
-        if (recalledMemories.Count == 0 && opponentKeyword is not null)
-            recalledMemories = await deps.Store.QueryAiDuelistMemoriesAsync(caller.TokenId, null, null, 3, ct).ConfigureAwait(false);
-
-        await deps.Store.AppendAuditAsync(
-            "mcp_token",
-            caller.TokenId.ToString(),
-            $"{caller.OwnerUsername}:{caller.Name}",
-            "mcp.duel_join_room",
-            caller.McpRole,
-            session.RoomName,
-            scope.RemoteIp,
-            "ok",
-            session.SessionId,
-            ct).ConfigureAwait(false);
-
-        return ToolOutcome.Ok(new
+        catch
         {
-            success = true,
-            message = msg,
-            sessionId = session.SessionId,
-            playerName = session.PlayerName,
-            personaStyle = session.PersonaStyle,
-            roomName = session.RoomName,
-            recentMemories = recalledMemories.Select(static m => new
-            {
-                m.Id,
-                m.DeckHash,
-                m.OpponentArchetype,
-                m.OpponentName,
-                m.Result,
-                m.StrategicNote,
-                m.CreatedAt
-            }).ToArray(),
-            observation = session.GetObservation(obsDetail)
-        });
+            // 握手后的记忆读取、审计和观察结果也属于加入流程。
+            deps.SessionManager.CloseOwnedSession(caller.TokenId, session.SessionId);
+            throw;
+        }
     }
 
     [McpServerTool(Name = "duel_list_sessions")]

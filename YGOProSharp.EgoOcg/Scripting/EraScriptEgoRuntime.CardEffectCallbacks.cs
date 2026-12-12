@@ -8,18 +8,59 @@ namespace YGOProSharp.EgoOcg.Scripting;
 
 public sealed partial class EraScriptEgoRuntime
 {
+    public void RefreshCardCode(EgoCard card)
+    {
+        lock (_luaSync)
+        {
+            if (!_disposed && _objectToHandle.TryGetValue(card, out int handle))
+                _updateCardCodeFn.Call((long)handle, (long)card.OriginalCode);
+        }
+    }
+
+    private static ushort[]? ReadSetCodes(HostCallContext ctx, int index)
+    {
+        if (ctx.Get(index) is null)
+            return null;
+        List<ushort> codes = [];
+        ForEachNumberInArgsOrTable(ctx, index, index, value => codes.Add(unchecked((ushort)value)));
+        return [.. codes];
+    }
+
+    private HostReturn SetEntityCode(HostCallContext ctx)
+    {
+        if (_bridge is null || ctx.Get(0) is not EgoCard card)
+            return HostReturn.Zero;
+
+        uint? UInt(int index) => ctx.Get(index) is null ? null : ctx.GetUInt32(index);
+        int? Int(int index) => ctx.Get(index) is null ? null : ctx.GetInt32(index);
+        // KCG 的可选图片编号和可选重置参数块都会影响后续参数的位置。
+        int sets = IsNumeric(ctx.Get(3)) ? 4 : 3;
+        int property = sets + 10;
+        bool temporary = IsNumeric(ctx.Get(property));
+        int replace = property + (temporary ? 3 : 0);
+        EgoEffect? result = _bridge.CardSetEntityCode(card, ctx.GetUInt32(1), UInt(2),
+            sets == 4 ? ctx.GetUInt32(3) : 0, ReadSetCodes(ctx, sets), UInt(sets + 1), Int(sets + 2),
+            UInt(sets + 3), ctx.Get(sets + 4) is null ? null : ctx.GetUInt64(sets + 4),
+            Int(sets + 5), Int(sets + 6), UInt(sets + 7), UInt(sets + 8), UInt(sets + 9),
+            temporary ? ctx.GetUInt64(property) : null,
+            temporary ? (EgoResetFlags)ctx.GetUInt32(property + 1) : EgoResetFlags.None,
+            temporary ? ctx.Get(property + 2) as EgoCard : null,
+            ctx.GetBool(replace), ctx.GetUInt32(replace + 1), ctx.GetUInt32(replace + 2),
+            ctx.GetUInt32(replace + 3), ctx.Get(replace + 4) as EgoCard, ctx.GetBool(replace + 5));
+        return HostReturn.Single(result);
+    }
+
     private static bool MatchAnyNumberInArgsOrTable(HostCallContext ctx, int startIdx, int endIdxInclusive, Func<long, bool> predicate)
     {
         if (ctx.Count <= startIdx)
             return false;
 
-        if ((startIdx == endIdxInclusive || ctx.Count == startIdx + 1) && ctx.Get(startIdx) is LuaTable tbl)
+        if (ctx.Get(startIdx) is LuaTable tbl)
         {
-            for (long k = 1; ; k++)
+            // EDO 使用 lua_next，而非 ipairs。支持带空洞和以字符串为键的检索表。
+            foreach (object? elem in tbl.Values)
             {
-                object? elem = tbl[k];
-                if (elem is null) break;
-                if (IsNumeric(elem) && predicate(ToInt64Unchecked(elem)))
+                if (elem is not null && IsNumeric(elem) && predicate(ToInt64Unchecked(elem)))
                     return true;
             }
             return false;
@@ -40,13 +81,11 @@ public sealed partial class EraScriptEgoRuntime
         if (ctx.Count <= startIdx)
             return;
 
-        if ((startIdx == endIdxInclusive || ctx.Count == startIdx + 1) && ctx.Get(startIdx) is LuaTable tbl)
+        if (ctx.Get(startIdx) is LuaTable tbl)
         {
-            for (long k = 1; ; k++)
+            foreach (object? elem in tbl.Values)
             {
-                object? elem = tbl[k];
-                if (elem is null) break;
-                if (IsNumeric(elem))
+                if (elem is not null && IsNumeric(elem))
                     action(ToInt64Unchecked(elem));
             }
             return;
@@ -96,6 +135,14 @@ public sealed partial class EraScriptEgoRuntime
                 uint c1 = card.GetCode();
                 uint c2 = card.GetAnotherCode();
                 return c2 != 0 ? HostReturn.Pair((long)c1, (long)c2) : HostReturn.Single((long)c1);
+            });
+
+            cardTbl["GetCodeAlias"] = CreateLuaCallback(ctx =>
+            {
+                if (ctx.Get(0) is not EgoCard card || _bridge is null)
+                    return HostReturn.Zero;
+                var (scoped, unrestricted) = _bridge.GetCodeAliases(card);
+                return HostReturn.Pair(scoped, unrestricted);
             });
 
             cardTbl["GetOriginalCodeRule"] = CreateLuaCallback(ctx =>
@@ -233,6 +280,17 @@ public sealed partial class EraScriptEgoRuntime
             cardTbl["IsFusionSetCard"] = cardTbl["IsSetCard"];
             cardTbl["IsLinkSetCard"] = cardTbl["IsSetCard"];
 
+            // 托管 API 与经典查询包保留 uint，KCG 负等级在 Lua 中要作为有符号整数返回。
+            void BindSignedStat(string method, Func<EgoCard, uint> read) =>
+                cardTbl[method] = CreateLuaCallback(ctx => ctx.Get(0) is EgoCard card
+                    ? HostReturn.Single(unchecked((int)read(card)))
+                    : HostReturn.Zero);
+
+            BindSignedStat("GetLevel", static c => c.GetLevel());
+            BindSignedStat("GetOriginalLevel", static c => c.GetOriginalLevel());
+            BindSignedStat("GetRank", static c => c.GetRank());
+            BindSignedStat("GetOriginalRank", static c => c.GetOriginalRank());
+
             cardTbl["IsLevel"] = CreateLuaCallback(ctx =>
                 ctx.Get(0) is EgoCard card && ctx.Count >= 2
                     ? HostReturn.Single(MatchAnyNumberInArgsOrTable(ctx, 1, ctx.Count - 1, v => card.GetLevel() == unchecked((uint)v)))
@@ -312,6 +370,24 @@ public sealed partial class EraScriptEgoRuntime
                 }
                 return vals.Count == 0 ? HostReturn.Zero : HostReturn.Many([.. vals]);
             });
+
+            void BindRegisteredEffects(string method, EgoEffectType category)
+            {
+                cardTbl[method] = CreateLuaCallback(ctx =>
+                {
+                    if (ctx.Get(0) is not EgoCard card)
+                        return HostReturn.Single(null);
+                    bool own = category != EgoEffectType.Field && ctx.GetBool(1);
+                    EgoEffect[] matches = [.. EgoLuaBridge.EnumerateRegisteredEffects(card, category, own)];
+                    return matches.Length == 0 ? HostReturn.Single(null) : HostReturn.Many(matches);
+                });
+            }
+
+            BindRegisteredEffects("GetTriggerEffect", EgoEffectType.Actions);
+            BindRegisteredEffects("GetFieldEffect", EgoEffectType.Field);
+            BindRegisteredEffects("GetEquipEffect", EgoEffectType.Equip);
+            BindRegisteredEffects("GetTargetEffect", EgoEffectType.Target);
+            BindRegisteredEffects("GetXMaterialEffect", EgoEffectType.XMaterial);
 
             cardTbl["GetActivateEffect"] = CreateLuaCallback(ctx =>
             {
@@ -416,6 +492,8 @@ public sealed partial class EraScriptEgoRuntime
                     if (ctx.Count > 1)
                     {
                         setter(card, ctx.GetInt64(1));
+                        if (luaName is "Code" or "Alias")
+                            RefreshCardCode(card);
                         return HostReturn.Zero;
                     }
                     return HostReturn.Single(getter(card));
@@ -425,7 +503,7 @@ public sealed partial class EraScriptEgoRuntime
             BindCardDataProperty("Code", static c => c.Data.Code, static (c, v) => c.Data.Code = unchecked((uint)v));
             BindCardDataProperty("Alias", static c => c.Data.Alias, static (c, v) => c.Data.Alias = unchecked((uint)v));
             BindCardDataProperty("Type", static c => c.Data.Type, static (c, v) => c.Data.Type = unchecked((uint)v));
-            BindCardDataProperty("Level", static c => c.Data.Level, static (c, v) => c.Data.Level = unchecked((uint)v));
+            BindCardDataProperty("Level", static c => c.Data.SignedLevel, static (c, v) => c.Data.SignedLevel = unchecked((int)v));
             BindCardDataProperty("Attribute", static c => c.Data.Attribute, static (c, v) => c.Data.Attribute = unchecked((uint)v));
             BindCardDataProperty("Race", static c => unchecked((long)c.Data.Race), static (c, v) => c.Data.Race = (EgoRace)unchecked((ulong)v));
             BindCardDataProperty("Attack", static c => c.Data.Attack, static (c, v) => c.Data.Attack = unchecked((int)v));
@@ -455,6 +533,22 @@ public sealed partial class EraScriptEgoRuntime
                     : HostReturn.Many([.. card.Data.SetCodes.Select(static s => (object?)(long)s)]);
             });
 
+            cardTbl["GetRealCode"] = CreateLuaCallback(ctx => ctx.Get(0) is EgoCard card
+                ? HostReturn.Many([card.Data.RealCode, card.Data.Code, card.Data.RealAlias])
+                : HostReturn.Zero);
+
+            cardTbl["SetEntityCode"] = CreateLuaCallback(SetEntityCode);
+            cardTbl["SetCardData"] = CreateLuaCallback(ctx =>
+            {
+                if (_bridge is null || ctx.Get(0) is not EgoCard card)
+                    return HostReturn.Zero;
+                var field = (EgoCardDataField)ctx.GetInt32(1);
+                object? value = field == EgoCardDataField.Setcode ? ReadSetCodes(ctx, 2) : ctx.Get(2);
+                return HostReturn.Single(_bridge.CardSetCardData(card, field, value,
+                    IsNumeric(ctx.Get(3)) ? ctx.GetUInt64(3) : null,
+                    (EgoResetFlags)ctx.GetUInt32(4), ctx.Get(5) as EgoCard));
+            });
+
             cardTbl["Recreate"] = CreateLuaCallback(ctx =>
             {
                 if (ctx.Get(0) is not EgoCard card || ctx.Count < 2)
@@ -462,9 +556,6 @@ public sealed partial class EraScriptEgoRuntime
                 uint code = ctx.GetUInt32(1);
                 if (!card.Recreate(code))
                     return HostReturn.Zero;
-                if (_objectToHandle.TryGetValue(card, out int hid))
-                    _updateCardCodeFn.Call((long)hid, (long)card.OriginalCode);
-
                 if (ctx.Get(2) is not null) card.Data.Alias = ctx.GetUInt32(2, card.Data.Alias);
                 if (ctx.Get(3) is not null)
                 {
@@ -481,6 +572,7 @@ public sealed partial class EraScriptEgoRuntime
                 if (ctx.Get(10) is not null) card.Data.LScale = ctx.GetUInt32(10, card.Data.LScale);
                 if (ctx.Get(11) is not null) card.Data.RScale = ctx.GetUInt32(11, card.Data.RScale);
                 if (ctx.Get(12) is not null) card.Data.LinkMarker = ctx.GetUInt32(12, card.Data.LinkMarker);
+                RefreshCardCode(card);
                 if (ctx.GetBool(13)) _duel.CopyCardEffects(card, code, EgoResetFlags.None, 1, replaceExisting: true);
                 return HostReturn.Zero;
             });

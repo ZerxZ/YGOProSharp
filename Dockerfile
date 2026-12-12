@@ -52,10 +52,11 @@ RUN npm run build && mkdir -p /web-out && cp -r /build/YGOProSharp.Web/wwwroot/*
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS dotnet-builder
 WORKDIR /src
 
-COPY LICENSE ./
+COPY LICENSE COPYING ./
 COPY YGOProSharp.Generators/YGOProSharp.Generators.csproj YGOProSharp.Generators/
 COPY YGOProSharp.Abstractions/YGOProSharp.Abstractions.csproj YGOProSharp.Abstractions/
 COPY YGOProSharp.Core/YGOProSharp.Core.csproj YGOProSharp.Core/
+COPY YGOProSharp.EgoOcg/YGOProSharp.EgoOcg.csproj YGOProSharp.EgoOcg/
 COPY YGOProSharp.Protocol/YGOProSharp.Protocol.csproj YGOProSharp.Protocol/
 COPY YGOProSharp.Native/YGOProSharp.Native.csproj YGOProSharp.Native/
 COPY YGOProSharp.NativeApi/YGOProSharp.NativeApi.csproj YGOProSharp.NativeApi/
@@ -72,6 +73,7 @@ RUN dotnet restore YGOProSharp.Cli/YGOProSharp.Cli.csproj
 COPY YGOProSharp.Generators/ YGOProSharp.Generators/
 COPY YGOProSharp.Abstractions/ YGOProSharp.Abstractions/
 COPY YGOProSharp.Core/ YGOProSharp.Core/
+COPY YGOProSharp.EgoOcg/ YGOProSharp.EgoOcg/
 COPY YGOProSharp.Protocol/ YGOProSharp.Protocol/
 COPY YGOProSharp.Native/ YGOProSharp.Native/
 COPY YGOProSharp.NativeApi/ YGOProSharp.NativeApi/
@@ -93,7 +95,7 @@ RUN dotnet publish YGOProSharp.Cli/YGOProSharp.Cli.csproj \
 # ==============================================================================
 # Stage 4: runtime — 极简非 root 净化运行时镜像（零编译链、零源码、零 LLM 密钥）
 # ==============================================================================
-FROM mcr.microsoft.com/dotnet/aspnet:10.0-bookworm-slim AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 ARG TARGETARCH=amd64
 
 RUN set -eux; \

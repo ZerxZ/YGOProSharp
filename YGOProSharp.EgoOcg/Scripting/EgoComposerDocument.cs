@@ -11,9 +11,7 @@ namespace YGOProSharp.EgoOcg.Scripting;
 public enum EgoComposerEntityKind
 {
     Card = 0,
-    Skill = 1,
-    Relic = 2,
-    Stamp = 3
+    Skill = 1
 }
 
 /// <summary>
@@ -44,23 +42,6 @@ public sealed record EgoComposerActionSpec
     public string? CardName { get; init; }
     public string? Keyword { get; init; }
     public bool Flag { get; init; }
-    public EgoComposerStampSpec? Stamp { get; init; }
-}
-
-/// <summary>
-/// 肉鸽改造印记的 JSON 友好规格。
-/// </summary>
-public sealed record EgoComposerStampSpec
-{
-    public string Key { get; init; } = "ego:stamp_upgrade";
-    public string Name { get; init; } = "灵魂刻印";
-    public string? Badge { get; init; }
-    public int AttackDelta { get; init; }
-    public int DefenseDelta { get; init; }
-    public int LevelDelta { get; init; }
-    public IReadOnlyList<ushort> AddedSetCodes { get; init; } = [];
-    public IReadOnlyList<string> Keywords { get; init; } = [];
-    public IReadOnlyList<EgoComposerSlotSpec> AddedEffects { get; init; } = [];
 }
 
 /// <summary>
@@ -71,17 +52,16 @@ public sealed record EgoComposerSlotSpec
     public string Trigger { get; init; } = "on_activate";
     public bool HardOncePerTurn { get; init; } = true;
     public bool OncePerDuel { get; init; }
-    public int EveryNTriggers { get; init; } = 1;
     public IReadOnlyList<EgoComposerConditionSpec> Conditions { get; init; } = [];
     public IReadOnlyList<EgoComposerActionSpec> Costs { get; init; } = [];
     public IReadOnlyList<EgoComposerActionSpec> Actions { get; init; } = [];
 }
 
 /// <summary>
-/// 可视化组合式制卡 / 技能 / 肉鸽圣遗物 / 单卡印记统一文档模型（JSON 可序列化 AST）：
+/// 可视化组合式制卡 / 技能统一文档模型（JSON 可序列化 AST）：
 /// 单一组合图同时可编译为：
-/// 1) 纯 C# 运行时蓝图（<see cref="EgoCardBlueprint"/> / <see cref="EgoSkillDefinition"/> / <see cref="EgoRelicDefinition"/> / <see cref="EgoCardStamp"/>）；
-/// 2) 标准中文效果文本（OCG PSCT ①②③ / 技能描述 / 圣遗物描述）；
+/// 1) 纯 C# 运行时蓝图（<see cref="EgoCardBlueprint"/> / <see cref="EgoSkillDefinition"/>）；
+/// 2) 标准中文效果文本（OCG PSCT ①②③ / 技能描述）；
 /// 3) 隔离 <c>ego/</c> 目录下的 <c>.erc</c> 声明配置与 <c>.ers</c> 强类型脚本；
 /// 4) 兼容旧引擎的 EDOPro Lua 与 YGOPro Lua。
 /// </summary>
@@ -91,6 +71,7 @@ public sealed record EgoComposerDocument
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = true,
+        Converters = { new JsonStringEnumConverter<EgoTargetPlayer>(JsonNamingPolicy.CamelCase) },
         WriteIndented = true,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
@@ -101,17 +82,18 @@ public sealed record EgoComposerDocument
     public string Name { get; init; } = "未命名造物";
     public string? Character { get; init; }
     public EgoSkillSpeed SkillSpeed { get; init; } = EgoSkillSpeed.Rule;
-    public string RelicRarity { get; init; } = "epic";
     public IReadOnlyList<EgoComposerSlotSpec> Slots { get; init; } = [];
-    public IReadOnlyList<EgoComposerStampSpec> Stamps { get; init; } = [];
 
     public string ToJson() => JsonSerializer.Serialize(this, JsonOptions);
 
     public static EgoComposerDocument FromJson(string json)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(json);
-        return JsonSerializer.Deserialize<EgoComposerDocument>(json, JsonOptions)
-            ?? throw new InvalidOperationException("Failed to deserialize EgoComposerDocument.");
+        var document = JsonSerializer.Deserialize<EgoComposerDocument>(json, JsonOptions)
+            ?? throw new JsonException("无法读取制卡文档。");
+        if (!Enum.IsDefined(document.EntityKind))
+            throw new JsonException("不支持的制卡类型。");
+        return document;
     }
 
     public EgoCardBlueprint CompileCardBlueprint()
@@ -167,30 +149,6 @@ public sealed record EgoComposerDocument
         };
     }
 
-    public EgoRelicDefinition CompileRelicDefinition()
-    {
-        EgoComposerSlotSpec? slot = Slots.Count > 0 ? Slots[0] : null;
-        EgoEffectCode triggerEv = slot is not null ? MapTriggerToEventCode(slot.Trigger) : EgoEffectCode.EventTurnEnd;
-        List<IEgoCardCondition> conds = slot is not null ? [.. slot.Conditions.Select(CompileCondition)] : [];
-        List<IEgoCardAction> acts = slot is not null ? [.. slot.Actions.Select(CompileAction)] : [];
-
-        return new EgoRelicDefinition
-        {
-            Key = Key,
-            Name = Name,
-            Rarity = RelicRarity,
-            TriggerEvent = triggerEv,
-            EveryNTriggers = slot is not null ? Math.Max(1, slot.EveryNTriggers) : 1,
-            MaxTriggersPerTurn = slot is { HardOncePerTurn: true } ? 1 : 0,
-            Conditions = conds,
-            Actions = acts,
-            Description = SynthesizeChineseText()
-        };
-    }
-
-    public IReadOnlyList<EgoCardStamp> CompileStamps() =>
-        [.. Stamps.Select(CompileStampSpec)];
-
     public string SynthesizeChineseText()
     {
         switch (EntityKind)
@@ -223,41 +181,10 @@ public sealed record EgoComposerDocument
                 return sb.ToString().Trim();
             }
 
-            case EgoComposerEntityKind.Relic:
-            {
-                StringBuilder sb = new();
-                sb.Append("【肉鸽圣遗物｜").Append(RelicRarity.ToUpperInvariant()).AppendLine("】");
-                if (Slots.Count > 0)
-                {
-                    EgoComposerSlotSpec s = Slots[0];
-                    string evLabel = DescribeRelicTrigger(s.Trigger);
-                    string freq = s.EveryNTriggers > 1 ? $"每累计{s.EveryNTriggers}次" : "每次";
-                    string hopt = s.HardOncePerTurn ? "（1回合最多1次）" : string.Empty;
-                    string ops = string.Join("，", s.Actions.Select(static a => CompileAction(a).DescribeChinese()).Where(static x => x.Length > 0));
-                    sb.Append(freq).Append(evLabel).Append("时").Append(hopt).Append("自动触发：").Append(ops).Append('。');
-                }
-                return sb.ToString().Trim();
-            }
-
+            case EgoComposerEntityKind.Card:
+                return CompileCardBlueprint().SynthesizeChineseText();
             default:
-            {
-                string baseText = CompileCardBlueprint().SynthesizeChineseText();
-                if (Stamps.Count == 0)
-                    return baseText;
-                StringBuilder sb = new(baseText);
-                foreach (EgoComposerStampSpec st in Stamps)
-                {
-                    if (sb.Length > 0) sb.AppendLine();
-                    sb.Append("【刻印：").Append(st.Name).Append("】");
-                    List<string> mods = [];
-                    if (st.AttackDelta != 0) mods.Add($"ATK{(st.AttackDelta > 0 ? "+" : "")}{st.AttackDelta}");
-                    if (st.DefenseDelta != 0) mods.Add($"DEF{(st.DefenseDelta > 0 ? "+" : "")}{st.DefenseDelta}");
-                    if (st.LevelDelta != 0) mods.Add($"等级{(st.LevelDelta > 0 ? "+" : "")}{st.LevelDelta}");
-                    if (st.Keywords.Count > 0) mods.Add(string.Join("·", st.Keywords));
-                    if (mods.Count > 0) sb.Append(string.Join(" / ", mods));
-                }
-                return sb.ToString().Trim();
-            }
+                throw new InvalidOperationException($"不支持的制卡类型 {EntityKind}。");
         }
     }
 
@@ -272,16 +199,6 @@ public sealed record EgoComposerDocument
                 {
                     Key = Key, Name = Name, Speed = SkillSpeed,
                     Character = Character, Description = description
-                }]
-            },
-            EgoComposerEntityKind.Relic => new()
-            {
-                Relics = [new EgoRelicManifest
-                {
-                    Key = Key, Name = Name, Rarity = RelicRarity,
-                    Trigger = Slots.FirstOrDefault()?.Trigger ?? "turn_end",
-                    EveryN = Math.Max(1, Slots.FirstOrDefault()?.EveryNTriggers ?? 1),
-                    Description = description
                 }]
             },
             _ => new()
@@ -325,35 +242,6 @@ public sealed record EgoComposerDocument
         return eb;
     }
 
-    private static EgoCardStamp CompileStampSpec(EgoComposerStampSpec spec) => new()
-    {
-        Key = spec.Key,
-        Name = spec.Name,
-        Badge = spec.Badge,
-        AttackDelta = spec.AttackDelta,
-        DefenseDelta = spec.DefenseDelta,
-        LevelDelta = spec.LevelDelta,
-        AddedSetCodes = [.. spec.AddedSetCodes],
-        GrantedKeywords = [.. spec.Keywords.Select(ParseKeywordCode).Where(static k => k != EgoEffectCode.None)],
-        AddedEffects = [.. spec.AddedEffects.Select((s, idx) =>
-        {
-            (EgoEffectType effType, EgoEffectCode effCode, CardLocation range, EgoEffectFlag prop) = ResolveSlotHeader(s.Trigger);
-            EgoEffectBlueprint eb = new()
-            {
-                Name = $"stamp_eff_{idx + 1}",
-                Type = effType,
-                Code = effCode,
-                Property = prop,
-                Range = range,
-                CountLimit = s.HardOncePerTurn ? 1 : 0
-            };
-            foreach (EgoComposerConditionSpec c in s.Conditions) eb.Require(CompileCondition(c));
-            foreach (EgoComposerActionSpec cost in s.Costs) eb.Cost(CompileAction(cost));
-            foreach (EgoComposerActionSpec act in s.Actions) eb.Do(CompileAction(act));
-            return eb;
-        })]
-    };
-
     private static (EgoEffectType Type, EgoEffectCode Code, CardLocation Range, EgoEffectFlag Prop) ResolveSlotHeader(string trigger) =>
         trigger.Trim().ToLowerInvariant() switch
         {
@@ -373,32 +261,6 @@ public sealed record EgoComposerDocument
             _ => (EgoEffectType.Activate, EgoEffectCode.FreeChain, 0, EgoEffectFlag.None)
         };
 
-    private static EgoEffectCode MapTriggerToEventCode(string trigger) => trigger.Trim().ToLowerInvariant() switch
-    {
-        "turn_start" or "pre_draw" => EgoEffectCode.EventPreDraw,
-        "turn_end" => EgoEffectCode.EventTurnEnd,
-        "on_summon" => EgoEffectCode.EventSummonSuccess,
-        "on_spsummon" => EgoEffectCode.EventSpSummonSuccess,
-        "on_draw" => EgoEffectCode.EventDraw,
-        "on_damage" => EgoEffectCode.EventDamage,
-        "on_battle_destroy" => EgoEffectCode.EventBattleDestroying,
-        "on_to_grave" => EgoEffectCode.EventToGrave,
-        _ => EgoEffectCode.EventTurnEnd
-    };
-
-    private static string DescribeRelicTrigger(string trigger) => trigger.Trim().ToLowerInvariant() switch
-    {
-        "turn_start" or "pre_draw" => "自己回合抽卡前",
-        "turn_end" => "自己回合结束阶段",
-        "on_summon" => "自己通常召唤成功",
-        "on_spsummon" => "自己特殊召唤成功",
-        "on_draw" => "自己因效果抽卡",
-        "on_damage" => "自己受到伤害",
-        "on_battle_destroy" => "自己怪兽战斗破坏对方怪兽",
-        "on_to_grave" => "自己的卡被送去墓地",
-        _ => "回合结束阶段"
-    };
-
     private static IEgoCardCondition CompileCondition(EgoComposerConditionSpec c) =>
         c.Kind.Trim().ToLowerInvariant() switch
         {
@@ -410,7 +272,7 @@ public sealed record EgoComposerDocument
             "empty_field" => new EmptyMonsterFieldCondition(),
             "opp_chaining" => new OpponentChainingCondition(),
             "has_card" => new HasCardInZoneCondition(c.Player, ParseLocation(c.Zone, CardLocation.MonsterZone), Math.Max(1, c.Amount), ParseCardType(c.CardKind), c.SetCode),
-            _ => new MinLifePointsCondition(0)
+            _ => throw new InvalidOperationException($"不支持的制卡条件 {c.Kind}。")
         };
 
     private static IEgoCardAction CompileAction(EgoComposerActionSpec a) =>
@@ -436,13 +298,8 @@ public sealed record EgoComposerDocument
             "conjure_card" => new ConjureCardAction(
                 a.CardCode ?? 89631139U,
                 ParseLocation(a.Zone, CardLocation.Hand),
-                a.Stamp is not null ? CompileStampSpec(a.Stamp) : null,
                 a.CardName),
-            "apply_stamp" => new ApplyStampAction(
-                a.Stamp is not null ? CompileStampSpec(a.Stamp) : new EgoCardStamp { Key = "ego:auto_stamp", Name = "强化刻印", AttackDelta = a.Amount },
-                ParseLocation(a.Zone, CardLocation.Hand),
-                Math.Max(1, a.Amount)),
-            _ => new DrawAction(EgoTargetPlayer.Self, 1)
+            _ => throw new InvalidOperationException($"不支持的制卡动作 {a.Kind}。")
         };
 
     private static CardLocation ParseLocation(string? raw, CardLocation fallback) =>

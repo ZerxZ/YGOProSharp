@@ -183,8 +183,9 @@ public class BinaryClient
 
     private void Client_Disconnected(Exception? ex)
     {
+        if (ex is not null)
+            Interlocked.CompareExchange(ref _closingException, ex, null);
         _wasDisconnected = true;
-        _closingException = ex;
         if (ex is null)
             _logger.LogInformation("Binary client disconnected from {RemoteAddress}.", RemoteIPAddress);
         else

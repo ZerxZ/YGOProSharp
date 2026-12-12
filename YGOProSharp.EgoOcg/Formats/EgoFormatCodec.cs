@@ -159,17 +159,6 @@ public static class EgoFormatCodec
             sb.AppendLine();
         }
 
-        foreach (EgoRelicManifest relic in bundle.Relics)
-        {
-            Begin("relic", relic.Key, relic.Name);
-            Text("rarity", relic.Rarity);
-            Text("trigger", relic.Trigger);
-            Number("every_n", relic.EveryN);
-            Text("script", relic.Script);
-            Text("desc", relic.Description);
-            sb.AppendLine();
-        }
-
         return sb.ToString();
     }
 

@@ -134,6 +134,9 @@ public sealed class OperationalDbContext : DbContext
             b.Property(x => x.RandomDeckMode).HasMaxLength(32).IsRequired();
             b.Property(x => x.YrpPath).HasMaxLength(512);
             b.Property(x => x.ObserverFramesPath).HasMaxLength(512);
+            // 旧战报不回填，只有新归档才参与幂等约束。
+            b.Property<string>("ArchiveKey").HasMaxLength(64);
+            b.HasIndex("ArchiveKey").IsUnique();
             b.HasIndex(x => x.EndedAt);
             b.HasIndex(x => x.RoomIdentifier);
             b.HasQueryFilter(x => x.DeletedAt == null);

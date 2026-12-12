@@ -51,9 +51,9 @@ public sealed class EgoCard
     public EgoCardKey CardKey { get; }
     public string? DisplayName { get; }
     public EgoCardData Data { get; }
+    internal EgoCard? RealCard { get; set; }
     internal EgoDuel? Duel { get; set; }
     public bool IsDeleted { get; internal set; }
-    public List<EgoCardStamp> AppliedStamps { get; } = [];
 
     public int Owner { get; set; }
     public int Controller { get; set; }
@@ -217,7 +217,7 @@ public sealed class EgoCard
         if (TryGetAssumeProperty(EgoAssumeProperty.Code, out ulong assumed))
             return unchecked((uint)assumed);
 
-        uint code = GetOriginalCodeRule().Code1;
+        uint code = Data.RealCode != 0 && !Data.NReal ? 0 : GetOriginalCodeRule().Code1;
         foreach (EgoEffect eff in EnumerateAppliedEffects(exactCode: EgoEffectCode.ChangeCode))
             code = unchecked((uint)eff.EvaluateIntValue(this));
         return code;
@@ -703,10 +703,10 @@ public sealed class EgoCard
     {
         if (TryGetAssumeProperty(EgoAssumeProperty.Level, out ulong assumed))
             return unchecked((uint)assumed);
-        if (IsType(CardType.Xyz) || IsType(CardType.Link))
+        if (IsStatus(EgoCardStatus.NoLevel) || IsType(CardType.Xyz) || IsType(CardType.Link) || !IsType(CardType.Monster))
             return 0U;
 
-        int lv = (int)(Data.Level & 0xFFU);
+        int lv = Data.SignedLevel;
         foreach (EgoEffect eff in EnumerateAppliedEffects(codeFilter: static c => c is EgoEffectCode.ChangeLevel or EgoEffectCode.UpdateLevel))
         {
             if (eff.Code == EgoEffectCode.ChangeLevel)
@@ -714,23 +714,30 @@ public sealed class EgoCard
             else if (eff.Code == EgoEffectCode.UpdateLevel)
                 lv += eff.EvaluateIntValue(this);
         }
-        return (uint)Math.Max(1, lv);
+        return NormalizeLevel(lv);
+    }
+
+    private uint NormalizeLevel(int value)
+    {
+        if (value < 1 && Data.SignedLevel > 0 && !HasActiveEffect(EgoEffectCode.AllowNegative))
+            return 1U;
+        return unchecked((uint)value);
     }
 
     public uint GetOriginalLevel() =>
-        IsStatus(EgoCardStatus.NoLevel) || (Data.Type & ((uint)CardType.Xyz | (uint)CardType.Link)) != 0 ? 0U : Data.Level & 0xFFU;
+        IsStatus(EgoCardStatus.NoLevel) || (Data.Type & ((uint)CardType.Xyz | (uint)CardType.Link)) != 0 ? 0U : Data.Level;
 
     public uint GetOriginalRank() =>
-        (Data.Type & (uint)CardType.Xyz) != 0 ? Data.Level & 0xFFU : 0U;
+        !IsStatus(EgoCardStatus.NoLevel) && (Data.Type & (uint)CardType.Xyz) != 0 ? Data.Level : 0U;
 
     public uint GetRank()
     {
         if (TryGetAssumeProperty(EgoAssumeProperty.Rank, out ulong assumed))
             return unchecked((uint)assumed);
-        if (!IsType(CardType.Xyz))
+        if (!IsType(CardType.Xyz) || IsStatus(EgoCardStatus.NoLevel))
             return 0U;
 
-        int rank = (int)(Data.Level & 0xFFU);
+        int rank = Data.SignedLevel;
         foreach (EgoEffect eff in EnumerateAppliedEffects(codeFilter: static c => c is EgoEffectCode.ChangeRank or EgoEffectCode.UpdateRank))
         {
             if (eff.Code == EgoEffectCode.ChangeRank)
@@ -738,7 +745,7 @@ public sealed class EgoCard
             else if (eff.Code == EgoEffectCode.UpdateRank)
                 rank += eff.EvaluateIntValue(this);
         }
-        return (uint)Math.Max(1, rank);
+        return NormalizeLevel(rank);
     }
 
     public uint GetLeftScale()
@@ -1062,33 +1069,60 @@ public sealed class EgoCard
     /// <summary>按目标卡密重建印刷静态数据（对应 EDOPro <c>Card.Recreate</c>）。</summary>
     public bool Recreate(uint newCode)
     {
+        if (newCode == 0)
+            return false;
         EgoCardData src = Duel?.TryReadCardData(newCode) ?? new EgoCardData { Code = newCode };
-        Data.Code = src.Code;
-        Data.Alias = src.Alias;
-        Data.SetCodes = [.. src.SetCodes];
-        Data.Type = src.Type;
-        Data.Level = src.Level;
-        Data.Attribute = src.Attribute;
-        Data.Race = src.Race;
-        Data.Attack = src.Attack;
-        Data.Defense = src.Defense;
-        Data.LScale = src.LScale;
-        Data.RScale = src.RScale;
-        Data.LinkMarker = src.LinkMarker;
-        Data.RuleCode = src.RuleCode;
+        Data.CopyFrom(src);
+        RealCard = null;
         return true;
+    }
+
+    internal void RemoveEffectAt(int index)
+    {
+        EgoEffect effect = Effects[index];
+        effect.IsActive = false;
+        Effects.RemoveAt(index);
+        if (effect.EntityChange is not { } change)
+            return;
+        effect.EntityChange = null;
+
+        // 较早施加的变更先到期时，把新基准传给后续变更。这样逆序或交错重置都不会复活已过期的数据。
+        EgoCardData restored = change.Before;
+        for (int i = index; i < Effects.Count; i++)
+        {
+            if (Effects[i].EntityChange is not { } newer)
+                continue;
+            Effects[i].EntityChange = newer with
+            {
+                Before = restored.Clone(),
+                BeforeRealCard = change.BeforeRealCard,
+                ReplaceEffects = newer.ReplaceEffects || (change.ReplaceEffects && newer.ApplyField is null)
+            };
+            if (newer.ApplyField is null)
+            {
+                // 后续整卡替换仍然生效，只更新它日后还原所需的快照。
+                Duel?.Events.Raise(EgoEffectCode.EventEntityReset, Controller, this, reasonEffect: effect);
+                return;
+            }
+            newer.ApplyField(restored);
+        }
+
+        uint previousPicture = Data.PicCode;
+        Data.CopyFrom(restored);
+        RealCard = change.BeforeRealCard;
+        Duel?.LuaBridge.NotifyEntityChange(this, change.ReplaceEffects, previousPicture);
+        Duel?.Events.Raise(EgoEffectCode.EventEntityReset, Controller, this, reasonEffect: effect);
     }
 
     public void RemoveResetEffects(EgoResetFlags resetFlag)
     {
+        List<EgoEffect>? pending = null;
         for (int i = Effects.Count - 1; i >= 0; i--)
         {
             if (ShouldResetOnEvent(Effects[i].Reset, resetFlag))
-            {
-                Effects[i].IsActive = false;
-                Effects.RemoveAt(i);
-            }
+                ResetOrDeferEntity(i, ref pending);
         }
+        ResetPendingEffects(pending);
 
         for (int i = FlagEffects.Count - 1; i >= 0; i--)
         {
@@ -1115,6 +1149,7 @@ public sealed class EgoCard
     /// <summary>按官方 <c>card::reset(code, reset_type)</c> 规则清理卡片上满足条件的效果。</summary>
     public void ResetEffects(uint code, uint resetType)
     {
+        List<EgoEffect>? pending = null;
         for (int i = Effects.Count - 1; i >= 0; i--)
         {
             EgoEffect eff = Effects[i];
@@ -1128,11 +1163,27 @@ public sealed class EgoCard
                 _ => (uint)eff.Code == code || eff.CopyId == code
             };
             if (match)
-            {
-                eff.IsActive = false;
-                Effects.RemoveAt(i);
-            }
+                ResetOrDeferEntity(i, ref pending);
         }
+        ResetPendingEffects(pending);
+    }
+
+    // 常规效果可原地删除。只有实体还原可能替换效果列表或触发新效果，需要延后处理。
+    private void ResetOrDeferEntity(int index, ref List<EgoEffect>? pending)
+    {
+        if (Effects[index].EntityChange is null)
+            RemoveEffectAt(index);
+        else
+            (pending ??= []).Add(Effects[index]);
+    }
+
+    private static void ResetPendingEffects(List<EgoEffect>? pending)
+    {
+        if (pending is null)
+            return;
+        foreach (EgoEffect effect in pending)
+            if (effect.IsActive)
+                effect.ResetEffect();
     }
 
     public void CreateRelation(EgoCard other, EgoResetFlags reset)
@@ -1220,7 +1271,7 @@ public sealed class EgoCard
             return false;
 
         int rp = reasonPlayer ?? Duel.Chains.ActiveContextLink?.TriggerPlayer ?? Controller;
-        EgoEffect? re = reasonEffect ?? Duel.Chains.ActiveContextLink?.Effect;
+        EgoEffect? re = reasonEffect ?? Duel.Chains.ReasonEffect;
 
         foreach (EgoEffect eff in EnumerateAppliedEffects(exactCode: EgoEffectCode.IndestructableCount))
         {
@@ -1298,25 +1349,35 @@ public sealed class EgoCard
         return 0;
     }
 
-    public (int MinTributes, int MaxTributes) GetTributeRequirement()
+    public (int MinTributes, int MaxTributes) GetTributeRequirement() =>
+        GetTributeRequirement(Duel?.Ruleset.OneTributeMinLevel ?? 5, Duel?.Ruleset.TwoTributesMinLevel ?? 7, false);
+
+    internal (int MinTributes, int MaxTributes) GetTributeRequirement(int oneTributeLevel, int twoTributeLevel, bool isSet)
     {
         if (!IsMonster || IsExtraDeckMonster)
             return (0, 0);
-        uint lv = GetLevel();
-        int req = lv >= 7 ? 2 : (lv >= 5 ? 1 : 0);
-        int min = req;
-        foreach (EgoEffect eff in EnumerateAppliedEffects(exactCode: EgoEffectCode.DecreaseTribute))
+        int lv = unchecked((int)GetLevel());
+        int max = lv >= twoTributeLevel ? 2 : (lv >= oneTributeLevel ? 1 : 0);
+        if (max == 0)
+            return (0, 0);
+
+        // 减免值的低、高 16 位分别作用于最少与最多祭品数。
+        int min = max;
+        var code = isSet ? EgoEffectCode.DecreaseTributeSet : EgoEffectCode.DecreaseTribute;
+        foreach (EgoEffect eff in EnumerateAppliedEffects(exactCode: code))
         {
-            int dec = eff.EvaluateIntValue(this) & 0xFFFF;
-            min = Math.Max(0, min - dec);
+            int dec = eff.EvaluateIntValue(this);
+            min = Math.Max(0, min - (dec & 0xFFFF));
+            max -= dec >>> 16;
         }
-        return (min, req);
+        return (min, Math.Max(min, max));
     }
 
     public void RemoveResetEffectsOnPhase(DuelPhase phase, int turnPlayer)
     {
         uint phaseMask = (uint)phase;
 
+        List<EgoEffect>? pending = null;
         for (int i = Effects.Count - 1; i >= 0; i--)
         {
             EgoEffect eff = Effects[i];
@@ -1324,11 +1385,9 @@ public sealed class EgoCard
                 continue;
             eff.ResetCount--;
             if (eff.ResetCount <= 0)
-            {
-                eff.IsActive = false;
-                Effects.RemoveAt(i);
-            }
+                ResetOrDeferEntity(i, ref pending);
         }
+        ResetPendingEffects(pending);
 
         for (int i = FlagEffects.Count - 1; i >= 0; i--)
         {

@@ -391,12 +391,20 @@ namespace WindBot.Game
             _isTag = (mode == 2);
             _ai.Duel.IsNewRule = (duel_rule >= 4);
             _ai.Duel.IsNewRule2020 = (duel_rule >= 5);
-            SendCurrentDeck();
+            if (_room.Position != (int)PlayerType.Observer)
+            {
+                SendCurrentDeck();
+                // 首次入座由 TypeChange 准备。修改规则只重发 JoinGame，必须重新交牌并准备。
+                if (_room.Position >= 0 && _room.Position < (_isTag ? 4 : 2))
+                    ReadyForGame();
+            }
             _ai.OnJoinGame();
         }
 
         private void OnChangeSide(BinaryReader packet)
         {
+            if (_room.Position == (int)PlayerType.Observer)
+                return;
             _chatPlayerOrderSwapped = false;
             SendCurrentDeck();
             _ai.OnJoinGame();
@@ -423,14 +431,25 @@ namespace WindBot.Game
         {
             int type = packet.ReadByte();
             int pos = type & 0xF;
-            if (pos < 0 || pos > 3)
+            if (pos == (int)PlayerType.Observer)
+            {
+                _room.Position = pos;
+                _room.IsHost = false;
+                return;
+            }
+            if (pos > 3)
             {
                 Connection.Close();
                 return;
             }
             _room.Position = pos;
             _room.IsHost = ((type >> 4) & 0xF) != 0;
-            _room.IsReady[pos] = true;
+            ReadyForGame();
+        }
+
+        private void ReadyForGame()
+        {
+            _room.IsReady[_room.Position] = true;
             Connection.Send(CtosMessage.HsReady);
         }
 
@@ -2110,6 +2129,7 @@ namespace WindBot.Game
                 card.ActionActivateIndex[desc] = i;
                 main.ActivableCards.Add(card);
                 main.ActivableDescs.Add(desc);
+                main.ActivableIndexes.Add(i);
             }
 
             main.CanBattlePhase = packet.ReadByte() != 0;

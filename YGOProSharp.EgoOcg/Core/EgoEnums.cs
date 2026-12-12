@@ -16,7 +16,7 @@ public enum EgoDuelFlags : ulong
     SixStepBattleStep = 0x08UL,
     [EgoLuaConstant("DUEL_PSEUDO_SHUFFLE", Compat = EgoLuaApiCompat.All)] PseudoShuffle = 0x10UL,
     TriggerWhenPrivateKnowledge = 0x20UL,
-    SimpleAi = 0x40UL,
+    [EgoLuaConstant("DUEL_SIMPLE_AI", Compat = EgoLuaApiCompat.All)] SimpleAi = 0x40UL,
     Relay = 0x80UL,
     OcgObsoleteIgnition = 0x100UL,
     FirstTurnDraw = 0x200UL,
@@ -49,7 +49,8 @@ public enum EgoDuelFlags : ulong
     NormalSummonFaceupDef = 0x1000000000UL,
 
     // YGOPro 经典 Tag 模式位（通过经典 Start(int options) 传入时识别）
-    [EgoLuaConstant("DUEL_TAG_MODE", Compat = EgoLuaApiCompat.All)] ClassicTagMode = 0x2000000000UL,
+    [EgoLuaIgnore] ClassicTagMode = 0x4000000000UL,
+    [EgoLuaConstant("DUEL_TAG_NOSWAP", Compat = EgoLuaApiCompat.Kcg | EgoLuaApiCompat.Ego)] TagNoSwap = 0x2000000000UL,
 
     ModeSpeed = ThreeColumnsField | NoMainPhase2 | TrapMonstersNotUseZone | TriggerOnlyInLocation,
     ModeRush = ThreeColumnsField | NoMainPhase2 | NoStandbyPhase | FirstTurnDraw | InvertedQuickPriority |
@@ -68,13 +69,18 @@ public enum EgoDuelFlags : ulong
 /// 经典 YGOPro <c>start_duel(options)</c> 低 16 位规则位掩码。
 /// </summary>
 [Flags]
+[EgoLuaConstantGroup("ClassicStartFlags", "DUEL_", Compat = EgoLuaApiCompat.Ygo | EgoLuaApiCompat.Ego)]
 public enum EgoClassicStartFlags : uint
 {
-    None = 0,
-    TestMode = 0x01U,
-    AttackFirstTurn = 0x02U,
-    PseudoShuffle = 0x10U,
-    TagMode = 0x20U
+    [EgoLuaIgnore] None = 0,
+    [EgoLuaIgnore] TestMode = 0x01U,
+    [EgoLuaIgnore] AttackFirstTurn = 0x02U,
+    ObsoleteRuling = 0x08U,
+    [EgoLuaIgnore] PseudoShuffle = 0x10U,
+    TagMode = 0x20U,
+    [EgoLuaIgnore] SimpleAi = 0x40U,
+    ReturnDeckTop = 0x80U,
+    [EgoLuaConstant("DUEL_REVEAL_DECK_SEQ")] RevealDeckSequence = 0x100U
 }
 
 /// <summary>
@@ -338,6 +344,7 @@ public enum EgoEffectCode : uint
     ExtraSetCount = 35,
     SetProc = 36,
     LimitSetProc = 37,
+    CannotDisableFlipSummon = 39,
     Indestructable = 40,
     [EgoLuaConstant("EFFECT_INDESTRUCTABLE_EFFECT")] IndestructibleEffect = 41,
     [EgoLuaConstant("EFFECT_INDESTRUCTABLE_BATTLE")] IndestructibleBattle = 42,
@@ -468,6 +475,7 @@ public enum EgoEffectCode : uint
     TunerMaterialLimit = 353,
     AddLinkCode = 354,
     QpActInSetTurn = 359,
+    RevealOnfield = 376,
     [EgoLuaConstant("EFFECT_CANNOT_LOSE_DECK", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)] CannotLoseDeck = 400,
     [EgoLuaConstant("EFFECT_CANNOT_LOSE_LP", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)] CannotLoseLp = 401,
     [EgoLuaConstant("EFFECT_CANNOT_LOSE_EFFECT", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)] CannotLoseEffect = 402,
@@ -526,10 +534,14 @@ public enum EgoEffectCode : uint
     [EgoLuaConstant("EVENT_MSET")] EventMSet = 1106,
     [EgoLuaConstant("EVENT_SSET")] EventSSet = 1107,
     [EgoLuaConstant("EVENT_BE_MATERIAL")] EventBeMaterial = 1108,
+    [EgoLuaConstant("EVENT_BE_PRE_MATERIAL")] EventBePreMaterial = 1109,
     [EgoLuaConstant("EVENT_DRAW")] EventDraw = 1110,
     [EgoLuaConstant("EVENT_DAMAGE")] EventDamage = 1111,
     [EgoLuaConstant("EVENT_RECOVER")] EventRecover = 1112,
     [EgoLuaConstant("EVENT_PREDRAW")] EventPreDraw = 1113,
+    [EgoLuaConstant("EVENT_SUMMON_NEGATED")] EventSummonNegated = 1114,
+    [EgoLuaConstant("EVENT_FLIP_SUMMON_NEGATED")] EventFlipSummonNegated = 1115,
+    [EgoLuaConstant("EVENT_SPSUMMON_NEGATED")] EventSpSummonNegated = 1116,
     [EgoLuaConstant("EVENT_CONTROL_CHANGED")] EventControlChanged = 1120,
     [EgoLuaConstant("EVENT_EQUIP")] EventEquip = 1121,
     [EgoLuaConstant("EVENT_ATTACK_ANNOUNCE")] EventAttackAnnounce = 1130,
@@ -547,6 +559,8 @@ public enum EgoEffectCode : uint
     [EgoLuaConstant("EVENT_TURN_END")] EventTurnEnd = 1210,
     [EgoLuaConstant("EVENT_PHASE")] EventPhase = 0x1000,
     [EgoLuaConstant("EVENT_PHASE_START")] EventPhaseStart = 0x2000,
+    [EgoLuaConstant("EFFECT_SET_ENTITY", Compat = EgoLuaApiCompat.Kcg | EgoLuaApiCompat.Ego)] SetEntity = 2032,
+    [EgoLuaConstant("EVENT_ENTITY_RESET", Compat = EgoLuaApiCompat.Kcg | EgoLuaApiCompat.Ego)] EventEntityReset = 2033,
     [EgoLuaConstant("EVENT_CUSTOM")] EventCustom = 0x10000000
 }
 
@@ -753,7 +767,9 @@ public enum EgoIdleCommand : ushort
     Activate = 5,
     ToBattlePhase = 6,
     ToEndPhase = 7,
-    ActivateSkill = 8
+    ShuffleHand = 8,
+    // 8 为原生洗手牌命令，技能使用独立扩展值。
+    ActivateSkill = 9
 }
 
 /// <summary>
@@ -802,12 +818,30 @@ public enum EgoLuaApiCompat
     Ygo = 1 << 0,
     Edo = 1 << 1,
     Ego = 1 << 2,
-    All = Ygo | Edo | Ego
+    Kcg = 1 << 3,
+    All = Ygo | Edo | Ego | Kcg
+}
+
+[EgoLuaConstantGroup("Attribute", "ATTRIBUTE_", Compat = EgoLuaApiCompat.Kcg | EgoLuaApiCompat.Ego)]
+public enum EgoKcgAttribute : uint
+{
+    Hades = 0x80,
+    All = 0xFF
+}
+
+[EgoLuaConstantGroup("Hint", "HINT_", Compat = EgoLuaApiCompat.Kcg | EgoLuaApiCompat.Ego)]
+public enum EgoKcgHint : byte
+{
+    Music = 21,
+    Anime = 22,
+    Bgm = 23,
+    Avatar = 24
 }
 
 public enum EgoLuaApiTarget
 {
     EgoUnified = 0,
     YgoCompat = 1,
-    EdoCompat = 2
+    EdoCompat = 2,
+    KcgCompat = 3
 }

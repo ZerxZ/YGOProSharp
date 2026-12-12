@@ -1,7 +1,7 @@
-using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 using YGOProSharp.Core;
 using YGOProSharp.Core.Cards;
 using YGOProSharp.Persistence;
@@ -137,9 +137,7 @@ public sealed partial class WebControlHost
                     if (fileName.Equals("lflist.conf", StringComparison.OrdinalIgnoreCase))
                         _ = BanlistManager.ParseText(confText);
 
-                    string pkgDir = _diyManager.GetPackageDirectory(id);
-                    Directory.CreateDirectory(pkgDir);
-                    await File.WriteAllBytesAsync(Path.Combine(pkgDir, fileName), bytes, ct).ConfigureAwait(false);
+                    _diyManager.SaveConfiguration(id, fileName, bytes);
                     savedFiles.Add(fileName);
                 }
                 else
@@ -267,28 +265,43 @@ public sealed partial class WebControlHost
 
         try
         {
-            DiyCardEntry entry = MapCardDtoToEntry(body.Card, cardId);
-            CardDatabaseValidationResult dbVal = _diyManager.UpsertCard(id, entry, body.LuaScript);
+            if (body.Card is null || (body.Card.Id is int suppliedId && suppliedId != cardId))
+                return Results.BadRequest(new { message = "请提供卡片数据，并确保卡密与保存目标一致。" });
+            using var edit = _diyManager.BeginPackageEdit(id);
+            DiyCardEntry entry = MapCardDtoToEntry(body.Card, cardId, id, edit.WorkingCopy);
+            CardDatabaseValidationResult dbVal = edit.WorkingCopy.UpsertCard(id, entry, body.LuaScript, expectedSourceCdb: body.SourceCdb);
             if (!dbVal.IsValid)
                 return Results.BadRequest(new { success = false, message = dbVal.ErrorMessage ?? "写入工作副本校验未通过。" });
 
-            ServerReloadResult? reload = null;
-            if (body.AutoReload == true && principal.HasPermission(RbacPermissions.DiyReload))
-            {
-                reload = _serverHost.Server.ReloadAssets();
-                await _store.Cache.FlushNamespaceAsync("cards", ct).ConfigureAwait(false);
-                _eventHub.BroadcastEvent("diy.reloaded", reload, RbacPermissions.DashboardView);
-            }
-
+            ct.ThrowIfCancellationRequested();
+            edit.Publish();
             DiyPackageValidationReport pkgReport = _diyManager.ValidatePackage(id);
             DiyCardDetail? detail = _diyManager.GetCardDetail(id, cardId);
             await _store.AppendAuditAsync("panel_user", principal.UserId.ToString(), principal.Username, "diy.card_upsert", RbacPermissions.DiyEdit, $"{id}:{cardId}", http.GetRemoteIpNormalized(), "ok", null, ct).ConfigureAwait(false);
+            edit.Commit();
+            ServerReloadResult? reload = null;
+            string? warning = null;
+            if (body.AutoReload == true && principal.HasPermission(RbacPermissions.DiyReload))
+            {
+                try
+                {
+                    reload = _serverHost.Server.ReloadAssets();
+                    await _store.Cache.FlushNamespaceAsync("cards", CancellationToken.None).ConfigureAwait(false);
+                    _eventHub.BroadcastEvent("diy.reloaded", reload, RbacPermissions.DashboardView);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "工作包 {Id} 已保存，热重载或缓存刷新失败", id);
+                    warning = "已保存，热重载或缓存刷新失败，请手动重新加载。";
+                }
+            }
 
             return Results.Ok(new
             {
                 success = true,
                 detail,
                 validation = pkgReport,
+                warning,
                 reload
             });
         }
@@ -310,11 +323,22 @@ public sealed partial class WebControlHost
         if (!DiyPackageManager.IsValidPackageId(id) || cardId <= 0)
             return Results.BadRequest(new { message = "包 ID 或卡密无效。" });
 
-        bool deleted = _diyManager.DeleteCard(id, cardId, deleteAssets: true);
-        if (!deleted)
-            return Results.NotFound(new { success = false, message = "未找到对应卡片记录。" });
+        try
+        {
+            using var edit = _diyManager.BeginPackageEdit(id);
+            bool deleted = edit.WorkingCopy.DeleteCard(id, cardId, deleteAssets: true,
+                expectedSourceCdb: http.Request.Query["sourceCdb"].FirstOrDefault());
+            if (!deleted)
+                return Results.NotFound(new { success = false, message = "未找到对应卡片记录。" });
+            edit.Publish();
+            await _store.AppendAuditAsync("panel_user", principal.UserId.ToString(), principal.Username, "diy.card_delete", RbacPermissions.DiyEdit, $"{id}:{cardId}", http.GetRemoteIpNormalized(), "ok", null, ct).ConfigureAwait(false);
+            edit.Commit();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException)
+        {
+            return Results.Conflict(new { success = false, message = ex.Message });
+        }
 
-        await _store.AppendAuditAsync("panel_user", principal.UserId.ToString(), principal.Username, "diy.card_delete", RbacPermissions.DiyEdit, $"{id}:{cardId}", http.GetRemoteIpNormalized(), "ok", null, ct).ConfigureAwait(false);
         return Results.Ok(new { success = true });
     }
 
@@ -691,6 +715,8 @@ public sealed partial class WebControlHost
         CancellationToken ct)
     {
         int cardId = body.Card?.Id is > 0 ? body.Card.Id.Value : 99000001;
+        if (body.Card is not null && !body.Card.TryGetMasks(out _, out _))
+            return Results.BadRequest(new { message = DiyCardEntryDto.InvalidMaskMessage });
         DiyCardEntry draftCard = MapCardDtoToEntry(body.Card, cardId);
         CardSandboxResult sandboxResult = _serverHost.Server.RunCardSandboxTest(new CardSandboxRequest(
             draftCard,
@@ -833,26 +859,72 @@ public sealed partial class WebControlHost
         CancellationToken ct)
     {
         ServerReloadResult? reloadResult = null;
-        (bool ok, string msg, DiyProposalEntity? updated) = await _store.ReviewDiyProposalAsync(
-            principal,
-            proposalId,
-            body.Approve,
-            body.Comment,
-            async (proposal, innerCt) =>
+        DiyPackageManager.PackageEdit? edit = null;
+        (bool ok, string msg, DiyProposalEntity? updated) outcome;
+        try
+        {
+            outcome = await _store.ReviewDiyProposalAsync(
+                principal, proposalId, body.Approve, body.Comment,
+                (proposal, innerCt) =>
+                {
+                    try
+                    {
+                        innerCt.ThrowIfCancellationRequested();
+                        edit = string.Equals(proposal.PackageId, "windbot_lua", StringComparison.OrdinalIgnoreCase)
+                            ? _diyManager.BeginScriptDirectoryEdit(WindBotLuaDirectory, proposal.Id)
+                            : _diyManager.BeginPackageEdit(proposal.PackageId, proposal.Id);
+                        var result = ApplyDiyProposalToDisk(proposal, edit);
+                        if (result.Applied)
+                        {
+                            innerCt.ThrowIfCancellationRequested();
+                            edit.Publish();
+                        }
+                        return Task.FromResult(result);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        return Task.FromResult<(bool, string?)>((false, ex.Message));
+                    }
+                },
+                http.GetRemoteIpNormalized(), ct).ConfigureAwait(false);
+
+            if (!outcome.ok)
+                return Results.BadRequest(new { success = false, message = outcome.msg });
+            edit?.Commit();
+        }
+        catch
+        {
+            // 提交途中连接可能断开。以数据库最终状态决定保留还是恢复原包。
+            if (edit?.IsPublished == true)
             {
-                (bool applied, string? applyErr) = ApplyDiyProposalToDisk(proposal);
-                if (!applied)
-                    return (false, applyErr);
+                try
+                {
+                    if ((await _store.GetDiyProposalByIdAsync(proposalId, CancellationToken.None).ConfigureAwait(false))?.Status == "approved")
+                        edit.Commit();
+                }
+                catch { edit.DeferRecovery(); }
+            }
+            throw;
+        }
+        finally
+        {
+            edit?.Dispose();
+        }
 
+        var (_, msg, updated) = outcome;
+        if (body.Approve)
+        {
+            try
+            {
                 reloadResult = _serverHost.Server.ReloadAssets();
-                await _store.Cache.FlushNamespaceAsync("cards", innerCt).ConfigureAwait(false);
-                return (true, null);
-            },
-            http.GetRemoteIpNormalized(),
-            ct).ConfigureAwait(false);
-
-        if (!ok)
-            return Results.BadRequest(new { success = false, message = msg });
+                await _store.Cache.FlushNamespaceAsync("cards", CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "提案 {ProposalId} 已批准并落盘，热重载或缓存刷新失败", proposalId);
+                msg = "提案已批准并落盘，热重载或缓存刷新失败，请手动重新加载。";
+            }
+        }
 
         // 审批完成（通过并落盘或驳回）后及时清理暂存 .ypk，避免占用磁盘空间
         if (updated is not null && !string.IsNullOrWhiteSpace(updated.DiffJson))
@@ -882,24 +954,23 @@ public sealed partial class WebControlHost
         });
     }
 
-    private static DiyCardEntry MapCardDtoToEntry(DiyCardEntryDto? dto, int forcedCardId)
+    private DiyCardEntry MapCardDtoToEntry(DiyCardEntryDto? dto, int forcedCardId, string? packageId = null,
+        DiyPackageManager? workingCopy = null)
     {
-        long parsedSetcode = dto?.Setcode ?? 0;
-        if (dto?.SetcodeHex is { Length: > 0 } hex)
-        {
-            string cleaned = hex.Trim();
-            if (cleaned.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
-                cleaned = cleaned[2..];
-            if (long.TryParse(cleaned, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out long hexVal))
-                parsedSetcode = hexVal;
-        }
+        long? setcode = null, category = null;
+        if (dto is not null && !dto.TryGetMasks(out setcode, out category))
+            throw new FormatException(DiyCardEntryDto.InvalidMaskMessage);
+        // 旧编辑器未携带 category，更新时从原卡保留缺省的位字段。
+        DiyCardEntry? original = packageId is not null && (setcode is null || category is null)
+            ? (workingCopy ?? _diyManager).GetCardDetail(packageId, forcedCardId)?.Card
+            : null;
 
         return new DiyCardEntry
         {
             Id = forcedCardId,
             Ot = dto?.Ot ?? 0x4,
             Alias = dto?.Alias ?? 0,
-            Setcode = parsedSetcode,
+            Setcode = setcode ?? original?.Setcode ?? 0,
             Type = dto?.Type ?? 0x21,
             Level = dto?.Level ?? 4,
             LScale = dto?.LScale ?? 0,
@@ -909,7 +980,7 @@ public sealed partial class WebControlHost
             Attack = dto?.Attack ?? 0,
             Defense = dto?.Defense ?? 0,
             LinkMarker = dto?.LinkMarker ?? 0,
-            Category = dto?.Category ?? 0,
+            Category = category ?? original?.Category ?? 0,
             Name = dto?.Name?.Trim() ?? string.Empty,
             Desc = dto?.Desc ?? string.Empty,
             Strings = dto?.Strings ?? []
@@ -929,6 +1000,8 @@ public sealed partial class WebControlHost
                     errors.Add("提案中的卡片必须包含正整数卡密 (id > 0)。");
                     continue;
                 }
+                if (!item.Card.TryGetMasks(out _, out _))
+                    errors.Add($"c{item.Card.Id}: {DiyCardEntryDto.InvalidMaskMessage}");
                 if (!string.IsNullOrEmpty(item.LuaScript))
                 {
                     LuaScriptSecurityAudit audit = DiyPackageManager.AuditLuaScript(item.LuaScript);
@@ -1001,8 +1074,12 @@ public sealed partial class WebControlHost
         return errors;
     }
 
-    private (bool Applied, string? ErrorMessage) ApplyDiyProposalToDisk(DiyProposalEntity proposal)
+    private string WindBotLuaDirectory =>
+        Path.Combine(Path.GetFullPath(_serverHost.Server.Options.RootPath), "windbot", "Decks", "Lua");
+
+    private (bool Applied, string? ErrorMessage) ApplyDiyProposalToDisk(DiyProposalEntity proposal, DiyPackageManager.PackageEdit edit)
     {
+        var workingCopy = edit.WorkingCopy;
         try
         {
             if (string.Equals(proposal.PackageId, "windbot_lua", StringComparison.OrdinalIgnoreCase))
@@ -1020,9 +1097,7 @@ public sealed partial class WebControlHost
                 if (!luaAudit.IsSafe)
                     return (false, string.Join("; ", luaAudit.Violations));
 
-                string luaDir = Path.Combine(Path.GetFullPath(_serverHost.Server.Options.RootPath), "windbot", "Decks", "Lua");
-                Directory.CreateDirectory(luaDir);
-                File.WriteAllText(Path.Combine(luaDir, $"{scriptName}.lua"), luaSource);
+                File.WriteAllText(Path.Combine(edit.DirectoryPath, $"{scriptName}.lua"), luaSource);
                 return (true, null);
             }
 
@@ -1046,20 +1121,18 @@ public sealed partial class WebControlHost
                     return (false, $"未找到待审暂存的扩展包文件 '{payload.StagedYpkFileName}'。");
 
                 using FileStream ypkFs = new(stagedPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-                DiyYpkImportResult imp = _diyManager.ImportPackageFromYpk(
+                DiyYpkImportResult imp = workingCopy.ImportPackageFromYpk(
                     proposal.PackageId,
                     ypkFs,
                     author: payload.AuthorName,
                     mergeIntoExisting: true);
-                return imp.IsSuccess
-                    ? (true, null)
-                    : (false, string.Join("; ", imp.Errors));
+                if (!imp.IsSuccess) return (false, string.Join("; ", imp.Errors));
             }
 
-            string pkgDir = _diyManager.GetPackageDirectory(proposal.PackageId);
+            string pkgDir = workingCopy.GetPackageDirectory(proposal.PackageId);
             if (!Directory.Exists(pkgDir) || !File.Exists(Path.Combine(pkgDir, "manifest.json")))
             {
-                _diyManager.UpsertManifest(new DiyPackageManifest
+                workingCopy.UpsertManifest(new DiyPackageManifest
                 {
                     Id = proposal.PackageId,
                     Name = proposal.PackageId,
@@ -1068,15 +1141,16 @@ public sealed partial class WebControlHost
             }
 
             if (payload.StringsConf is not null)
-                _diyManager.SaveStringsConf(proposal.PackageId, payload.StringsConf);
+                workingCopy.SaveStringsConf(proposal.PackageId, payload.StringsConf);
 
             if (payload.Cards is not null)
             {
                 foreach (ProposedCardChangeDto item in payload.Cards)
                 {
                     int id = item.Card!.Id!.Value;
-                    DiyCardEntry entry = MapCardDtoToEntry(item.Card, id);
-                    CardDatabaseValidationResult res = _diyManager.UpsertCard(proposal.PackageId, entry, item.LuaScript);
+                    DiyCardEntry entry = MapCardDtoToEntry(item.Card, id, proposal.PackageId, workingCopy);
+                    CardDatabaseValidationResult res = workingCopy.UpsertCard(proposal.PackageId, entry, item.LuaScript,
+                        expectedSourceCdb: item.SourceCdb);
                     if (!res.IsValid)
                         return (false, $"c{id}: {res.ErrorMessage}");
                 }
@@ -1089,7 +1163,7 @@ public sealed partial class WebControlHost
                     string fileName = script.FileName!.EndsWith(".lua", StringComparison.OrdinalIgnoreCase)
                         ? script.FileName!
                         : script.FileName! + ".lua";
-                    LuaScriptSecurityAudit audit = _diyManager.SaveScript(proposal.PackageId, fileName, script.Content ?? string.Empty);
+                    LuaScriptSecurityAudit audit = workingCopy.SaveScript(proposal.PackageId, fileName, script.Content ?? string.Empty);
                     if (!audit.IsSafe)
                         return (false, string.Join("; ", audit.Violations));
                 }
@@ -1098,7 +1172,7 @@ public sealed partial class WebControlHost
             if (payload.Decks is not null)
             {
                 foreach (ProposedDeckFileDto deck in payload.Decks)
-                    _diyManager.SaveDeck(proposal.PackageId, deck.Name!, deck.YdkContent!);
+                    workingCopy.SaveDeck(proposal.PackageId, deck.Name!, deck.YdkContent!);
             }
 
             if (payload.Images is not null)
@@ -1106,7 +1180,7 @@ public sealed partial class WebControlHost
                 foreach (ProposedCardImageDto img in payload.Images)
                 {
                     byte[] raw = Convert.FromBase64String(img.Base64Data);
-                    _diyManager.SaveCardImage(proposal.PackageId, img.CardId, raw);
+                    workingCopy.SaveCardImage(proposal.PackageId, img.CardId, raw);
                 }
             }
 

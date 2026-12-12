@@ -456,6 +456,9 @@ public sealed class OperationalServerCoordinator : IDisposable
 
         private void HandleNetworkReady(object sender, EventArgs e)
         {
+            // 同名旧房的插件可能尚未注销。聊天与战报上下文必须属于实际的房间实例。
+            _state = new RoomActivityState(Game.RoomName);
+            _coordinator._roomStates[Game.RoomName] = _state;
             EnsureState().AddPublicEvent("room.created", $"房间 {Game.RoomName} 已就绪。");
             _coordinator.PublishEvent("room.created", new { roomName = Game.RoomName });
         }
@@ -797,7 +800,8 @@ public sealed class OperationalServerCoordinator : IDisposable
             Game.OnPublicDuelEvent -= HandlePublicDuelEvent;
             Game.OnDuelEnd -= HandleDuelEnd;
             Game.OnGameEnd -= HandleGameEnd;
-            _coordinator.RemoveRoomState(Game.RoomName);
+            if (_state is not null)
+                _coordinator._roomStates.TryRemove(new KeyValuePair<string, RoomActivityState>(_state.RoomName, _state));
         }
     }
 }
@@ -956,7 +960,7 @@ public static class RoomConfigHelper
             tokens.Add("NC");
         if (g.NoShuffleDeck && (baseOptions is null || !baseOptions.NoShuffleDeck))
             tokens.Add("NS");
-        if (g.Banlist is null && BanlistManager.Banlists.Count > 0 && (baseOptions is null || baseOptions.Banlist >= 0))
+        if (g.Banlist is null && g.Server.Banlists.Count > 0 && (baseOptions is null || baseOptions.Banlist >= 0))
             tokens.Add("NF");
         if (g.IsSuddenDeath && (baseOptions is null || !baseOptions.SuddenDeath))
             tokens.Add("ED");
@@ -1006,7 +1010,7 @@ public static class RoomConfigHelper
             tokens.Add("NC");
         if (explicitOverrides?.NoShuffleDeck == true || (opts.NoShuffleDeck && (baseOptions is null || !baseOptions.NoShuffleDeck)))
             tokens.Add("NS");
-        if (explicitOverrides?.NoBanlist == true || (opts.Banlist < 0 && BanlistManager.Banlists.Count > 0 && (baseOptions is null || baseOptions.Banlist >= 0)))
+        if (explicitOverrides?.NoBanlist == true || (opts.Banlist < 0 && (baseOptions is null || baseOptions.Banlist >= 0)))
             tokens.Add("NF");
         else if (explicitOverrides?.BanlistIndex is >= 0 && opts.Banlist >= 0 && (baseOptions is null || opts.Banlist != baseOptions.Banlist))
             tokens.Add($"LF{opts.Banlist + 1}");

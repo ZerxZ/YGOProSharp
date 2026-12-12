@@ -11,7 +11,7 @@ namespace YGOProSharp.EgoOcg.Engine;
 /// 1) 完整实现 <see cref="IDuelSession"/>，可直接无缝注入 <c>YGOProSharp.Server</c>；
 /// 2) 同时暴露现代 EDO 风格 API（<see cref="Create"/>、<see cref="Duel"/>、<see cref="GetMessageFrames"/>、<see cref="LoadScriptSource(string, string)"/>）。
 /// </summary>
-public sealed class EgoDuelSession : IDuelSession
+public sealed partial class EgoDuelSession : IDuelSession
 {
     private DuelMessageAnalyzer? _analyzer;
     private Action<string>? _errorHandler;
@@ -22,27 +22,9 @@ public sealed class EgoDuelSession : IDuelSession
     public EgoDuelSession(EgoDuelOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        EgoDuelOptions wired = new()
+        EgoDuelOptions wired = options with
         {
-            Flags = options.Flags,
-            MasterRule = options.MasterRule,
-            Rng = options.Rng,
-            Team0StartLp = options.Team0StartLp,
-            Team0StartHand = options.Team0StartHand,
-            Team0DrawCount = options.Team0DrawCount,
-            Team1StartLp = options.Team1StartLp,
-            Team1StartHand = options.Team1StartHand,
-            Team1DrawCount = options.Team1DrawCount,
-            ContentCatalog = options.ContentCatalog,
-            ContentLayout = options.ContentLayout,
-            EraScriptReader = options.EraScriptReader,
-            CardReader = options.CardReader,
-            ScriptReader = options.ScriptReader,
-            ScriptRegistry = options.ScriptRegistry,
-            LuaRuntime = options.LuaRuntime,
-            AllowDebugApi = options.AllowDebugApi,
             PromptZoneSelection = options.PromptZoneSelection ?? true,
-            ScriptExecutionTimeout = options.ScriptExecutionTimeout,
             LogHandler = (msg, type) =>
             {
                 options.LogHandler?.Invoke(msg, type);
@@ -69,13 +51,14 @@ public sealed class EgoDuelSession : IDuelSession
     public void AddCard(int cardId, int owner, CardLocation location)
     {
         ThrowIfDisposed();
-        Duel.AddCard((uint)cardId, owner, owner, location, 0, CardPosition.FaceDownDefence);
+        AddCard((uint)cardId, owner, owner, location, 0, CardPosition.FaceDownDefence);
     }
 
     public void AddTagCard(int cardId, int owner, CardLocation location)
     {
         ThrowIfDisposed();
-        Duel.AddTagCard((uint)cardId, owner, location);
+        if ((uint)owner < 2)
+            AddCard(new EgoNewCardInfo((byte)owner, 1, (uint)cardId, (byte)owner, location));
     }
 
     public void Start(int options)
@@ -87,25 +70,36 @@ public sealed class EgoDuelSession : IDuelSession
     public void Start(EgoDuelFlags flags)
     {
         ThrowIfDisposed();
-        Duel.Start(flags);
+        int rule = EgoDuelRuleset.InferMasterRule(flags);
+        if (Duel.Options.Profile == EgoApiProfile.Classic)
+            Duel.Start(flags, rule);
+        else
+            Duel.QueueStart(flags, rule);
     }
 
     public EgoDuelStatus StepDirect()
     {
         ThrowIfDisposed();
+        _modernBatch = null;
         return Duel.Step();
     }
 
     public IReadOnlyList<EgoMessageFrame> GetMessageFrames()
     {
         ThrowIfDisposed();
-        _ = Duel.Messages.DrainRawBytes();
-        return Duel.Messages.DrainFrames();
+        if (Duel.Options.Profile == EgoApiProfile.Classic)
+            return DrainBatch();
+        CaptureModernMessages();
+        return _modernBatch!.Select(static frame => new EgoMessageFrame(frame.MessageType, [.. frame.RawMessage])).ToArray();
     }
 
     public byte[] GetFramedMessageBytes()
     {
-        return EgoMessageBuffer.EncodeFramedBytes(GetMessageFrames());
+        ThrowIfDisposed();
+        if (Duel.Options.Profile == EgoApiProfile.Classic)
+            return EgoMessageBuffer.EncodeFramedBytes(DrainBatch());
+        CaptureModernMessages();
+        return EgoMessageBuffer.EncodeFramedBytes(_modernBatch!);
     }
 
     public int Process()
@@ -162,13 +156,13 @@ public sealed class EgoDuelSession : IDuelSession
     public int QueryFieldCard(int player, CardLocation location, Span<byte> destination, int flag = 0xFFFFFF & ~(int)Query.ReasonCard, bool useCache = false)
     {
         ThrowIfDisposed();
-        return Duel.QueryFieldCard(player, location, destination, (uint)flag);
+        return Duel.QueryFieldCard(player, location, destination, (uint)flag, useCache);
     }
 
     public int QueryCard(int player, int location, int sequence, Span<byte> destination, int flag = 0xFFFFFF & ~(int)Query.ReasonCard, bool useCache = false)
     {
         ThrowIfDisposed();
-        return Duel.QueryCard(player, (CardLocation)location, sequence, destination, (uint)flag);
+        return Duel.QueryCard(player, (CardLocation)location, sequence, destination, (uint)flag, useCache);
     }
 
     public int QueryFieldInfo(Span<byte> destination)
@@ -207,6 +201,7 @@ public sealed class EgoDuelSession : IDuelSession
         if (_disposed)
             return;
         _disposed = true;
+        _modernBatch = null;
         Duel.Dispose();
     }
 

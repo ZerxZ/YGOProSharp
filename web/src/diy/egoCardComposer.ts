@@ -1,6 +1,6 @@
-import { CARD_BITS, EditableDiyCard } from './ygoCardTaxonomy';
+import { CARD_BITS, type EditableDiyCard } from './ygoCardTaxonomy.ts';
 
-export type EgoComposerEntityKind = 'card' | 'skill' | 'relic';
+export type EgoComposerEntityKind = 'card' | 'skill';
 export type EgoSkillSpeedMode = 'rule' | 'chain';
 export type EgoTargetPlayerMode = 'self' | 'opponent' | 'both';
 
@@ -19,17 +19,6 @@ export interface EgoComposerConditionSpec {
   player: EgoTargetPlayerMode;
   zone?: string;
   cardKind?: string;
-}
-
-export interface EgoComposerStampSpec {
-  id: string;
-  key: string;
-  name: string;
-  badge: string;
-  attackDelta: number;
-  defenseDelta: number;
-  levelDelta: number;
-  keywords: string[];
 }
 
 export interface EgoComposerActionSpec {
@@ -52,8 +41,7 @@ export interface EgoComposerActionSpec {
     | 'negate_chain'
     | 'grant_keyword'
     | 'add_counter'
-    | 'conjure_card'
-    | 'apply_stamp';
+    | 'conjure_card';
   amount: number;
   player: EgoTargetPlayerMode;
   zone?: string;
@@ -62,7 +50,6 @@ export interface EgoComposerActionSpec {
   cardName?: string;
   keyword?: string;
   flag?: boolean;
-  stampName?: string;
 }
 
 export interface EgoComposerSlotSpec {
@@ -70,7 +57,6 @@ export interface EgoComposerSlotSpec {
   trigger: string;
   hardOncePerTurn: boolean;
   oncePerDuel: boolean;
-  everyNTriggers: number;
   conditions: EgoComposerConditionSpec[];
   costs: EgoComposerActionSpec[];
   actions: EgoComposerActionSpec[];
@@ -81,17 +67,13 @@ export interface EgoComposerDocumentState {
   key: string;
   character: string;
   skillSpeed: EgoSkillSpeedMode;
-  relicRarity: 'common' | 'rare' | 'epic' | 'legendary';
   slots: EgoComposerSlotSpec[];
-  stamps: EgoComposerStampSpec[];
 }
 
 export interface EgoVisualOverlayMeta {
   entityKind: EgoComposerEntityKind;
   skillSpeed?: EgoSkillSpeedMode;
   character?: string;
-  relicRarity?: 'common' | 'rare' | 'epic' | 'legendary';
-  stamps?: EgoComposerStampSpec[];
 }
 
 export interface CompiledComposerOutputs {
@@ -99,6 +81,7 @@ export interface CompiledComposerOutputs {
   hintStrings: string[];
   ersSource: string;
   ercSource: string;
+  ercPath: string;
   edoLuaSource: string;
   ygoLuaSource: string;
   composerJson: string;
@@ -110,11 +93,11 @@ export const TRIGGER_CATALOG: {
   forKinds: EgoComposerEntityKind[];
 }[] = [
   { value: 'on_activate', label: '魔陷卡发动时 (Activate)', forKinds: ['card'] },
-  { value: 'on_summon', label: '通常召唤成功时 (OnSummon)', forKinds: ['card', 'relic'] },
-  { value: 'on_spsummon', label: '特殊召唤成功时 (OnSpSummon)', forKinds: ['card', 'relic'] },
-  { value: 'on_to_grave', label: '被送去墓地时 (OnToGrave)', forKinds: ['card', 'relic'] },
+  { value: 'on_summon', label: '通常召唤成功时 (OnSummon)', forKinds: ['card'] },
+  { value: 'on_spsummon', label: '特殊召唤成功时 (OnSpSummon)', forKinds: ['card'] },
+  { value: 'on_to_grave', label: '被送去墓地时 (OnToGrave)', forKinds: ['card'] },
   { value: 'on_destroyed', label: '被战斗·效果破坏时 (OnDestroyed)', forKinds: ['card'] },
-  { value: 'on_battle_destroy', label: '战斗破坏对方怪兽时 (OnBattleDestroy)', forKinds: ['card', 'relic'] },
+  { value: 'on_battle_destroy', label: '战斗破坏对方怪兽时 (OnBattleDestroy)', forKinds: ['card'] },
   { value: 'on_flip', label: '反转时 (OnFlip)', forKinds: ['card'] },
   { value: 'ignition_mzone', label: '主要阶段起动 · 怪兽区 (Ignition)', forKinds: ['card'] },
   { value: 'ignition_szone', label: '主要阶段起动 · 魔陷/场地区 (Ignition)', forKinds: ['card'] },
@@ -123,11 +106,7 @@ export const TRIGGER_CATALOG: {
   { value: 'when_chaining', label: '对方发动效果时 · 二速连锁 (WhenChaining)', forKinds: ['card'] },
   { value: 'counter_activate', label: '反击陷阱连锁发动 (Counter Trap)', forKinds: ['card'] },
   { value: 'skill_opening', label: '⚡ 决斗开始时 · 自动开场规则 (Opening)', forKinds: ['skill'] },
-  { value: 'skill_main', label: '✦ 自己主要阶段 · 主动发动技能 (Skill Main)', forKinds: ['skill'] },
-  { value: 'turn_start', label: '☀ 每到自己抽卡前 (Turn Start)', forKinds: ['relic'] },
-  { value: 'turn_end', label: '🌙 每到自己结束阶段 (Turn End)', forKinds: ['relic'] },
-  { value: 'on_draw', label: '🃏 每次因效果抽卡时 (OnDraw)', forKinds: ['relic'] },
-  { value: 'on_damage', label: '💥 每次受到伤害时 (OnDamage)', forKinds: ['relic'] }
+  { value: 'skill_main', label: '✦ 自己主要阶段 · 主动发动技能 (Skill Main)', forKinds: ['skill'] }
 ];
 
 export const CONDITION_CATALOG: {
@@ -175,8 +154,7 @@ export const ACTION_CATALOG: {
   { kind: 'damage', label: '给予效果伤害 (Damage)', defaultAmount: 800 },
   { kind: 'recover', label: '回复基本分 (Recover)', defaultAmount: 1000 },
   { kind: 'add_counter', label: '放置指示物 (Add Counter)', defaultAmount: 1 },
-  { kind: 'conjure_card', label: '凭空印制卡牌入场/入手 (Conjure)', badge: 'Ego技能/肉鸽', defaultAmount: 1 },
-  { kind: 'apply_stamp', label: '给手卡永久加盖改造印记 (Stamp)', badge: 'Ego肉鸽', defaultAmount: 500 }
+  { kind: 'conjure_card', label: '凭空印制卡牌入场/入手 (Conjure)', badge: 'Ego技能', defaultAmount: 1 }
 ];
 
 export const KEYWORD_OPTIONS: { value: string; label: string; luaCode: string; desc: string }[] = [
@@ -218,6 +196,36 @@ export function nextComposerUid(prefix = 'blk'): string {
   return `${prefix}_${Date.now().toString(36)}_${_uidSeq}`;
 }
 
+// 切换积木只复用界面标识。卡号、区域和标记在不同动作中有不同的含义。
+export function createComposerAction(
+  kind: EgoComposerActionSpec['kind'],
+  id = nextComposerUid('act')
+): EgoComposerActionSpec {
+  const entry = ACTION_CATALOG.find((a) => a.kind === kind) ?? COST_CATALOG.find((a) => a.kind === kind);
+  if (!entry) throw new Error('不支持的制卡动作。');
+  const action: EgoComposerActionSpec = {
+    id,
+    kind,
+    amount: entry.defaultAmount,
+    player: kind === 'damage' || kind === 'negate_chain' ? 'opponent' : 'self'
+  };
+  switch (kind) {
+    case 'conjure_card':
+      return { ...action, zone: 'hand', cardCode: 89631139, cardName: '青眼白龙' };
+    case 'spsummon_zone':
+      return { ...action, zone: 'grave' };
+    case 'bounce_cards':
+      return { ...action, zone: 'onfield' };
+    case 'grant_keyword':
+      return { ...action, keyword: 'pierce' };
+    case 'send_self_grave':
+    case 'negate_chain':
+      return { ...action, flag: true };
+    default:
+      return action;
+  }
+}
+
 export interface ComposerTemplatePreset {
   id: string;
   title: string;
@@ -245,14 +253,12 @@ export const COMPOSER_TEMPLATES: ComposerTemplatePreset[] = [
       key: 'ego:starlight_holy_dragon',
       character: '',
       skillSpeed: 'rule',
-      relicRarity: 'epic',
       slots: [
         {
           id: 's1',
           trigger: 'on_spsummon',
           hardOncePerTurn: true,
           oncePerDuel: false,
-          everyNTriggers: 1,
           conditions: [],
           costs: [],
           actions: [{ id: 'a1', kind: 'draw', amount: 1, player: 'self' }]
@@ -262,69 +268,9 @@ export const COMPOSER_TEMPLATES: ComposerTemplatePreset[] = [
           trigger: 'when_chaining',
           hardOncePerTurn: true,
           oncePerDuel: false,
-          everyNTriggers: 1,
           conditions: [{ id: 'c1', kind: 'opp_chaining', amount: 1, player: 'opponent' }],
           costs: [],
           actions: [{ id: 'a2', kind: 'negate_chain', amount: 1, player: 'opponent', flag: true }]
-        }
-      ],
-      stamps: []
-    }
-  },
-  {
-    id: 'rogue_stamped_monster',
-    title: '肉鸽改造怪兽 · 狂战双刻印',
-    tag: '肉鸽单卡刻印',
-    cardPatch: {
-      name: '烬灭星界狂战士',
-      type: CARD_BITS.MONSTER | CARD_BITS.EFFECT,
-      attribute: 0x04,
-      race: 0x1,
-      level: 4,
-      attack: 1900,
-      defense: 1200
-    },
-    doc: {
-      entityKind: 'card',
-      key: 'ego:ember_berserker',
-      character: '',
-      skillSpeed: 'rule',
-      relicRarity: 'epic',
-      slots: [
-        {
-          id: 's1',
-          trigger: 'on_battle_destroy',
-          hardOncePerTurn: false,
-          oncePerDuel: false,
-          everyNTriggers: 1,
-          conditions: [],
-          costs: [],
-          actions: [
-            { id: 'a1', kind: 'draw', amount: 1, player: 'self' },
-            { id: 'a2', kind: 'boost_atk', amount: 600, player: 'self', flag: true }
-          ]
-        }
-      ],
-      stamps: [
-        {
-          id: 'st1',
-          key: 'stamp:berserk_800',
-          name: '狂战刻印',
-          badge: '🔥 ATK+800',
-          attackDelta: 800,
-          defenseDelta: 0,
-          levelDelta: 0,
-          keywords: ['pierce']
-        },
-        {
-          id: 'st2',
-          key: 'stamp:twin_strike',
-          name: '疾风连斩',
-          badge: '⚔ 二连击',
-          attackDelta: 0,
-          defenseDelta: 200,
-          levelDelta: 0,
-          keywords: ['extra_attack']
         }
       ]
     }
@@ -347,14 +293,12 @@ export const COMPOSER_TEMPLATES: ComposerTemplatePreset[] = [
       key: 'ego:skill_destiny_conjure',
       character: '海马 / 传奇决斗者',
       skillSpeed: 'rule',
-      relicRarity: 'legendary',
       slots: [
         {
           id: 'sk_open',
           trigger: 'skill_opening',
           hardOncePerTurn: false,
           oncePerDuel: true,
-          everyNTriggers: 1,
           conditions: [],
           costs: [],
           actions: [{ id: 'ao1', kind: 'recover', amount: 1000, player: 'self' }]
@@ -364,7 +308,6 @@ export const COMPOSER_TEMPLATES: ComposerTemplatePreset[] = [
           trigger: 'skill_main',
           hardOncePerTurn: true,
           oncePerDuel: true,
-          everyNTriggers: 1,
           conditions: [{ id: 'sc1', kind: 'lp_deficit', amount: 2000, player: 'self' }],
           costs: [{ id: 'sco1', kind: 'discard_hand', amount: 1, player: 'self' }],
           actions: [
@@ -376,62 +319,27 @@ export const COMPOSER_TEMPLATES: ComposerTemplatePreset[] = [
               zone: 'hand',
               cardCode: 89631139,
               cardName: '青眼白龙'
-            },
-            {
-              id: 'sa2',
-              kind: 'apply_stamp',
-              amount: 500,
-              player: 'self',
-              zone: 'hand',
-              stampName: '苍穹龙威(ATK+500)'
             }
           ]
         }
-      ],
-      stamps: []
-    }
-  },
-  {
-    id: 'relic_star_watch',
-    title: '肉鸽圣遗物 · 星界魔导怀表',
-    tag: 'Ego肉鸽圣遗物',
-    cardPatch: {
-      name: '星界魔导怀表',
-      type: CARD_BITS.SPELL | CARD_BITS.EQUIP,
-      attribute: 0,
-      race: 0,
-      level: 0,
-      attack: 0,
-      defense: 0
-    },
-    doc: {
-      entityKind: 'relic',
-      key: 'ego:relic_astral_watch',
-      character: '',
-      skillSpeed: 'rule',
-      relicRarity: 'legendary',
-      slots: [
-        {
-          id: 'rl1',
-          trigger: 'on_spsummon',
-          hardOncePerTurn: true,
-          oncePerDuel: false,
-          everyNTriggers: 2,
-          conditions: [],
-          costs: [],
-          actions: [
-            { id: 'ra1', kind: 'draw', amount: 1, player: 'self' },
-            { id: 'ra2', kind: 'recover', amount: 500, player: 'self' }
-          ]
-        }
-      ],
-      stamps: []
+      ]
     }
   }
 ];
 
 export function createDefaultComposerDoc(): EgoComposerDocumentState {
   return JSON.parse(JSON.stringify(COMPOSER_TEMPLATES[0].doc));
+}
+
+export function switchComposerEntity(
+  doc: EgoComposerDocumentState,
+  entityKind: EgoComposerEntityKind
+): EgoComposerDocumentState {
+  if (entityKind === doc.entityKind) return doc;
+
+  // 所有效果槽都要切换到新类型的触发时机，保留用户编辑的条件、代价和动作。
+  const trigger = entityKind === 'skill' ? 'skill_main' : 'on_spsummon';
+  return { ...doc, entityKind, slots: doc.slots.map((slot) => ({ ...slot, trigger })) };
 }
 
 const CIRCLED_NUMS = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧'];
@@ -547,8 +455,6 @@ function describeActionCn(a: EgoComposerActionSpec): string {
       return `给这张卡放置${Math.max(1, a.amount)}个魔力指示物`;
     case 'conjure_card':
       return `从决斗外印制1张「${a.cardName || `#${a.cardCode || 89631139}`}」置入自己${describeZoneCn(a.zone || 'hand')}`;
-    case 'apply_stamp':
-      return `给自己${describeZoneCn(a.zone || 'hand')}的1张卡永久加盖肉鸽印记【${a.stampName || `强化+${a.amount}`}】`;
   }
 }
 
@@ -682,7 +588,6 @@ function emitConditionGuard(c: EgoComposerConditionSpec, isEra: boolean): string
 }
 
 function emitActionLines(a: EgoComposerActionSpec, isEra: boolean): string[] {
-  const pExpr = a.player === 'opponent' ? '1-tp' : 'tp';
   const ind = isEra ? '    ' : '\t';
   switch (a.kind) {
     case 'pay_lp':
@@ -706,12 +611,15 @@ function emitActionLines(a: EgoComposerActionSpec, isEra: boolean): string[] {
     case 'send_self_grave':
       return [isEra ? `${ind}Duel.SendtoGrave(e.GetHandler(), REASON_COST)` : `${ind}Duel.SendtoGrave(e:GetHandler(),REASON_COST)`];
     case 'draw':
-      if (a.player === 'both') {
-        return isEra
-          ? [`${ind}Duel.Draw(tp, ${a.amount}, REASON_EFFECT)`, `${ind}Duel.Draw(1 - tp, ${a.amount}, REASON_EFFECT)`]
-          : [`${ind}Duel.Draw(tp,${a.amount},REASON_EFFECT)`, `${ind}Duel.Draw(1-tp,${a.amount},REASON_EFFECT)`];
-      }
-      return [isEra ? `${ind}Duel.Draw(${pExpr}, ${a.amount}, REASON_EFFECT)` : `${ind}Duel.Draw(${pExpr},${a.amount},REASON_EFFECT)`];
+    case 'damage':
+    case 'recover': {
+      const method = { draw: 'Draw', damage: 'Damage', recover: 'Recover' }[a.kind];
+      const targets = a.player === 'both' ? ['tp', '1-tp'] : [a.player === 'opponent' ? '1-tp' : 'tp'];
+      const amount = Math.max(a.kind === 'draw' ? 1 : 0, a.amount);
+      return targets.map((p) => isEra
+        ? `${ind}Duel.${method}(${p}, ${amount}, REASON_EFFECT)`
+        : `${ind}Duel.${method}(${p},${amount},REASON_EFFECT)`);
+    }
     case 'search_deck':
       return isEra
         ? [
@@ -792,10 +700,6 @@ function emitActionLines(a: EgoComposerActionSpec, isEra: boolean): string[] {
             `${ind}end`
           ];
     }
-    case 'damage':
-      return [isEra ? `${ind}Duel.Damage(${pExpr}, ${a.amount}, REASON_EFFECT)` : `${ind}Duel.Damage(${pExpr},${a.amount},REASON_EFFECT)`];
-    case 'recover':
-      return [isEra ? `${ind}Duel.Recover(${pExpr}, ${a.amount}, REASON_EFFECT)` : `${ind}Duel.Recover(${pExpr},${a.amount},REASON_EFFECT)`];
     case 'negate_chain':
       return isEra
         ? [
@@ -846,10 +750,6 @@ function emitActionLines(a: EgoComposerActionSpec, isEra: boolean): string[] {
             `${ind}Duel.SendtoHand(conjured,tp,REASON_RULE)`
           ];
     }
-    case 'apply_stamp':
-      return isEra
-        ? [`${ind}// EgoOcg 单卡实例肉鸽改造印记: ${a.stampName || `ATK+${a.amount}`} (仅作用于目标单卡实例，不污染同名卡)`]
-        : [`${ind}-- EgoOcg 单卡实例肉鸽改造印记: ${a.stampName || `ATK+${a.amount}`}`];
   }
 }
 
@@ -857,11 +757,26 @@ export function compileComposerOutputs(
   card: EditableDiyCard,
   doc: EgoComposerDocumentState
 ): CompiledComposerOutputs {
+  // 避免旧版或外部蓝图被默认为标准卡牌，产生与实际效果不符的脚本。
+  if (doc.entityKind !== 'card' && doc.entityKind !== 'skill') {
+    throw new Error('蓝图仅支持标准卡牌和技能。');
+  }
+  for (const slot of doc.slots) {
+    if (!TRIGGER_CATALOG.some((t) => t.value === slot.trigger && t.forKinds.includes(doc.entityKind))) {
+      throw new Error('蓝图包含当前类型不支持的触发时机。');
+    }
+    if (slot.actions.some((a) => !ACTION_CATALOG.some((entry) => entry.kind === a.kind))
+      || slot.costs.some((a) => !COST_CATALOG.some((entry) => entry.kind === a.kind))
+      || slot.conditions.some((c) => !CONDITION_CATALOG.some((entry) => entry.kind === c.kind))) {
+      throw new Error('蓝图包含不支持的条件、代价或动作。');
+    }
+  }
+
   const cardId = Number(card.id) || 99000001;
   const safeName = (card.name || '未命名造物').trim();
   const safeKey = (doc.key || `ego:card_${cardId}`).trim();
 
-  // 1. 合成中文 PSCT / 技能 / 圣遗物描述与提示串
+  // 1. 合成中文 PSCT / 技能描述与提示串
   let synthesizedDesc = '';
   const hintStrings: string[] = [];
 
@@ -886,18 +801,6 @@ export function compileComposerOutputs(
         );
         hintStrings.push(ops.slice(0, 18) || '发动技能');
       }
-    }
-    synthesizedDesc = lines.join('\n');
-  } else if (doc.entityKind === 'relic') {
-    const rarityMap = { common: 'COMMON 普通', rare: 'RARE 稀有', epic: 'EPIC 史诗', legendary: 'LEGENDARY 传说' };
-    const lines: string[] = [`【肉鸽圣遗物｜${rarityMap[doc.relicRarity]}】`];
-    const s = doc.slots[0];
-    if (s) {
-      const trigLabel = TRIGGER_CATALOG.find((t) => t.value === s.trigger)?.label.replace(/\s*\(.*\)/, '') || '满足条件';
-      const freq = s.everyNTriggers > 1 ? `每累计 ${s.everyNTriggers} 次` : '每次';
-      const hopt = s.hardOncePerTurn ? '（1回合最多1次）' : '';
-      const ops = s.actions.map(describeActionCn).join('，');
-      lines.push(`●${freq}【${trigLabel}】${hopt}自动触发：${ops || '获得圣遗物增益'}。`);
     }
     synthesizedDesc = lines.join('\n');
   } else {
@@ -942,41 +845,26 @@ export function compileComposerOutputs(
       lines.push(head);
       hintStrings.push((ops[0] || `效果${num}`).slice(0, 18));
     });
-
-    for (const st of doc.stamps) {
-      const mods: string[] = [];
-      if (st.attackDelta) mods.push(`ATK${st.attackDelta > 0 ? '+' : ''}${st.attackDelta}`);
-      if (st.defenseDelta) mods.push(`DEF${st.defenseDelta > 0 ? '+' : ''}${st.defenseDelta}`);
-      if (st.levelDelta) mods.push(`星级${st.levelDelta > 0 ? '+' : ''}${st.levelDelta}`);
-      for (const kw of st.keywords) {
-        const kwMeta = KEYWORD_OPTIONS.find((k) => k.value === kw);
-        if (kwMeta) mods.push(kwMeta.label);
-      }
-      lines.push(`【肉鸽刻印·${st.name}】${mods.join(' · ') || '实例强化'}`);
-    }
     synthesizedDesc = lines.join('\n');
   }
 
   // 2. 生成隔离目录 ego/*.erc 配置
   const ercPath = doc.entityKind === 'card'
-    ? `data/c${cardId}`
-    : `${doc.entityKind}s/${safeKey.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+    ? `ego/data/c${cardId}.erc`
+    : `ego/skills/${safeKey.replace(/[^a-zA-Z0-9_-]/g, '_')}.erc`;
   const ercLines = [
-    `// 保存路径: ego/${ercPath}.erc`,
+    `// 保存路径: ${ercPath}`,
     `${doc.entityKind}(${JSON.stringify(safeKey)})`,
     `    set_name(${JSON.stringify(safeName)})`
   ];
   if (doc.entityKind === 'skill') {
     ercLines.push(`    set_speed(${JSON.stringify(doc.skillSpeed)})`);
     if (doc.character.trim()) ercLines.push(`    set_character(${JSON.stringify(doc.character.trim())})`);
-    ercLines.push('    set_max_uses_per_turn(1)', '    set_max_uses_per_duel(1)');
-  } else if (doc.entityKind === 'relic') {
-    const s0 = doc.slots[0];
-    ercLines.push(
-      `    set_rarity(${JSON.stringify(doc.relicRarity)})`,
-      `    set_trigger(${JSON.stringify(s0?.trigger || 'turn_end')})`,
-      `    set_every_n(${Math.max(1, s0?.everyNTriggers || 1)})`
-    );
+    // 与 EgoComposerDocument.CompileSkillDefinition 一致，开场动作不占用主动技能次数。
+    const activeSlots = doc.slots.filter((slot) => slot.trigger === 'skill_main');
+    const maxTurn = activeSlots.every((slot) => slot.hardOncePerTurn || slot.oncePerDuel) ? 1 : 0;
+    const maxDuel = activeSlots.some((slot) => slot.oncePerDuel) ? 1 : 0;
+    ercLines.push(`    set_max_uses_per_turn(${maxTurn})`, `    set_max_uses_per_duel(${maxDuel})`);
   } else {
     const kind = card.type & CARD_BITS.SPELL ? 'spell' : card.type & CARD_BITS.TRAP ? 'trap' : 'monster';
     ercLines.push(
@@ -1101,9 +989,7 @@ export function compileComposerOutputs(
       name: safeName,
       character: doc.character || undefined,
       skillSpeed: doc.skillSpeed,
-      relicRarity: doc.relicRarity,
-      slots: doc.slots,
-      stamps: doc.stamps
+      slots: doc.slots
     },
     null,
     2
@@ -1114,6 +1000,7 @@ export function compileComposerOutputs(
     hintStrings,
     ersSource: ersLines.join('\n') + '\n',
     ercSource,
+    ercPath,
     edoLuaSource: buildLua(true),
     ygoLuaSource: buildLua(false),
     composerJson

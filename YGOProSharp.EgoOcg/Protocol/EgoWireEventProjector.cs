@@ -18,7 +18,8 @@ public sealed class EgoWireEventProjector(EgoMessageBuffer buffer)
                 buffer.WriteNewTurn(e.TurnPlayer);
                 break;
 
-            case EgoPhaseChangedEvent e:
+            // 战斗步骤及战斗阶段结束仍是内部阶段，用于触发和重置效果。
+            case EgoPhaseChangedEvent e when e.Phase is not (DuelPhase.BattleStep or DuelPhase.Battle):
                 buffer.WriteNewPhase(e.Phase);
                 break;
 
@@ -39,7 +40,11 @@ public sealed class EgoWireEventProjector(EgoMessageBuffer buffer)
                 break;
 
             case EgoCardMovedEvent e:
-                buffer.WriteMove(e.Card, e.PreviousInfoLocation, e.CurrentInfoLocation, e.Reason);
+                buffer.WriteMove(e.Card, e.PreviousInfoLocation, e.CurrentInfoLocation, e.Reason, e.FirstInBatch);
+                break;
+
+            case EgoDeckReorderedEvent e:
+                buffer.WriteDeckReorder(e);
                 break;
 
             case EgoPositionChangedEvent e:
@@ -50,8 +55,13 @@ public sealed class EgoWireEventProjector(EgoMessageBuffer buffer)
                 buffer.WriteSet(e.Card);
                 break;
 
-            case EgoCardSummonedEvent e:
+            case EgoSummonAnnouncedEvent e:
                 buffer.WriteSummoning(e.SummonMessage, e.Card);
+                break;
+
+            case EgoCardSummonedEvent e:
+                if (!e.AlreadyAnnounced)
+                    buffer.WriteSummoning(e.SummonMessage, e.Card);
                 buffer.WriteEmpty(e.SummonMessage switch
                 {
                     GameMessage.SpSummoning => GameMessage.SpSummoned,
@@ -64,7 +74,7 @@ public sealed class EgoWireEventProjector(EgoMessageBuffer buffer)
                 switch (e.Kind)
                 {
                     case EgoLpChangeKind.Damage:
-                        buffer.WriteDamage(e.Player, e.Amount);
+                        buffer.WriteDamage(e.Player, e.Amount, e.Reason);
                         break;
                     case EgoLpChangeKind.Recover:
                         buffer.WriteRecover(e.Player, e.Amount);
@@ -80,7 +90,6 @@ public sealed class EgoWireEventProjector(EgoMessageBuffer buffer)
 
             case EgoChainLinkAddedEvent e:
                 buffer.WriteChaining(e.Link);
-                buffer.WriteChainByte(GameMessage.Chained, (byte)e.Link.ChainNumber);
                 break;
 
             case EgoChainStepEvent e:
@@ -149,10 +158,6 @@ public sealed class EgoWireEventProjector(EgoMessageBuffer buffer)
                 // 200 = HINT_SKILL（向旧客户端平滑降级为技能发动提示，不破坏标准线协议帧）
                 buffer.WriteHint(200, e.Player, e.WireHintCode);
                 break;
-
-            case EgoRelicTriggeredEvent e:
-                buffer.WriteHint(200, e.Player, e.WireHintCode);
-                break;
         }
     }
 
@@ -169,15 +174,15 @@ public sealed class EgoWireEventProjector(EgoMessageBuffer buffer)
                 break;
 
             case EgoChainPrompt chain:
-                buffer.WriteSelectChain(chain.Player, chain.Candidates);
+                buffer.WriteSelectChain(chain);
                 break;
 
             case EgoTributePrompt tribute:
                 buffer.WriteSelectTribute(
                     tribute.Player,
-                    cancelable: true,
-                    min: (byte)tribute.RequiredCount,
-                    max: (byte)tribute.RequiredCount,
+                    cancelable: tribute.Cancelable,
+                    min: tribute.RequiredCount,
+                    max: tribute.MaximumCount,
                     tribute.Candidates);
                 break;
 
@@ -208,14 +213,26 @@ public sealed class EgoWireEventProjector(EgoMessageBuffer buffer)
                 break;
             }
 
+            case EgoAnnounceCardPrompt declaration:
+                buffer.WriteAnnounceCard(declaration.Player, declaration.Opcodes);
+                break;
+
+            case EgoSortCardPrompt sort:
+                buffer.WriteSortCard(sort.Player, sort.Candidates);
+                break;
+
             case EgoCardSelectPrompt selectCard:
                 buffer.WriteSelectCard(
                     selectCard.Player,
                     selectCard.Cancelable,
-                    (byte)selectCard.MinCount,
-                    (byte)selectCard.MaxCount,
+                    selectCard.MinCount,
+                    selectCard.MaxCount,
                     selectCard.Candidates,
                     GameMessage.SelectCard);
+                break;
+
+            case EgoYesNoPrompt { EffectCard: { } card } effect:
+                buffer.WriteSelectEffectYesNo(effect.Player, card, effect.Description);
                 break;
 
             case EgoYesNoPrompt yesNo:
@@ -223,18 +240,18 @@ public sealed class EgoWireEventProjector(EgoMessageBuffer buffer)
                 break;
 
             case EgoOptionPrompt option:
-                uint[] descs = new uint[option.Options.Count];
+                ulong[] descs = new ulong[option.Options.Count];
                 for (int i = 0; i < descs.Length; i++)
                 {
-                    descs[i] = uint.TryParse(option.Options[i], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out uint rawDesc)
+                    descs[i] = ulong.TryParse(option.Options[i], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out ulong rawDesc)
                         ? rawDesc
                         : (uint)(i + 1);
                 }
-                buffer.WriteSelectOption(option.Player, descs);
+                buffer.WriteSelectOption64(option.Player, descs);
                 break;
 
             case EgoPositionPrompt pos:
-                buffer.WriteSelectPosition(pos.Player, pos.Card.Code, pos.AllowedPositions);
+                buffer.WriteSelectPosition(pos.Player, pos.Card, pos.AllowedPositions);
                 break;
 
             case EgoPlacePrompt place:

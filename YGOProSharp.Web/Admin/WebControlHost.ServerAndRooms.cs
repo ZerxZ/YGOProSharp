@@ -93,7 +93,7 @@ public sealed partial class WebControlHost
             roomCount = srv.RoomCount,
             wsSubscribers = _eventHub.SubscriberCount,
             catalogVersion = srv.ReloadableCards.CatalogVersion,
-            banlistCount = BanlistManager.Banlists.Count,
+            banlistCount = srv.Banlists.Count,
             presetDeckCount = srv.PresetDecks.Count,
             diyPackageCount = diyPackages.Count,
             enabledDiyPackageCount = diyPackages.Count(static p => p.Enabled),
@@ -160,7 +160,7 @@ public sealed partial class WebControlHost
         return Results.Ok(new
         {
             rooms = sanitized,
-            banlists = BanlistManager.Banlists.Select(static (b, idx) => new { index = idx, b.Name, b.WhitelistOnly }).ToArray(),
+            banlists = _serverHost.Server.Banlists.Select(static (b, idx) => new { index = idx, b.Name, b.WhitelistOnly }).ToArray(),
             availableBotDecks = _options.AvailableBotDecksProvider?.Invoke() ?? []
         });
     }

@@ -27,10 +27,11 @@ namespace YGOProSharp.Server
         public AddonsManager? Addons { get; private set; }
         public Game? Game { get; private set; }
         public bool IsMultiRoom => _options.EnableMultiRoom;
-        public ServerOptions Options => _options;
+        public ServerOptions Options => _catalog?.Options ?? _options;
         public ICardRepository CardRepository => _cardRepository;
         public ReloadableCardRepository ReloadableCards => _reloadableCards;
-        public PresetDeckPool PresetDecks => _presetDecks;
+        public PresetDeckPool PresetDecks => _catalog?.Options.PresetDeckPool ?? _presetDecks;
+        public IReadOnlyList<Banlist> Banlists => _catalog?.Banlists ?? _initialBanlists;
         public RoomPasswordParser PasswordParser => _passwordParser;
         public bool IsMaintenanceMode { get; private set; }
         public string MaintenanceReason { get; private set; } = string.Empty;
@@ -63,11 +64,13 @@ namespace YGOProSharp.Server
         private readonly ILogger<CoreServer> _logger;
         private readonly ICardRepository _cardRepository;
         private readonly ReloadableCardRepository _reloadableCards;
+        private readonly ServerAssetCatalog? _catalog;
+        private readonly IReadOnlyList<Banlist> _initialBanlists;
         private readonly PresetDeckPool _presetDecks;
         private readonly ServerOptions _options;
         private readonly RoomPasswordParser _passwordParser;
         private readonly IDisposable? _ownedResource;
-        private readonly Func<ServerReloadResult>? _reloadCallback;
+        private readonly Func<CoreServer, ServerReloadResult>? _reloadCallback;
         private readonly object _clientsLock = new();
         private readonly List<YGOClient> _clients = new();
         private readonly List<YGOClient> _tickClients = new();
@@ -76,6 +79,7 @@ namespace YGOProSharp.Server
         private readonly object _tickSyncRoot = new();
         private readonly object _roomsLock = new();
         private readonly Dictionary<string, ManagedRoom> _rooms = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<Game, ManagedRoom> _endedRooms = new(ReferenceEqualityComparer.Instance);
         private int _roomSequence;
 
         private bool _closePending;
@@ -113,7 +117,7 @@ namespace YGOProSharp.Server
             ICardRepository? cardRepository,
             ServerOptions? options,
             IDisposable? ownedResource,
-            Func<ServerReloadResult>? reloadCallback = null)
+            Func<CoreServer, ServerReloadResult>? reloadCallback = null)
         {
             _duelFactory = duelFactory;
             _logger = AppLog.CreateLogger<CoreServer>();
@@ -121,6 +125,8 @@ namespace YGOProSharp.Server
             ICardRepository baseRepo = cardRepository ?? EmptyCardRepository.Instance;
             _reloadableCards = baseRepo as ReloadableCardRepository ?? new ReloadableCardRepository(baseRepo);
             _cardRepository = _reloadableCards;
+            _catalog = _reloadableCards as ServerAssetCatalog;
+            _initialBanlists = _catalog is null ? BanlistManager.Banlists.ToArray() : [];
             _presetDecks = _options.PresetDeckPool ?? new PresetDeckPool();
             _passwordParser = _options.RoomPasswordParser ?? RoomPasswordParser.Default;
             _ownedResource = ownedResource;
@@ -168,10 +174,10 @@ namespace YGOProSharp.Server
         public ServerReloadResult ReloadAssets()
         {
             if (_reloadCallback is not null)
-                return _reloadCallback();
+                return _reloadCallback(this);
 
             long version = _reloadableCards.Reload(_reloadableCards.Current);
-            return new ServerReloadResult(version, 1, 0, BanlistManager.Banlists.Count, _presetDecks.Count);
+            return new ServerReloadResult(version, 1, 0, Banlists.Count, PresetDecks.Count);
         }
 
         /// <summary>
@@ -197,7 +203,7 @@ namespace YGOProSharp.Server
                 Game created;
                 lock (_roomsLock)
                 {
-                    if (_rooms.TryGetValue(trimmed, out ManagedRoom? existing) && !existing.PendingRemoval && existing.Game.State != GameState.End)
+                    if (FindActiveRoom(trimmed) is not null)
                         return false;
 
                     if (_rooms.Count >= Math.Max(1, _options.MaxRooms))
@@ -317,8 +323,9 @@ namespace YGOProSharp.Server
                 ManagedRoom[] roomsSnapshot;
                 lock (_roomsLock)
                 {
-                    roomsSnapshot = _rooms.Values.ToArray();
+                    roomsSnapshot = [.. _rooms.Values, .. _endedRooms.Values];
                     _rooms.Clear();
+                    _endedRooms.Clear();
                 }
 
                 for (int i = 0; i < roomsSnapshot.Length; i++)
@@ -506,7 +513,7 @@ namespace YGOProSharp.Server
 
             lock (_roomsLock)
             {
-                if (_rooms.TryGetValue(roomKey, out ManagedRoom? existing) && !existing.PendingRemoval && existing.Game.State != GameState.End)
+                if (FindActiveRoom(roomKey) is { } existing)
                 {
                     return existing.Game;
                 }
@@ -573,7 +580,7 @@ namespace YGOProSharp.Server
             Game createdGame;
             lock (_roomsLock)
             {
-                if (_rooms.TryGetValue(roomKey, out ManagedRoom? existing) && !existing.PendingRemoval && existing.Game.State != GameState.End)
+                if (FindActiveRoom(roomKey) is { } existing)
                 {
                     return existing.Game;
                 }
@@ -600,6 +607,18 @@ namespace YGOProSharp.Server
 
         public void CloseGameRoom(Game room) => CloseRoom(room);
 
+        // 调用方持有 _roomsLock。房名可立即复用，待回收资源则归属于原来的 Game 实例。
+        private ManagedRoom? FindActiveRoom(string key)
+        {
+            if (!_rooms.TryGetValue(key, out var existing))
+                return null;
+            if (existing.Game.State != GameState.End)
+                return existing;
+            _rooms.Remove(key);
+            _endedRooms.Add(existing.Game, existing);
+            return null;
+        }
+
         internal void CloseRoom(Game room)
         {
             lock (_tickSyncRoot)
@@ -615,18 +634,15 @@ namespace YGOProSharp.Server
                 {
                     if (_rooms.TryGetValue(room.RoomName, out ManagedRoom? existing) && ReferenceEquals(existing.Game, room))
                     {
-                        existing.PendingRemoval = true;
                         _rooms.Remove(room.RoomName);
                         removed = existing;
                     }
+                    else
+                        _endedRooms.Remove(room, out removed);
                 }
 
                 if (removed is null)
-                {
-                    DisconnectRoomMembers(room);
-                    room.Stop();
                     return;
-                }
 
                 DisconnectRoomMembers(room);
                 removed.Game.Stop();
@@ -646,8 +662,16 @@ namespace YGOProSharp.Server
             }
             toDisconnect.AddRange(room.Observers);
 
-            for (int i = 0; i < toDisconnect.Count; i++)
-                toDisconnect[i].Disconnect();
+            foreach (Player player in toDisconnect)
+            {
+                if (room.State == GameState.End)
+                    _ = player.DisconnectAfterFlushAsync(Player.SendDrainTimeout);
+                else
+                {
+                    player.TryLeaveRoom();
+                    player.Disconnect();
+                }
+            }
         }
 
         internal void OnRoomEnded(Game room)
@@ -655,13 +679,17 @@ namespace YGOProSharp.Server
             if (!_options.EnableMultiRoom)
             {
                 StopDelayed();
+                DisconnectRoomMembers(room);
                 return;
             }
 
             lock (_roomsLock)
             {
                 if (_rooms.TryGetValue(room.RoomName, out ManagedRoom? existing) && ReferenceEquals(existing.Game, room))
-                    existing.PendingRemoval = true;
+                {
+                    _rooms.Remove(room.RoomName);
+                    _endedRooms.Add(room, existing);
+                }
             }
         }
 
@@ -746,12 +774,9 @@ namespace YGOProSharp.Server
             ManagedRoom[] snapshot;
             lock (_roomsLock)
             {
-                if (_rooms.Count == 0)
-                    return;
                 snapshot = _rooms.Values.ToArray();
             }
 
-            List<ManagedRoom>? toRemove = null;
             for (int i = 0; i < snapshot.Length; i++)
             {
                 ManagedRoom room = snapshot[i];
@@ -762,7 +787,6 @@ namespace YGOProSharp.Server
                 catch (Exception ex)
                 {
                     _logger.LogError(ex, "Managed room '{RoomName}' faulted during tick; isolating and closing room.", room.Game.RoomName);
-                    room.PendingRemoval = true;
                     try
                     {
                         room.Game.EndDuel(true);
@@ -770,38 +794,19 @@ namespace YGOProSharp.Server
                     catch
                     {
                     }
-                }
-
-                if (room.PendingRemoval || room.Game.State == GameState.End)
-                {
-                    toRemove ??= new List<ManagedRoom>();
-                    toRemove.Add(room);
+                    OnRoomEnded(room.Game);
                 }
             }
 
-            if (toRemove is null)
-                return;
-
-            for (int i = 0; i < toRemove.Count; i++)
+            Game[] ended;
+            lock (_roomsLock)
             {
-                ManagedRoom room = toRemove[i];
-                bool removed;
-                lock (_roomsLock)
-                {
-                    removed = _rooms.TryGetValue(room.Game.RoomName, out ManagedRoom? current) &&
-                              ReferenceEquals(current, room) &&
-                              _rooms.Remove(room.Game.RoomName);
-                }
-
-                if (removed)
-                {
-                    DisconnectRoomMembers(room.Game);
-                    room.Game.Stop();
-                    room.Addons.Dispose();
-                    OnRoomRemoved?.Invoke(room.Game);
-                    _logger.LogInformation("Cleaned up ended room '{RoomName}'. ActiveRooms={RoomCount}.", room.Game.RoomName, RoomCount);
-                }
+                if (_endedRooms.Count == 0)
+                    return;
+                ended = _endedRooms.Keys.ToArray();
             }
+            foreach (Game game in ended)
+                CloseRoom(game);
         }
 
         private ManagedRoom CreateManagedRoom(string roomKey, GameOptions roomOptions)
@@ -873,7 +878,6 @@ namespace YGOProSharp.Server
         {
             public Game Game { get; }
             public AddonsManager Addons { get; }
-            public bool PendingRemoval { get; set; }
 
             public ManagedRoom(Game game, AddonsManager addons)
             {

@@ -21,6 +21,7 @@ public interface IEgoScriptCallbackBinder
     Func<EgoEffect, EgoEffect, bool>? BindImmuneFilter(object callable) => null;
     Func<EgoEffect, int, int, bool>? BindChainLimit(object callable) => null;
     bool EvaluateCustomPredicate(object callable, ReadOnlySpan<object?> args) => false;
+    void RefreshCardCode(EgoCard card) { }
 }
 
 /// <summary>
@@ -196,13 +197,13 @@ public sealed partial class EgoLuaBridge(EgoDuel duel)
         if (value is null)
             return default!;
 
-        if (typeof(T) == typeof(int))
+        if (typeof(T) == typeof(int) || typeof(T) == typeof(int?))
             return (T)(object)ToInt32Unchecked(value);
-        if (typeof(T) == typeof(uint))
+        if (typeof(T) == typeof(uint) || typeof(T) == typeof(uint?))
             return (T)(object)ToUInt32Unchecked(value);
-        if (typeof(T) == typeof(long))
+        if (typeof(T) == typeof(long) || typeof(T) == typeof(long?))
             return (T)(object)ToInt64Unchecked(value);
-        if (typeof(T) == typeof(ulong))
+        if (typeof(T) == typeof(ulong) || typeof(T) == typeof(ulong?))
             return (T)(object)ToUInt64Unchecked(value);
         if (typeof(T) == typeof(byte))
             return (T)(object)unchecked((byte)ToInt64Unchecked(value));

@@ -20,12 +20,12 @@ public sealed record EgoErcLoadResult(
 
 /// <summary>
 /// 基于真实 <c>EraScript</c>（<c>HostTypeCatalog.RegisterConfigKind</c>）的 <c>.erc</c> 声明式数据加载器。
-/// 支持卡片、系列、卡组、规则、禁限表、技能与圣遗物配置，
+/// 支持卡片、系列、卡组、规则、禁限表与技能配置，
 /// 继承 <c>defaults(...)</c> / <c>extends(...)</c> / <c>#assert</c> 静态校验与多语言提取。
 /// </summary>
 public static class EgoErcLoader
 {
-    public static readonly string[] RegisteredConfigKinds = ["card", "archetype", "deck", "ruleset", "banlist", "skill", "relic"];
+    public static readonly string[] RegisteredConfigKinds = ["card", "archetype", "deck", "ruleset", "banlist", "skill"];
 
     public static bool IsAvailable =>
 #if EGOCG_HAS_ERASCRIPT
@@ -61,7 +61,6 @@ public static class EgoErcLoader
         List<EgoRulesetManifest> rulesets = [];
         List<EgoBanlistManifest> banlists = [];
         List<EgoSkillManifest> skills = [];
-        List<EgoRelicManifest> relics = [];
 
         foreach (EraEngineConfigRecord rec in engine.Configs)
         {
@@ -90,9 +89,6 @@ public static class EgoErcLoader
                 case "skill":
                     skills.Add(ReadSkill(rec.Key, fields));
                     break;
-                case "relic":
-                    relics.Add(ReadRelic(rec.Key, fields));
-                    break;
             }
         }
 
@@ -103,8 +99,7 @@ public static class EgoErcLoader
             Decks = decks,
             Rulesets = rulesets,
             Banlists = banlists,
-            Skills = skills,
-            Relics = relics
+            Skills = skills
         };
         return new EgoErcLoadResult(true, bundle, diagnostics);
 #else
@@ -320,17 +315,6 @@ public static class EgoErcLoader
         Description = GetString(f, "desc") ?? GetString(f, "description"),
         MaxUsesPerTurn = GetInt(f, "max_uses_per_turn", 1),
         MaxUsesPerDuel = GetInt(f, "max_uses_per_duel", 1)
-    };
-
-    private static EgoRelicManifest ReadRelic(string key, Dictionary<string, object?> f) => new()
-    {
-        Key = key,
-        Name = GetString(f, "name") ?? key,
-        Rarity = GetString(f, "rarity") ?? "rare",
-        Trigger = GetString(f, "trigger") ?? "turn_end",
-        EveryN = Math.Max(1, GetInt(f, "every_n", 1)),
-        Script = GetString(f, "script"),
-        Description = GetString(f, "desc") ?? GetString(f, "description")
     };
 
     private static EgoCardKind ParseCardKind(string? raw) => raw?.Trim().ToLowerInvariant() switch

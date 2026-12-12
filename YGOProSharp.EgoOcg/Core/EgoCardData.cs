@@ -13,6 +13,9 @@ public sealed class EgoCardData
     public ushort[] SetCodes { get; set; } = [];
     public uint Type { get; set; }
     public uint Level { get; set; }
+    /// <summary>KCG 以有符号 32 位读取等级，保留与经典卡库相同的原始位。</summary>
+    public int SignedLevel { get => unchecked((int)Level); set => Level = unchecked((uint)value); }
+    public uint Ot { get; set; }
     public uint Attribute { get; set; }
     public EgoRace Race { get; set; }
     public int Attack { get; set; }
@@ -21,6 +24,13 @@ public sealed class EgoCardData
     public uint RScale { get; set; }
     public uint LinkMarker { get; set; }
     public uint RuleCode { get; set; }
+    // KCG 实体卡信息。关联的场上卡片由运行时实例单独持有，不能写回静态卡库。
+    public uint PicCode { get; set; }
+    public uint RealCode { get; set; }
+    public uint RealAlias { get; set; }
+    public uint EffCode { get; set; }
+    public uint NameCode { get; set; }
+    public bool NReal { get; set; }
 
     /// <summary>
     /// 判断卡密与别名是否属于异画关系（规则同名卡差值 &gt;= 20 或特例 5405695 不属于异画，对齐 YGOPro / EDOPro）。
@@ -38,22 +48,36 @@ public sealed class EgoCardData
     /// </summary>
     public uint DuelCode => RuleCode != 0 ? RuleCode : (Alias != 0 ? Alias : Code);
 
-    public EgoCardData Clone() => new()
+    public EgoCardData Clone()
     {
-        Code = Code,
-        Alias = Alias,
-        SetCodes = SetCodes.Length == 0 ? [] : [.. SetCodes],
-        Type = Type,
-        Level = Level,
-        Attribute = Attribute,
-        Race = Race,
-        Attack = Attack,
-        Defense = Defense,
-        LScale = LScale,
-        RScale = RScale,
-        LinkMarker = LinkMarker,
-        RuleCode = RuleCode
-    };
+        EgoCardData copy = new();
+        copy.CopyFrom(this);
+        return copy;
+    }
+
+    internal void CopyFrom(EgoCardData source)
+    {
+        Code = source.Code;
+        Alias = source.Alias;
+        SetCodes = source.SetCodes.Length == 0 ? [] : [.. source.SetCodes];
+        Type = source.Type;
+        Level = source.Level;
+        Attribute = source.Attribute;
+        Race = source.Race;
+        Ot = source.Ot;
+        Attack = source.Attack;
+        Defense = source.Defense;
+        LScale = source.LScale;
+        RScale = source.RScale;
+        LinkMarker = source.LinkMarker;
+        RuleCode = source.RuleCode;
+        PicCode = source.PicCode;
+        RealCode = source.RealCode;
+        RealAlias = source.RealAlias;
+        EffCode = source.EffCode;
+        NameCode = source.NameCode;
+        NReal = source.NReal;
+    }
 
     public bool IsSetCode(uint targetSetCode)
     {

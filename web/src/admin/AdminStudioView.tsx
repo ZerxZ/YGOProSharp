@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo, useSyncExternalStore } from 'react';
 import {
   Alert,
   Button,
@@ -46,6 +46,7 @@ import {
   resolveCardFrameTheme
 } from '../diy/ygoCardTaxonomy';
 import { YgoCardVisualPreview } from '../diy/YgoCardVisualPreview';
+import { DiyStudioEditor, hasUnsavedChanges, isSaveShortcut } from '../diy/diyCardEditor';
 import { CardBaseStatsInspector, CardTextAndStringsInspector } from '../diy/YgoCardEditorInspector';
 import { EgoCompositionalBuilder } from '../diy/EgoCompositionalBuilder';
 import {
@@ -75,6 +76,7 @@ function createInitialDraft(id = 99000001): EditableDiyCard {
     ot: 4,
     alias: 0,
     setcodeHex: '0xa100',
+    categoryHex: '0x0',
     type: CARD_BITS.MONSTER | CARD_BITS.SYNCHRO | CARD_BITS.EFFECT,
     level: 8,
     lScale: 0,
@@ -108,20 +110,23 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
   const [packages, setPackages] = useState<any[]>([]);
   const [trash, setTrash] = useState<string[]>([]);
   const [conflicts, setConflicts] = useState<any>(null);
-  const [selectedPkgId, setSelectedPkgId] = useState('');
-  const [pkgCards, setPkgCards] = useState<any[]>([]);
+  const [editor] = useState(() => new DiyStudioEditor(apiFetch));
+  const studio = useSyncExternalStore(editor.subscribe, editor.snapshot);
+  const { packageId: selectedPkgId, draft, pending, revision, strings: stringsConfText } = studio;
+  const pkgCards = studio.cards ?? [];
+  const editingCard = draft?.card;
+  const luaScript = draft?.lua ?? '';
+  const savingCard = pending === 'save';
+  const setEditingCard = (card: EditableDiyCard) => editor.edit(revision, { card });
+  const setLuaScript = (lua: string) => editor.edit(revision, { lua });
+  const catalogSequence = useRef(0);
   const [cardFilter, setCardFilter] = useState('');
   const [explorerFilter, setExplorerFilter] = useState<ExplorerFilter>('all');
-  const [stringsConfText, setStringsConfText] = useState('');
   const [showStringsPanel, setShowStringsPanel] = useState(false);
 
-  const [editingCard, setEditingCard] = useState<EditableDiyCard>(() => createInitialDraft(99000001));
-  const [luaScript, setLuaScript] = useState<string>(() => generateSmartLuaTemplate(createInitialDraft(99000001)));
-  const [hasCardImage, setHasCardImage] = useState(false);
   const [imgCacheBust, setImgCacheBust] = useState(0);
   const [sandboxResult, setSandboxResult] = useState<any>(null);
   const [sandboxRunning, setSandboxRunning] = useState(false);
-  const [savingCard, setSavingCard] = useState(false);
 
   const [proposals, setProposals] = useState<any[]>([]);
   const [reviewComment, setReviewComment] = useState('');
@@ -148,21 +153,8 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
   const [explorerModalReport, setExplorerModalReport] = useState<YpkInspectionReport | null>(null);
   const [explorerModalResolver, setExplorerModalResolver] = useState<YpkEntryResolver | null>(null);
 
-  const loadPackageCards = useCallback(
-    async (pkgId: string) => {
-      if (!pkgId || !hasPerm(user, 'diy:view')) return;
-      try {
-        const res = await apiFetch(`/api/v1/diy/packages/${encodeURIComponent(pkgId)}/cards`);
-        setPkgCards(res.cards || []);
-        setStringsConfText(res.stringsConf?.rawContent || '');
-      } catch (err) {
-        notify(err instanceof Error ? err.message : '读取包内卡片失败', 'err');
-      }
-    },
-    [user, notify]
-  );
-
   const loadAll = useCallback(async () => {
+    const sequence = ++catalogSequence.current;
     try {
       if (hasPerm(user, 'diy:view')) {
         const [d, cf, pr] = await Promise.all([
@@ -170,155 +162,129 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
           apiFetch('/api/v1/diy/conflicts'),
           apiFetch('/api/v1/diy/proposals?limit=50')
         ]);
-        setPackages(d.packages || []);
+        if (sequence !== catalogSequence.current) return;
+        const available = d.packages || [];
+        setPackages(available);
         setTrash(d.trash || []);
         setConflicts(cf);
         setProposals(pr.proposals || []);
-        const activePkg = selectedPkgId || (d.packages?.length ? d.packages[0].manifest.id : '');
-        if (activePkg) {
-          if (activePkg !== selectedPkgId) setSelectedPkgId(activePkg);
-          await loadPackageCards(activePkg);
-        }
+        const current = editor.snapshot();
+        if (!current.pending && !available.some((p: any) => p.manifest.id === current.packageId))
+          editor.selectPackage(available[0]?.manifest.id ?? '');
+        await editor.refreshCards();
       }
       if (hasPerm(user, 'deck_pool:view')) {
         const p = await apiFetch('/api/v1/decks/pool');
-        setPoolDecks(p.decks || []);
+        if (sequence === catalogSequence.current) setPoolDecks(p.decks || []);
       }
     } catch (err) {
-      notify(err instanceof Error ? err.message : '加载工作台资源失败', 'err');
+      if (sequence === catalogSequence.current)
+        notify(err instanceof Error ? err.message : '加载工作台资源失败', 'err');
     }
-  }, [user, notify, selectedPkgId, loadPackageCards]);
+  }, [user, notify, editor]);
 
   useEffect(() => {
     loadAll();
+    return () => { catalogSequence.current++; };
   }, [loadAll]);
 
-  const selectCardForEdit = async (pkgId: string, cardId: number) => {
+  useLayoutEffect(() => {
+    setComposerDoc(createDefaultComposerDoc());
+    setEgoOverlay(null);
+    setInspectorTab('stats');
+    setSandboxResult(null);
+    setSandboxRunning(false);
+    setMobilePane(editor.snapshot().draft || editor.snapshot().loadingCard ? 'editor' : 'explorer');
+  }, [editor, revision]);
+
+  useEffect(() => {
+    if (!hasUnsavedChanges(studio, true)) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [studio]);
+
+  const canLeave = (includeStrings: boolean) =>
+    !pending && (!hasUnsavedChanges(studio, includeStrings) ||
+      window.confirm(`工作包 ${selectedPkgId} 有未保存的修改。是否放弃这些修改？`));
+
+  const switchPackage = async (id: string) => {
+    if (id === selectedPkgId || !canLeave(true)) return;
+    editor.selectPackage(id);
+    setShowStringsPanel(false);
+    setCardFilter('');
+    setExplorerFilter('all');
     try {
-      const res = await apiFetch(`/api/v1/diy/packages/${encodeURIComponent(pkgId)}/cards/${cardId}`);
-      const c = res.detail.card;
-      const loaded: EditableDiyCard = {
-        id: Number(c.id),
-        ot: Number(c.ot ?? 4),
-        alias: Number(c.alias ?? 0),
-        setcodeHex: '0x' + BigInt(c.setcode || 0).toString(16),
-        type: Number(c.type ?? 0x21),
-        level: Number(c.level ?? 4),
-        lScale: Number(c.lScale ?? 0),
-        rScale: Number(c.rScale ?? 0),
-        race: Number(c.race ?? 1),
-        attribute: Number(c.attribute ?? 0x20),
-        attack: Number(c.attack ?? 0),
-        defense: Number(c.defense ?? 0),
-        linkMarker: Number(c.linkMarker ?? 0),
-        name: String(c.name || ''),
-        desc: String(c.desc || ''),
-        strings: Array.isArray(c.strings) ? c.strings : []
-      };
-      setEditingCard(loaded);
-      setLuaScript(res.detail.scriptContent || generateSmartLuaTemplate(loaded));
-      setHasCardImage(Boolean(res.detail.hasImage));
-      setSandboxResult(null);
-      setMobilePane('editor');
+      await editor.refreshCards();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '读取包内卡片失败', 'err');
+    }
+  };
+
+  const selectCardForEdit = async (cardId: number) => {
+    if (!canLeave(false)) return;
+    try {
+      await editor.selectCard(studio, cardId);
     } catch (err) {
       notify(err instanceof Error ? err.message : '加载卡片详情失败', 'err');
     }
   };
 
   const startNewCardDraft = () => {
-    const nextId = pkgCards.length > 0 ? Math.max(...pkgCards.map((x: any) => Number(x.card.id))) + 1 : 99000001;
-    const draft = createInitialDraft(nextId);
-    draft.name = `新 DIY 卡 #${nextId}`;
-    setEditingCard(draft);
-    setLuaScript(generateSmartLuaTemplate(draft));
-    setHasCardImage(false);
-    setSandboxResult(null);
-    setInspectorTab('stats');
-    setMobilePane('editor');
+    if (!canLeave(false)) return;
+    const nextId = pkgCards.length ? Math.max(...pkgCards.map(x => x.card.id)) + 1 : 99000001;
+    const card = createInitialDraft(nextId);
+    card.name = `新 DIY 卡 #${nextId}`;
+    editor.newCard(studio, card, generateSmartLuaTemplate(card));
   };
 
   const cloneCurrentCard = () => {
-    const nextId =
-      pkgCards.length > 0
-        ? Math.max(...pkgCards.map((x: any) => Number(x.card.id)), Number(editingCard.id)) + 1
-        : Number(editingCard.id) + 1;
-    const cloned: EditableDiyCard = {
-      ...editingCard,
-      id: nextId,
-      name: `${editingCard.name} (副本)`
-    };
-    setEditingCard(cloned);
-    setHasCardImage(false);
-    setSandboxResult(null);
-    notify(`已克隆为新卡密 #${nextId}，修改后点击保存即可入库`);
+    if (!editingCard || pending) return;
+    const id = Math.max(...pkgCards.map(x => x.card.id), editingCard.id) + 1;
+    editor.newCard(studio, { ...editingCard, id, name: `${editingCard.name} (副本)` }, luaScript);
+    notify(`已克隆为新卡密 #${id}，修改后点击保存即可入库`);
   };
 
-  const saveCardDirect = useCallback(
-    async (autoReload: boolean) => {
-      if (!selectedPkgId) {
-        notify('请先在上方选择或新建一个受管 DIY 包', 'err');
-        setShowNewPkgForm(true);
-        return;
-      }
-      setSavingCard(true);
-      try {
-        const res = await apiFetch(
-          `/api/v1/diy/packages/${encodeURIComponent(selectedPkgId)}/cards/${Number(editingCard.id)}`,
-          {
-            method: 'PUT',
-            body: JSON.stringify({
-              card: {
-                ...editingCard,
-                id: Number(editingCard.id)
-              },
-              luaScript,
-              autoReload
-            })
-          }
-        );
-        notify(
-          res.reload
-            ? `已保存 ${editingCard.name} (#${editingCard.id}) 并热重载至 Catalog v${res.reload.catalogVersion}`
-            : `已通过 Working Copy 原子保存 ${editingCard.name} (#${editingCard.id})`
-        );
-        await loadAll();
-      } catch (err) {
-        notify(err instanceof Error ? err.message : '保存失败', 'err');
-      } finally {
-        setSavingCard(false);
-      }
-    },
-    [selectedPkgId, editingCard, luaScript, notify, loadAll]
-  );
+  const saveCardDirect = async (autoReload: boolean) => {
+    if (!editingCard) return;
+    try {
+      const result = await editor.write(studio, 'save', { autoReload });
+      if (!result) return;
+      notify(result.warning ?? `已保存至 ${selectedPkgId} · ${editingCard.name} (#${editingCard.id})` +
+        (result.reload ? `，已热重载至 Catalog v${result.reload.catalogVersion}` : ''));
+      await loadAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '保存失败', 'err');
+    }
+  };
 
-  useEffect(() => {
+  const saveStringsConf = async () => {
+    try {
+      if (await editor.write(studio, 'strings')) notify(`已保存 ${selectedPkgId} 的 strings.conf`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '保存 strings.conf 失败', 'err');
+    }
+  };
+
+  useLayoutEffect(() => {
     if (workspace !== 'workbench' || !hasPerm(user, 'diy:edit')) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        saveCardDirect(true);
-      }
+      if (!isSaveShortcut(e) || e.defaultPrevented) return;
+      e.preventDefault();
+      if (e.repeat || e.isComposing || pending || explorerModalReport || showNewPkgForm || showYpkImporter) return;
+      if (e.target instanceof Element && e.target.closest('[data-strings-conf]')) void saveStringsConf();
+      else if (draft) void saveCardDirect(true);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [workspace, user, saveCardDirect]);
+  });
 
   const submitAsProposal = async () => {
-    if (!selectedPkgId) {
-      notify('请先选择目标 DIY 包', 'err');
-      return;
-    }
     try {
-      await apiFetch('/api/v1/diy/proposals', {
-        method: 'POST',
-        body: JSON.stringify({
-          packageId: selectedPkgId,
-          title: `新增/修改卡片 ${editingCard.name} (#${editingCard.id})`,
-          payload: {
-            cards: [{ card: { ...editingCard, id: Number(editingCard.id) }, luaScript }]
-          }
-        })
-      });
+      if (!await editor.write(studio, 'proposal')) return;
       notify('已提交至提案审批中心');
       setWorkspace('proposals');
       await loadAll();
@@ -328,12 +294,13 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
   };
 
   const deleteCurrentCard = async () => {
-    if (!selectedPkgId || !editingCard.id) return;
+    if (!draft?.original || pending || !window.confirm(
+      `确定从工作包 ${selectedPkgId}${draft.sourceCdb ? ' / ' + draft.sourceCdb : ''} 删除「${draft.original.name}」(#${draft.original.id})` +
+      ((draft.sourceCount ?? 1) > 1 ? '？其他库的同卡密记录将重新生效，保留共用脚本和卡图。' : '及其脚本和卡图？')
+    )) return;
     try {
-      await apiFetch(`/api/v1/diy/packages/${encodeURIComponent(selectedPkgId)}/cards/${Number(editingCard.id)}`, {
-        method: 'DELETE'
-      });
-      notify(`已从包 ${selectedPkgId} 移除卡片 #${editingCard.id}`);
+      if (!await editor.write(studio, 'delete')) return;
+      notify(`已从包 ${selectedPkgId} 移除卡片 #${draft.original.id}`);
       await loadAll();
     } catch (err) {
       notify(err instanceof Error ? err.message : '删除失败', 'err');
@@ -341,16 +308,14 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
   };
 
   const runSandbox = async () => {
+    if (!editingCard) return;
     setSandboxRunning(true);
     try {
       const res = await apiFetch('/api/v1/diy/sandbox-test', {
         method: 'POST',
-        body: JSON.stringify({
-          card: { ...editingCard, id: Number(editingCard.id) },
-          luaScript,
-          testExecuteFirstActivation: true
-        })
+        body: JSON.stringify({ card: editingCard, luaScript, testExecuteFirstActivation: true })
       });
+      if (editor.snapshot().draft !== draft) return;
       setSandboxResult(res.result);
       if (res.result.success) {
         notify(`ocgcore 沙盒预检通过 (${res.result.elapsedMs} ms)`);
@@ -358,87 +323,75 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
         notify('沙盒检测到脚本错误或安全违规，请查看下方诊断台', 'err');
       }
     } catch (err) {
-      notify(err instanceof Error ? err.message : '沙盒运行失败', 'err');
+      if (editor.snapshot().draft === draft) notify(err instanceof Error ? err.message : '沙盒运行失败', 'err');
     } finally {
-      setSandboxRunning(false);
+      if (editor.snapshot().revision === revision) setSandboxRunning(false);
     }
   };
 
   const uploadCardArtwork = async (files: FileList | null) => {
-    if (!files?.length) return;
-    if (!selectedPkgId) {
-      notify('请先选择或创建一个 DIY 包后再上传卡图', 'err');
-      return;
-    }
-    const fd = new FormData();
-    fd.append('image', files[0]);
+    if (!files?.length || !editingCard) return;
     try {
-      await apiFetch(
-        `/api/v1/diy/packages/${encodeURIComponent(selectedPkgId)}/cards/${Number(editingCard.id)}/image`,
-        {
-          method: 'POST',
-          body: fd
-        }
-      );
-      setHasCardImage(true);
+      if (!await editor.write(studio, 'image', { image: files[0] })) return;
       setImgCacheBust((n) => n + 1);
-      notify(`卡图已保存至 pics/${editingCard.id}`);
-      await loadPackageCards(selectedPkgId);
+      notify(`卡图已保存至 ${selectedPkgId}/pics/${editingCard.id}`);
+      await editor.refreshCards();
     } catch (err) {
       notify(err instanceof Error ? err.message : '卡图上传失败', 'err');
     }
   };
 
-  const saveStringsConf = async () => {
-    if (!selectedPkgId) return;
+  const replacePackage = async (request: () => Promise<string>) => {
+    if (!canLeave(true)) return;
     try {
-      await apiFetch(`/api/v1/diy/packages/${encodeURIComponent(selectedPkgId)}/strings`, {
-        method: 'PUT',
-        body: JSON.stringify({ content: stringsConfText })
-      });
-      notify('strings.conf 字段配置已原子保存');
+      await editor.replacePackage(studio, request);
+      await loadAll();
     } catch (err) {
-      notify(err instanceof Error ? err.message : '保存 strings.conf 失败', 'err');
+      notify(err instanceof Error ? err.message : '更新工作包失败', 'err');
     }
   };
 
   const reviewProposal = async (proposalId: string, approve: boolean) => {
-    try {
+    const review = async () => {
       const res = await apiFetch(`/api/v1/diy/proposals/${proposalId}/review`, {
         method: 'POST',
         body: JSON.stringify({ approve, comment: reviewComment })
       });
       setReviewComment('');
       notify(res.message || (approve ? '提案已批准并热重载生效' : '提案已驳回'));
+      return selectedPkgId;
+    };
+    if (approve && proposals.some(p => p.id === proposalId && p.packageId === selectedPkgId))
+      return replacePackage(review);
+    try {
+      await review();
       await loadAll();
     } catch (err) {
       notify(err instanceof Error ? err.message : '审批失败', 'err');
     }
   };
 
-  const createPackage = async (e: React.FormEvent) => {
+  const createPackage = (e: React.FormEvent) => {
     e.preventDefault();
-    try {
+    void replacePackage(async () => {
+      const id = newPkgId.trim();
       await apiFetch('/api/v1/diy/packages', {
         method: 'POST',
-        body: JSON.stringify({ id: newPkgId.trim(), name: newPkgName.trim() || newPkgId.trim() })
+        body: JSON.stringify({ id, name: newPkgName.trim() || id })
       });
-      setSelectedPkgId(newPkgId.trim());
       setNewPkgId('');
       setNewPkgName('');
       setShowNewPkgForm(false);
       notify('受管 DIY 包创建成功');
-      loadAll();
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '创建包失败', 'err');
-    }
+      return id;
+    });
   };
 
-  const uploadFiles = async (files: FileList | null) => {
+  const uploadFiles = (files: FileList | null) => {
     if (!files || files.length === 0 || !selectedPkgId) return;
     const fd = new FormData();
     Array.from(files).forEach((f) => fd.append('files', f));
-    try {
+    void replacePackage(async () => {
       const res = await apiFetch(`/api/v1/diy/packages/${encodeURIComponent(selectedPkgId)}/upload`, {
         method: 'POST',
         body: fd
@@ -448,10 +401,8 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
       } else {
         notify(`成功导入 ${res.savedFiles.length} 项资源至 ${selectedPkgId}`);
       }
-      loadAll();
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '上传失败', 'err');
-    }
+      return selectedPkgId;
+    });
   };
 
   const previewYpkBeforeImport = async (files: FileList | null) => {
@@ -483,7 +434,7 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
   const confirmImportPreviewedYpk = async () => {
     if (!ypkPreviewToken) return;
     setYpkImporting(true);
-    try {
+    await replacePackage(async () => {
       const res = await apiFetch('/api/v1/diy/packages/import-ypk', {
         method: 'POST',
         body: JSON.stringify({
@@ -495,7 +446,6 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
         })
       });
       const r = res.importResult;
-      setSelectedPkgId(res.packageId);
       setYpkTargetId('');
       setYpkTargetName('');
       setYpkPreviewToken(null);
@@ -506,13 +456,9 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
           res.reload ? `（已热重载至 Catalog v${res.reload.catalogVersion}）` : ''
         }`
       );
-      await loadAll();
-      await loadPackageCards(res.packageId);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '导入 .ypk 失败', 'err');
-    } finally {
-      setYpkImporting(false);
-    }
+      return res.packageId;
+    });
+    setYpkImporting(false);
   };
 
   const openInstalledPkgInspector = async (pkgId: string) => {
@@ -591,7 +537,7 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
     [ypkPreviewToken]
   );
   const currentArtworkUrl =
-    selectedPkgId && hasCardImage
+    selectedPkgId && draft?.hasImage && editingCard
       ? `/api/v1/diy/packages/${encodeURIComponent(selectedPkgId)}/cards/${Number(editingCard.id)}/image?v=${imgCacheBust}${
           editingCard.alias > 0 && editingCard.alias !== Number(editingCard.id) ? `&alias=${editingCard.alias}` : ''
         }`
@@ -682,10 +628,8 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
                 </span>
                 <select
                   value={selectedPkgId}
-                  onChange={(e) => {
-                    setSelectedPkgId(e.target.value);
-                    loadPackageCards(e.target.value);
-                  }}
+                  disabled={!!pending}
+                  onChange={(e) => void switchPackage(e.target.value)}
                   className="w-full sm:w-auto h-8 px-3 text-xs font-mono input-modern input-modern-indigo"
                 >
                   {packages.length === 0 && <option value="">-- 请先新建或导入 .ypk 扩展包 --</option>}
@@ -745,6 +689,7 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
                     <input
                       type="file"
                       multiple
+                      disabled={!!pending}
                       accept=".cdb,.lua,.ydk,.ypk,.zip,.conf"
                       className="hidden"
                       onChange={(e) => {
@@ -759,12 +704,14 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
                   <Button
                     size="sm"
                     variant="danger-soft"
-                    onPress={async () => {
-                      await apiFetch(`/api/v1/diy/packages/${encodeURIComponent(selectedPkgId)}`, { method: 'DELETE' });
-                      setSelectedPkgId('');
-                      setPkgCards([]);
-                      notify('包已安全移入 .trash 回收站，随时可恢复');
-                      loadAll();
+                    isDisabled={!!pending}
+                    onPress={() => {
+                      if (!window.confirm(`确定将工作包 ${selectedPkgId} 移入回收站？`)) return;
+                      void replacePackage(async () => {
+                        await apiFetch(`/api/v1/diy/packages/${encodeURIComponent(selectedPkgId)}`, { method: 'DELETE' });
+                        notify('包已安全移入 .trash 回收站，随时可恢复');
+                        return '';
+                      });
                     }}
                   >
                     卸载入回收站
@@ -792,7 +739,7 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
                     placeholder="中文显示名称 (如 星辉试作卡包)"
                     className="flex-1 min-w-44 text-xs"
                   />
-                  <Button type="submit" size="sm" variant="primary">
+                  <Button type="submit" size="sm" variant="primary" isDisabled={!!pending}>
                     立即创建
                   </Button>
                 </form>
@@ -895,7 +842,7 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
                         </span>
                         <Button
                           variant="primary"
-                          isDisabled={!ypkPreviewReport.isSafe}
+                          isDisabled={!!pending || !!ypkUploadProg || !ypkPreviewReport.isSafe}
                           isPending={ypkImporting}
                           onPress={confirmImportPreviewedYpk}
                           className="shrink-0"
@@ -992,7 +939,7 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
                   卡表目录 ({filteredPkgCards.length}/{pkgCards.length})
                 </span>
                 {hasPerm(user, 'diy:edit') && (
-                  <Button size="sm" variant="primary" className="h-7 px-2.5 text-xs" onPress={startNewCardDraft}>
+                  <Button size="sm" variant="primary" className="h-7 px-2.5 text-xs" isDisabled={!!pending || !studio.cards} onPress={startNewCardDraft}>
                     <Plus className="w-3.5 h-3.5" /> 新建单卡
                   </Button>
                 )}
@@ -1041,13 +988,13 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
                 {filteredPkgCards.map((item: any) => {
                   const c = item.card;
                   const fTheme = resolveCardFrameTheme(Number(c.type || 0));
-                  const isSelected = Number(editingCard.id) === Number(c.id);
+                  const isSelected = draft?.original?.id === c.id;
                   const isLink = (c.type & CARD_BITS.LINK) !== 0;
 
                   return (
                     <div
                       key={c.id}
-                      onClick={() => selectCardForEdit(selectedPkgId, c.id)}
+                      onClick={() => void selectCardForEdit(c.id)}
                       className={`p-2.5 rounded-lg border text-xs cursor-pointer transition ${
                         isSelected
                           ? 'bg-surface-secondary border-accent shadow-2xs'
@@ -1061,6 +1008,9 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
                         </div>
                         <span className="font-mono text-[10px] text-muted shrink-0">#{c.id}</span>
                       </div>
+                      {item.sourceCount > 1 && <div className="text-[10px] text-warning break-all">
+                        {item.sourceCdb} 生效 · 共 {item.sourceCount} 个同卡密记录
+                      </div>}
 
                       <div className="flex items-center justify-between gap-2 mt-1 text-[10px] text-muted">
                         <span className="truncate">
@@ -1100,8 +1050,8 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
                 )}
               </div>
 
-              {selectedPkgId && (
-                <div className="pt-2.5 border-t border-separator space-y-2">
+              {selectedPkgId && studio.cards && (
+                <div key={selectedPkgId} data-strings-conf className="pt-2.5 border-t border-separator space-y-2" inert={!!pending}>
                   <div className="flex items-center justify-between text-xs">
                     <button
                       type="button"
@@ -1119,7 +1069,7 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
                   {showStringsPanel && (
                     <CodeMirrorEditor
                       value={stringsConfText}
-                      onChange={setStringsConfText}
+                      onChange={(text) => editor.editStrings(revision, text)}
                       language="conf"
                       accent="indigo"
                       placeholder="!setname 0xa100 星辉"
@@ -1132,6 +1082,8 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
               )}
             </Card>
 
+            {editingCard && draft ? (
+            <React.Fragment key={revision}>
             {/* 中栏：实时实体卡面预览台 + 快捷保存底座 */}
             <div
               className={`lg:col-span-4 lg:sticky lg:top-4 space-y-3 ${
@@ -1145,11 +1097,16 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
                   </span>
                   <span className="text-[10px] text-muted">点击或拖拽上传卡图</span>
                 </div>
+                <div className="text-xs break-all" aria-live="polite">
+                  工作包 <strong>{draft.packageId}</strong> · {draft.original ? '' : '新卡 '}#{editingCard.id}
+                  {draft.sourceCdb && <span> · {draft.sourceCdb}</span>}
+                  {hasUnsavedChanges(studio, false) && <span className="text-warning"> · 未保存</span>}
+                </div>
 
                 <YgoCardVisualPreview
                   card={editingCard}
                   imageUrl={currentArtworkUrl}
-                  canUploadImage={Boolean(selectedPkgId && hasPerm(user, 'diy:edit'))}
+                  canUploadImage={!pending && hasPerm(user, 'diy:edit')}
                   onSelectImageFiles={uploadCardArtwork}
                   egoOverlay={inspectorTab === 'composer' ? egoOverlay : null}
                 />
@@ -1160,10 +1117,11 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
                       variant="primary"
                       fullWidth
                       isPending={savingCard}
+                      isDisabled={!!pending}
                       onPress={() => saveCardDirect(true)}
                     >
                       {savingCard ? <Spinner color="current" size="sm" /> : <Save className="w-4 h-4" />}
-                      <span>{savingCard ? '正在校验保存...' : '原子保存并热重载 (Ctrl+S)'}</span>
+                      <span>{savingCard ? '正在校验保存...' : '保存并热重载 (Ctrl+S)'}</span>
                     </Button>
 
                     <div className="grid grid-cols-4 gap-1.5">
@@ -1171,6 +1129,7 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
                         size="sm"
                         variant="secondary"
                         className="px-1 text-[11px]"
+                        isDisabled={!!pending}
                         onPress={() => saveCardDirect(false)}
                       >
                         仅存包内
@@ -1179,6 +1138,7 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
                         size="sm"
                         variant="secondary"
                         className="px-1 text-[11px] text-amber-300"
+                        isDisabled={!!pending}
                         onPress={submitAsProposal}
                       >
                         转交提案
@@ -1187,6 +1147,7 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
                         size="sm"
                         variant="secondary"
                         className="px-1 text-[11px]"
+                        isDisabled={!!pending}
                         onPress={cloneCurrentCard}
                       >
                         <CopyPlus className="w-3 h-3" /> 克隆
@@ -1195,6 +1156,7 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
                         size="sm"
                         variant="danger-soft"
                         className="px-1 text-[11px]"
+                        isDisabled={!!pending || !draft.original}
                         onPress={deleteCurrentCard}
                       >
                         <Trash2 className="w-3 h-3" /> 删除
@@ -1207,6 +1169,7 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
 
             {/* 右栏：结构化属性检视器 & CodeMirror Lua 引擎沙盒 */}
             <Card
+              inert={!!pending}
               className={`lg:col-span-5 rounded-xl p-4 space-y-4 ${
                 mobilePane === 'editor' ? 'flex flex-col' : 'hidden lg:flex lg:flex-col'
               }`}
@@ -1219,7 +1182,7 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
                 <Tabs.ListContainer>
                   <Tabs.List aria-label="单卡属性与脚本检视器" className="w-full">
                     <Tabs.Tab id="composer" className="flex-1 text-xs">
-                      ✦ 积木组合 / 技能肉鸽
+                      ✦ 效果组合 / 技能
                       <Tabs.Indicator />
                     </Tabs.Tab>
                     <Tabs.Tab id="stats" className="flex-1 text-xs">
@@ -1254,6 +1217,7 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
               {inspectorTab === 'stats' && (
                 <CardBaseStatsInspector
                   card={editingCard}
+                  lockCardId={!!draft.original}
                   onChange={setEditingCard}
                   stringsConfText={stringsConfText}
                   accent="indigo"
@@ -1271,6 +1235,9 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
 
               {inspectorTab === 'script' && (
                 <div className="space-y-3 text-xs">
+                  {!luaScript && <p className="text-muted">
+                    {draft.originalScript ? '保存后将删除该卡的脚本。' : '当前没有脚本。需要时可手动生成脚本骨架。'}
+                  </p>}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <Button
                       size="sm"
@@ -1352,13 +1319,25 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
                     variant="primary"
                     className="flex-1"
                     isPending={savingCard}
+                    isDisabled={!!pending}
                     onPress={() => saveCardDirect(true)}
                   >
-                    <Save className="w-3.5 h-3.5" /> 原子保存并热重载
+                    <Save className="w-3.5 h-3.5" /> 保存并热重载
                   </Button>
                 </div>
               )}
             </Card>
+            </React.Fragment>
+            ) : (
+              <Card className="lg:col-span-9 rounded-xl p-8 text-center text-sm text-muted" role="status">
+                {studio.loadingCard ? '正在加载卡片…' : selectedPkgId
+                  ? '从卡表打开一张卡，或新建单卡开始编辑。'
+                  : '请先新建或导入一个工作包。'}
+                {selectedPkgId && !studio.cards && (
+                  <Button size="sm" variant="secondary" className="mx-auto mt-3" onPress={loadAll}>重新加载卡表</Button>
+                )}
+              </Card>
+            )}
           </div>
         </>
       )}

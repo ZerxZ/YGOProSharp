@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace YGOProSharp.Web;
 
 // ==================== 管理后台与共享请求 DTO ====================
@@ -125,12 +127,41 @@ public sealed record DiyCardEntryDto(
     long? Category,
     string? Name,
     string? Desc,
-    string[]? Strings);
+    string[]? Strings)
+{
+    public string? CategoryHex { get; init; }
+
+    internal const string InvalidMaskMessage = "setcodeHex 和 categoryHex 必须是 1 至 16 位十六进制数，可带 0x 前缀。";
+
+    // 新客户端传十六进制，旧客户端仅传数字。显式提供的无效字符串不能回退为 0。
+    internal bool TryGetMasks(out long? setcode, out long? category)
+    {
+        setcode = Setcode;
+        category = Category;
+        return TryReadHex(SetcodeHex, ref setcode) && TryReadHex(CategoryHex, ref category);
+    }
+
+    private static bool TryReadHex(string? text, ref long? value)
+    {
+        if (text is null)
+            return true;
+
+        ReadOnlySpan<char> digits = text.AsSpan().Trim();
+        if (digits.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            digits = digits[2..];
+        if (digits.Length is < 1 or > 16 || digits.ContainsAnyExcept("0123456789abcdefABCDEF") ||
+            !ulong.TryParse(digits, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ulong bits))
+            return false;
+        value = unchecked((long)bits);
+        return true;
+    }
+}
 
 public sealed record UpsertDiyCardRequestDto(
     DiyCardEntryDto? Card,
     string? LuaScript,
-    bool? AutoReload);
+    bool? AutoReload,
+    string? SourceCdb = null);
 
 public sealed record SaveStringsConfDto(string? Content);
 
@@ -141,7 +172,8 @@ public sealed record SandboxTestCardRequestDto(
 
 public sealed record ProposedCardChangeDto(
     DiyCardEntryDto? Card,
-    string? LuaScript);
+    string? LuaScript,
+    string? SourceCdb = null);
 
 public sealed record ProposedScriptFileDto(
     string? FileName,

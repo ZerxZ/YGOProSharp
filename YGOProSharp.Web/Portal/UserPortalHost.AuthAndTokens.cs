@@ -33,7 +33,7 @@ public sealed partial class UserPortalHost
             catalogVersion = srv.ReloadableCards.CatalogVersion,
             presetDeckCount = srv.PresetDecks.Count,
             enabledDiyPackageCount = enabledDiy.Count,
-            banlists = BanlistManager.Banlists.Select(static (b, idx) => new { index = idx, b.Name, b.WhitelistOnly }).ToArray(),
+            banlists = srv.Banlists.Select(static (b, idx) => new { index = idx, b.Name, b.WhitelistOnly }).ToArray(),
             ruleGuides = new object[]
             {
                 new { prefix = "M#房间名", title = "三局两胜比赛 (Match)", desc = "标准 BO3 备牌局" },

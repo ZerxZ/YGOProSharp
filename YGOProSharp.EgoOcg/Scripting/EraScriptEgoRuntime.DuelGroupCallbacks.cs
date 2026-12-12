@@ -96,18 +96,21 @@ public sealed partial class EraScriptEgoRuntime
         object? filterVal,
         object? exVal,
         object?[] extraArgs,
-        bool requireTargetable)
+        bool requireTargetable,
+        int stopAfter = int.MaxValue)
     {
         EgoGroup all = _duel!.GetMatchingGroup(player, selfLoc, oppLoc);
         EgoGroup matched = new();
         foreach (EgoCard card in all)
         {
-            if (IsExcluded(card, exVal))
+            if (IsExcluded(card, exVal) || !EvalFilter(filterVal, card, extraArgs))
                 continue;
-            if (requireTargetable && !card.CanBeTargetedByEffect(_duel!.Chains.ActiveContextLink?.Effect, player))
+            if (requireTargetable && !card.CanBeTargetedByEffect(_duel.Chains.ReasonEffect,
+                    _duel.Chains.ActiveContextLink?.TriggerPlayer ?? player))
                 continue;
-            if (EvalFilter(filterVal, card, extraArgs))
-                matched.AddCard(card);
+            matched.AddCard(card);
+            if (matched.Count >= stopAfter)
+                break;
         }
         return matched;
     }
@@ -157,27 +160,23 @@ public sealed partial class EraScriptEgoRuntime
                     ctx.Get(0),
                     ctx.Get(4),
                     ctx.Slice(5),
-                    requireTargetable: false).GetFirst()));
+                    requireTargetable: false, stopAfter: 1).GetFirst()));
 
-            duelTbl["IsExistingMatchingCard"] = CreateLuaCallback(ctx =>
-                HostReturn.Single(CollectFiltered(
+            HostReturn Exists(HostCallContext ctx, bool requireTargetable)
+            {
+                int min = Math.Max(1, ctx.GetInt32(4, 1));
+                return HostReturn.Single(CollectFiltered(
                     ctx.GetInt32(1),
                     (CardLocation)ctx.GetInt32(2),
                     (CardLocation)ctx.GetInt32(3),
                     ctx.Get(0),
                     ctx.Get(5),
                     ctx.Slice(6),
-                    requireTargetable: false).Count >= Math.Max(1, ctx.GetInt32(4, 1))));
+                    requireTargetable, stopAfter: min).Count >= min);
+            }
 
-            duelTbl["IsExistingTarget"] = CreateLuaCallback(ctx =>
-                HostReturn.Single(CollectFiltered(
-                    ctx.GetInt32(1),
-                    (CardLocation)ctx.GetInt32(2),
-                    (CardLocation)ctx.GetInt32(3),
-                    ctx.Get(0),
-                    ctx.Get(5),
-                    ctx.Slice(6),
-                    requireTargetable: true).Count >= Math.Max(1, ctx.GetInt32(4, 1))));
+            duelTbl["IsExistingMatchingCard"] = CreateLuaCallback(ctx => Exists(ctx, false));
+            duelTbl["IsExistingTarget"] = CreateLuaCallback(ctx => Exists(ctx, true));
 
             duelTbl["GetTargetCount"] = CreateLuaCallback(ctx =>
                 HostReturn.Single((long)CollectFiltered(
@@ -189,81 +188,84 @@ public sealed partial class EraScriptEgoRuntime
                     ctx.Slice(5),
                     requireTargetable: true).Count));
 
-            duelTbl["SelectMatchingCard"] = CreateLuaCallback(ctx =>
+            HostReturn SelectMatching(HostCallContext ctx, bool selectTarget)
             {
-                int selPlayer = ctx.GetInt32(0);
+                int selPlayer = ctx.GetInt32(0, -1);
+                if ((uint)selPlayer > 1)
+                    return HostReturn.Zero;
                 int player = ctx.GetInt32(2, selPlayer);
                 int min = ctx.GetInt32(5, 1);
                 int max = ctx.GetInt32(6, min);
+                // EDO / KCG 在排除对象前插入可选的 cancelable；经典格式从第 8 个参数直接读排除对象。
+                int excluded = ctx.Get(7) is bool ? 8 : 7;
+                bool cancelable = ctx.Get(7) is true;
                 EgoGroup candidates = CollectFiltered(
                     player,
                     (CardLocation)ctx.GetInt32(3),
                     (CardLocation)ctx.GetInt32(4),
                     ctx.Get(1),
-                    ctx.Get(7),
-                    ctx.Slice(8),
-                    requireTargetable: false);
+                    ctx.Get(excluded),
+                    ctx.Slice(excluded + 1),
+                    requireTargetable: selectTarget);
                 List<EgoCard> pool = [.. candidates];
                 return ScheduleOrRunImmediate(ctx.IsYieldable, async ct =>
                 {
-                    IReadOnlyList<EgoCard> chosen = await _duel.SelectCardsAsync(selPlayer, pool, min, max, cancelable: false, null, ct);
-                    return HostReturn.Single(new EgoGroup(chosen));
-                });
-            });
-
-            duelTbl["SelectTarget"] = CreateLuaCallback(ctx =>
-            {
-                int selPlayer = ctx.GetInt32(0);
-                int player = ctx.GetInt32(2, selPlayer);
-                int min = ctx.GetInt32(5, 1);
-                int max = ctx.GetInt32(6, min);
-                EgoGroup candidates = CollectFiltered(
-                    player,
-                    (CardLocation)ctx.GetInt32(3),
-                    (CardLocation)ctx.GetInt32(4),
-                    ctx.Get(1),
-                    ctx.Get(7),
-                    ctx.Slice(8),
-                    requireTargetable: true);
-                List<EgoCard> pool = [.. candidates];
-                return ScheduleOrRunImmediate(ctx.IsYieldable, async ct =>
-                {
-                    IReadOnlyList<EgoCard> chosen = await _duel.SelectCardsAsync(selPlayer, pool, min, max, cancelable: false, null, ct);
-                    EgoGroup result = new(chosen);
-                    _duel.LuaBridge.DuelSetTargetCard(result);
+                    var chosen = await _duel.SelectCardsWithResultAsync(selPlayer, pool, min, max, cancelable, null, ct);
+                    if (chosen.Canceled)
+                        return HostReturn.Single(null);
+                    EgoGroup result = new(chosen.Cards);
+                    if (selectTarget)
+                        _duel.LuaBridge.DuelSetTargetCard(result);
                     return HostReturn.Single(result);
                 });
-            });
+            }
+
+            duelTbl["SelectMatchingCard"] = CreateLuaCallback(ctx => SelectMatching(ctx, false));
+            duelTbl["SelectTarget"] = CreateLuaCallback(ctx => SelectMatching(ctx, true));
 
             duelTbl["SelectYesNo"] = CreateLuaCallback(ctx =>
             {
-                int player = ctx.GetInt32(0);
-                uint desc = ctx.GetUInt32(1);
+                int player = ctx.GetInt32(0, -1);
+                if ((uint)player > 1)
+                    return HostReturn.Zero;
+                ulong desc = ctx.GetUInt64(1);
                 return ScheduleOrRunImmediate(ctx.IsYieldable, async ct =>
                     HostReturn.Single(await _duel.SelectYesNoAsync(player, $"desc:{desc}", desc, ct)));
             });
 
             duelTbl["SelectEffectYesNo"] = CreateLuaCallback(ctx =>
             {
-                int player = ctx.GetInt32(0);
-                uint desc = ctx.GetUInt32(2);
+                int player = ctx.GetInt32(0, -1);
+                if ((uint)player > 1 || ctx.Get(1) is not EgoCard effectCard)
+                    return HostReturn.Zero;
+                ulong desc = ctx.GetUInt64(2, 95);
                 return ScheduleOrRunImmediate(ctx.IsYieldable, async ct =>
-                    HostReturn.Single(await _duel.SelectYesNoAsync(player, $"effect_yn:{desc}", desc, ct)));
+                    HostReturn.Single(await _duel.SelectYesNoAsync(player, $"effect_yn:{desc}", desc, ct, effectCard)));
             });
 
             duelTbl["SelectOption"] = CreateLuaCallback(ctx =>
             {
-                int player = ctx.GetInt32(0);
+                int player = ctx.GetInt32(0, -1);
+                if ((uint)player > 1)
+                    return HostReturn.Zero;
+                bool showHint = ctx.Get(1) is not false;
+                int start = ctx.Get(1) is bool ? 2 : 1;
                 List<string> opts = [];
-                ForEachNumberInArgsOrTable(ctx, 1, ctx.Count - 1, v =>
-                    opts.Add(unchecked((uint)v).ToString(CultureInfo.InvariantCulture)));
+                ForEachNumberInArgsOrTable(ctx, start, ctx.Count - 1, v =>
+                    opts.Add(unchecked((ulong)v).ToString(CultureInfo.InvariantCulture)));
                 if (opts.Count == 0)
                 {
-                    for (int i = 1; i < ctx.Count; i++)
+                    for (int i = start; i < ctx.Count; i++)
                         opts.Add(ctx.GetString(i) ?? $"opt{i}");
                 }
                 return ScheduleOrRunImmediate(ctx.IsYieldable, async ct =>
-                    HostReturn.Single((long)await _duel.SelectOptionAsync(player, opts, null, ct)));
+                {
+                    int selected = await _duel.SelectOptionAsync(player, opts, null, ct);
+                    if (showHint && (uint)selected < (uint)opts.Count &&
+                        ulong.TryParse(opts[selected], CultureInfo.InvariantCulture, out ulong desc))
+                        _duel.Hint(4, player, desc);
+                    return HostReturn.Single((long)selected);
+                });
             });
 
             duelTbl["DiscardHand"] = CreateLuaCallback(ctx =>
@@ -407,58 +409,29 @@ public sealed partial class EraScriptEgoRuntime
                 return HostReturn.Zero;
             });
 
-            duelTbl["CheckSynchroMaterial"] = CreateLuaCallback(ctx =>
+            HostReturn SynchroMaterials(HostCallContext ctx, bool select, bool fixedTuner)
             {
-                if (ctx.Get(0) is not EgoCard sc)
-                    return HostReturn.Single(false);
-                int minc = Math.Max(1, ctx.GetInt32(3, 1));
-                int maxc = Math.Max(minc, ctx.GetInt32(4, 99));
-                uint targetLv = sc.GetLevel();
-                if (targetLv == 0)
-                    return HostReturn.Single(false);
-                EgoCard? smat = ctx.Get(5) as EgoCard;
-                List<EgoCard> pool = ctx.Get(6) is EgoGroup mg
-                    ? [.. mg]
-                    : [.. _duel.Players[sc.Controller].EnumerateMonsters().Where(static m => m.IsFaceUp && m.GetLevel() > 0 && !m.HasActiveEffect(EgoEffectCode.CannotBeSynchroMaterial))];
+                int cardArg = select ? 1 : 0;
+                var tuner = fixedTuner ? ctx.Get(cardArg + 1) as EgoCard : null;
+                if (ctx.Get(cardArg) is not EgoCard sc || (fixedTuner && tuner is null))
+                    return select ? HostReturn.Single(new EgoGroup()) : HostReturn.Single(false);
+                int player = select ? ctx.GetInt32(0) : sc.Controller;
+                int filter = cardArg + (fixedTuner ? 2 : 1);
+                var choices = _duel.LuaBridge.SynchroMaterialChoices(player, sc, tuner,
+                    ctx.Get(filter), ctx.Get(filter + 1), ctx.GetInt32(filter + 2, 1), ctx.GetInt32(filter + 3, 99),
+                    fixedTuner ? null : ctx.Get(cardArg + 5) as EgoCard, ctx.Get(cardArg + 6) as EgoGroup);
+                if (!select)
+                    return HostReturn.Single(choices.Count != 0);
+                if (choices.Count <= 1 || !ctx.IsYieldable)
+                    return HostReturn.Single(choices.FirstOrDefault() ?? new EgoGroup());
+                return ScheduleOrRunImmediate(ctx.IsYieldable, async ct =>
+                    HostReturn.Single(await _duel.ChooseSynchroMaterials(player, choices, ct)));
+            }
 
-                List<EgoCard> tuners = [.. pool.Where(m => m.IsType(CardType.Tuner) && EvalFilter(ctx.Get(1), m, []))];
-                List<EgoCard> nonTuners = [.. pool.Where(m => EvalFilter(ctx.Get(2), m, []))];
-
-                foreach (EgoCard t in tuners)
-                {
-                    int rem = (int)targetLv - (int)t.GetLevel();
-                    if (rem <= 0) continue;
-                    List<EgoCard> others = [.. nonTuners.Where(x => !ReferenceEquals(x, t))];
-                    if (smat is not null && !ReferenceEquals(smat, t))
-                    {
-                        if (!others.Contains(smat)) continue;
-                        int afterSmat = rem - (int)smat.GetLevel();
-                        if (afterSmat == 0 && minc <= 1) return HostReturn.Single(true);
-                        if (afterSmat > 0 && CanReachLevelSum([.. others.Where(x => !ReferenceEquals(x, smat))], 0, afterSmat, Math.Max(0, minc - 1), Math.Max(0, maxc - 1), 0))
-                            return HostReturn.Single(true);
-                        continue;
-                    }
-                    if (CanReachLevelSum(others, 0, rem, minc, maxc, 0))
-                        return HostReturn.Single(true);
-                }
-                return HostReturn.Single(false);
-            });
-
-            duelTbl["CheckTunerMaterial"] = CreateLuaCallback(ctx =>
-            {
-                if (ctx.Get(0) is not EgoCard sc || ctx.Get(1) is not EgoCard tuner)
-                    return HostReturn.Single(false);
-                int minc = Math.Max(1, ctx.GetInt32(4, 1));
-                int maxc = Math.Max(minc, ctx.GetInt32(5, 99));
-                int rem = (int)sc.GetLevel() - (int)tuner.GetLevel();
-                if (rem <= 0)
-                    return HostReturn.Single(false);
-                List<EgoCard> pool = ctx.Get(6) is EgoGroup mg
-                    ? [.. mg]
-                    : [.. _duel.Players[sc.Controller].EnumerateMonsters().Where(static m => m.IsFaceUp && m.GetLevel() > 0 && !m.HasActiveEffect(EgoEffectCode.CannotBeSynchroMaterial))];
-                List<EgoCard> others = [.. pool.Where(m => !ReferenceEquals(m, tuner) && EvalFilter(ctx.Get(3), m, []))];
-                return HostReturn.Single(CanReachLevelSum(others, 0, rem, minc, maxc, 0));
-            });
+            duelTbl["CheckSynchroMaterial"] = CreateLuaCallback(ctx => SynchroMaterials(ctx, false, false));
+            duelTbl["CheckTunerMaterial"] = CreateLuaCallback(ctx => SynchroMaterials(ctx, false, true));
+            duelTbl["SelectSynchroMaterial"] = CreateLuaCallback(ctx => SynchroMaterials(ctx, true, false));
+            duelTbl["SelectTunerMaterial"] = CreateLuaCallback(ctx => SynchroMaterials(ctx, true, true));
 
             duelTbl["CheckXyzMaterial"] = CreateLuaCallback(ctx =>
             {
@@ -473,79 +446,6 @@ public sealed partial class EraScriptEgoRuntime
                 return HostReturn.Single(matched >= minc);
             });
 
-            duelTbl["SelectSynchroMaterial"] = CreateLuaCallback(ctx =>
-            {
-                int player = ctx.GetInt32(0);
-                if (ctx.Get(1) is not EgoCard sc)
-                    return HostReturn.Single(new EgoGroup());
-                int minc = Math.Max(1, ctx.GetInt32(4, 1));
-                int maxc = Math.Max(minc, ctx.GetInt32(5, 99));
-                EgoCard? smat = ctx.Get(6) as EgoCard;
-                List<EgoCard> pool = ctx.Get(7) is EgoGroup mg
-                    ? [.. mg]
-                    : [.. _duel.Players[player].EnumerateMonsters().Where(static m => m.IsFaceUp && m.GetLevel() > 0 && !m.HasActiveEffect(EgoEffectCode.CannotBeSynchroMaterial))];
-
-                List<EgoCard> tuners = [.. pool.Where(m => m.IsType(CardType.Tuner) && EvalFilter(ctx.Get(2), m, []))];
-                List<EgoCard> nonTuners = [.. pool.Where(m => EvalFilter(ctx.Get(3), m, []))];
-                uint targetLv = sc.GetLevel();
-
-                List<EgoCard> validTuners = [];
-                foreach (EgoCard t in tuners)
-                {
-                    int rem = (int)targetLv - (int)t.GetLevel();
-                    if (rem <= 0) continue;
-                    List<EgoCard> others = [.. nonTuners.Where(x => !ReferenceEquals(x, t))];
-                    if (CanReachLevelSum(others, 0, rem, minc, maxc, 0))
-                        validTuners.Add(t);
-                }
-                if (validTuners.Count == 0)
-                    return HostReturn.Single(new EgoGroup());
-
-                return ScheduleOrRunImmediate(ctx.IsYieldable, async ct =>
-                {
-                    EgoCard chosenTuner = validTuners.Count == 1
-                        ? validTuners[0]
-                        : (await _duel.SelectCardsAsync(player, validTuners, 1, 1, cancelable: true, null, ct)).FirstOrDefault()!;
-                    if (chosenTuner is null)
-                        return HostReturn.Single(new EgoGroup());
-
-                    int rem = (int)targetLv - (int)chosenTuner.GetLevel();
-                    List<EgoCard> others = [.. nonTuners.Where(x => !ReferenceEquals(x, chosenTuner))];
-                    List<EgoCard> chosenNonTuners = [];
-                    if (smat is not null && !ReferenceEquals(smat, chosenTuner) && others.Contains(smat))
-                    {
-                        chosenNonTuners.Add(smat);
-                        rem -= (int)smat.GetLevel();
-                        others.Remove(smat);
-                    }
-                    if (rem > 0)
-                    {
-                        (int V1, int V2)[] lvVals = [.. others.Select(static c => ((int)c.GetLevel(), 0))];
-                        if (!TryFindSumEqualSubset([.. others], lvVals, 0, rem, Math.Max(1, minc - chosenNonTuners.Count), Math.Max(1, maxc - chosenNonTuners.Count), chosenNonTuners))
-                            return HostReturn.Single(new EgoGroup());
-                    }
-                    EgoGroup res = new([chosenTuner, .. chosenNonTuners]);
-                    return HostReturn.Single(res);
-                });
-            });
-
-            duelTbl["SelectTunerMaterial"] = CreateLuaCallback(ctx =>
-            {
-                int player = ctx.GetInt32(0);
-                if (ctx.Get(1) is not EgoCard sc || ctx.Get(2) is not EgoCard tuner)
-                    return HostReturn.Single(new EgoGroup());
-                int minc = Math.Max(1, ctx.GetInt32(5, 1));
-                int maxc = Math.Max(minc, ctx.GetInt32(6, minc));
-                int rem = (int)sc.GetLevel() - (int)tuner.GetLevel();
-                List<EgoCard> rawPool = ctx.Get(7) is EgoGroup mg ? [.. mg] : [.. _duel.LuaBridge.DuelGetSynchroMaterial(player)];
-                List<EgoCard> others = [.. rawPool.Where(c => !ReferenceEquals(c, tuner) && EvalFilter(ctx.Get(4), c, []))];
-                (int V1, int V2)[] lvVals = [.. others.Select(static c => ((int)c.GetLevel(), 0))];
-                List<EgoCard> solution = [];
-                if (rem <= 0 || !TryFindSumEqualSubset([.. others], lvVals, 0, rem, minc, maxc, solution))
-                    return HostReturn.Single(new EgoGroup());
-                EgoGroup res = new([tuner, .. solution]);
-                return HostReturn.Single(res);
-            });
 
             duelTbl["SelectXyzMaterial"] = CreateLuaCallback(ctx =>
             {
@@ -668,16 +568,19 @@ public sealed partial class EraScriptEgoRuntime
 
             duelTbl["SelectTribute"] = CreateLuaCallback(ctx =>
             {
-                int player = ctx.GetInt32(0);
-                EgoCard? target = ctx.Get(1) as EgoCard;
-                int min = Math.Max(0, ctx.GetInt32(2, 1));
-                int max = Math.Max(min, ctx.GetInt32(3, min));
-                EgoGroup poolGrp = ctx.Get(4) as EgoGroup ?? (target is not null ? _duel.GetTributeGroup(target) : new EgoGroup());
-                List<EgoCard> pool = [.. poolGrp];
-                if (pool.Count == 0 || max == 0)
+                int min = ctx.GetInt32(2, 1);
+                if (ctx.Get(1) is not EgoCard target ||
+                    _duel.PlanTributeSelection(ctx.GetInt32(0, -1), target, min, ctx.GetInt32(3, min),
+                        ctx.Get(4) as EgoGroup, ctx.GetInt32(5, -1), ctx.GetUInt32(6, 0x1F), ctx.GetBool(7)) is not { } prompt)
                     return HostReturn.Single(new EgoGroup());
-                return ScheduleOrRunImmediate(ctx.IsYieldable, async ct =>
-                    HostReturn.Single(new EgoGroup(await _duel.SelectCardsAsync(player, pool, Math.Min(min, pool.Count), Math.Min(max, pool.Count), cancelable: false, null, ct))));
+                if (!ctx.IsYieldable || !_duel.Interactions.HasActiveCoroutine)
+                    return HostReturn.Single(_duel.SelectTributesImmediately(prompt));
+                return ScheduleOrRunImmediate(true, async ct =>
+                {
+                    var answer = await _duel.Interactions.SuspendAsync(prompt, ct);
+                    return answer is EgoCardsSelectedAnswer { Canceled: false } selected
+                        ? HostReturn.Single(new EgoGroup(selected.Cards)) : HostReturn.Single(null);
+                });
             });
 
             duelTbl["SpecialSummon"] = CreateLuaCallback(ctx =>
@@ -895,11 +798,31 @@ public sealed partial class EraScriptEgoRuntime
 
             duelTbl["AnnounceCard"] = CreateLuaCallback(ctx =>
             {
-                int player = ctx.GetInt32(0);
-                EgoPlayerField pf = _duel.GetPlayerField(1 - player);
-                uint code = pf.MainDeck.FirstOrDefault()?.OriginalCode ?? _duel.GetPlayerField(player).MainDeck.FirstOrDefault()?.OriginalCode ?? 0U;
-                return HostReturn.Single((long)code);
+                int player = ctx.GetInt32(0, -1);
+                List<ulong> filter = [];
+                if (ctx.Count > 2 || ctx.Get(1) is LuaTable)
+                    ForEachNumberInArgsOrTable(ctx, 1, ctx.Count - 1, v => filter.Add(unchecked((ulong)v)));
+                else
+                    filter.AddRange([ctx.GetUInt32(1, EgoDeclaration.DefaultTypes), (ulong)EgoDeclareOpcode.Istype]);
+                if (!ctx.IsYieldable)
+                    return HostReturn.Single(0L);
+                return ScheduleOrRunImmediate(true, async ct =>
+                    HostReturn.Single((long)await _duel.AnnounceCardAsync(player, filter, ct)));
             });
+
+            LuaFunction SortDeck(bool bottom) => CreateLuaCallback(ctx =>
+            {
+                if (!ctx.IsYieldable)
+                    return HostReturn.Zero;
+                int player = ctx.GetInt32(0, -1), target = ctx.GetInt32(1, -1), count = ctx.GetInt32(2);
+                return ScheduleOrRunImmediate(true, async ct =>
+                {
+                    await _duel.SortDeckAsync(player, target, count, bottom, ct);
+                    return HostReturn.Zero;
+                });
+            });
+            duelTbl["SortDecktop"] = SortDeck(false);
+            duelTbl["SortDeckbottom"] = SortDeck(true);
 
             duelTbl["SelectCardsFromCodes"] = CreateLuaCallback(ctx =>
             {
@@ -907,31 +830,22 @@ public sealed partial class EraScriptEgoRuntime
                 if ((uint)player > 1U || ctx.Count < 6)
                     return HostReturn.Zero;
                 int min = Math.Max(0, ctx.GetInt32(1, 1));
-                int max = Math.Max(min, ctx.GetInt32(2, min));
+                int max = Math.Max(0, ctx.GetInt32(2, min));
                 bool cancelable = ctx.GetBool(3);
                 bool retIndex = ctx.GetBool(4);
-                List<(uint Code, int OneBasedIndex)> candidates = [];
-                ForEachNumberInArgsOrTable(ctx, 5, ctx.Count - 1, v => candidates.Add((unchecked((uint)v), candidates.Count + 1)));
+                List<uint> candidates = [];
+                ForEachNumberInArgsOrTable(ctx, 5, ctx.Count - 1, v => candidates.Add(unchecked((uint)v)));
                 if (candidates.Count == 0 || max == 0)
                     return cancelable ? HostReturn.Single(null) : HostReturn.Zero;
+                if (!ctx.IsYieldable && _duel.Interactions.HasActiveCoroutine)
+                    return HostReturn.Zero;
 
                 return ScheduleOrRunImmediate(ctx.IsYieldable, async ct =>
                 {
-                    int takeCount = Math.Clamp(min > 0 ? min : 1, 1, Math.Min(max, candidates.Count));
-                    List<(uint Code, int OneBasedIndex)> picked = new(takeCount);
-                    if (takeCount == 1 && candidates.Count > 1)
-                    {
-                        int optIdx = await _duel.SelectOptionAsync(player, [.. candidates.Select(static c => c.Code.ToString(CultureInfo.InvariantCulture))], null, ct);
-                        if (cancelable && optIdx < 0)
-                            return HostReturn.Single(null);
-                        picked.Add(candidates[Math.Clamp(optIdx, 0, candidates.Count - 1)]);
-                    }
-                    else
-                    {
-                        for (int i = 0; i < takeCount; i++)
-                            picked.Add(candidates[i]);
-                    }
-
+                    var selection = await _duel.SelectCodesAsync(player, candidates, min, max, cancelable, ct);
+                    if (selection.Canceled)
+                        return HostReturn.Single(null);
+                    var picked = selection.Cards;
                     object?[] rets = new object?[picked.Count];
                     lock (_luaSync)
                     {
@@ -941,7 +855,7 @@ public sealed partial class EraScriptEgoRuntime
                             {
                                 LuaTable pair = CreateLuaTable();
                                 pair[1] = (long)picked[i].Code;
-                                pair[2] = (long)picked[i].OneBasedIndex;
+                                pair[2] = (long)picked[i].CardId;
                                 rets[i] = pair;
                             }
                             else
@@ -1104,13 +1018,55 @@ public sealed partial class EraScriptEgoRuntime
                 return HostReturn.Pair((long)code, (long)p);
             });
 
-            duelTbl["GetCardSetcodeFromCode"] = CreateLuaCallback(ctx =>
+            // EDO 通过 INFO_FUNC_FROM_CODE 展开这组查询。查不到卡片时不压入任何返回值。
+            foreach (EgoCardDataField field in Enum.GetValues<EgoCardDataField>())
             {
-                if (ctx.Count < 1) return HostReturn.Zero;
-                EgoCardData? data = _duel.TryReadCardData(ctx.GetUInt32(0));
-                return data is null || data.Code == 0 || data.SetCodes.Length == 0
-                    ? HostReturn.Zero
-                    : HostReturn.Many([.. data.SetCodes.Select(static s => (object?)(long)s)]);
+                if (field == EgoCardDataField.Piccode)
+                    continue;
+                duelTbl[$"GetCard{field}FromCode"] = CreateLuaCallback(ctx =>
+                {
+                    if (_bridge?.ResolveCardData(ctx.GetUInt32(0)) is not { } data)
+                        return HostReturn.Zero;
+                    return field == EgoCardDataField.Setcode
+                        ? HostReturn.Many([.. data.SetCodes.Select(static s => (object?)(long)s)])
+                        : HostReturn.Single(EgoLuaBridge.ReadCardField(data, field));
+                });
+            }
+
+            duelTbl["ReadCard"] = CreateLuaCallback(ctx =>
+            {
+                if (ctx.Count < 2 || _bridge?.ResolveCardData(ctx.Get(0)) is not { } data)
+                    return HostReturn.Zero;
+                List<object?> values = [];
+                for (int i = 1; i < ctx.Count; i++)
+                {
+                    var field = (EgoCardDataField)ctx.GetInt32(i);
+                    if (field == EgoCardDataField.Setcode)
+                        values.AddRange(data.SetCodes.Select(static value => (object?)(long)value));
+                    else
+                        values.Add(EgoLuaBridge.ReadCardField(data, field));
+                }
+                return HostReturn.Many([.. values]);
+            });
+
+            duelTbl["GetCardsInZone"] = CreateLuaCallback(ctx =>
+                _bridge?.DuelGetCardsInZone(ctx.GetInt32(0, -1), ctx.GetUInt32(1)) is { } cards
+                    ? HostReturn.Single(cards)
+                    : HostReturn.Zero);
+
+            duelTbl["GetRandomGroup"] = CreateLuaCallback(ctx =>
+            {
+                int player = ctx.GetInt32(0, -1);
+                if ((uint)player > 1 || _bridge is null)
+                    return HostReturn.Zero;
+                List<uint> sets = [];
+                ForEachNumberInArgsOrTable(ctx, 6, 6, v => sets.Add(unchecked((uint)v)));
+                uint[] codes = _bridge.DuelGetRandomGroup(player, ctx.GetInt32(1), ctx.GetUInt32(2),
+                    ctx.GetUInt32(3), ctx.GetUInt64(4), ctx.GetUInt32(5), sets.ToArray(),
+                    ctx.Get(7) is null || ctx.GetBool(7), ctx.Get(8) is null || ctx.GetBool(8));
+                return codes.Length == 0 && ctx.GetInt32(1) > 0
+                    ? HostReturn.Single(new EgoGroup())
+                    : HostReturn.Many([.. codes.Select(static code => (object?)(long)code)]);
             });
 
             duelTbl["GetRandomNumber"] = CreateLuaCallback(ctx =>
@@ -1210,12 +1166,8 @@ public sealed partial class EraScriptEgoRuntime
                 EgoGroup g = new();
                 if (ctx.Count == 1 && ctx.Get(0) is LuaTable argTbl)
                 {
-                    for (long idx = 1; ; idx++)
-                    {
-                        object? rawElem = NormalizeFromLua(argTbl[idx]);
-                        if (rawElem is null) break;
-                        AddCardOrGroup(g, rawElem);
-                    }
+                    foreach (object? element in argTbl.Values)
+                        AddCardOrGroup(g, NormalizeFromLua(element));
                     return HostReturn.Single(g);
                 }
                 for (int i = 0; i < ctx.Count; i++)
@@ -1258,6 +1210,8 @@ public sealed partial class EraScriptEgoRuntime
                 if (ctx.Get(0) is not EgoGroup grp)
                     return HostReturn.Single(false);
                 int minCount = Math.Max(1, ctx.GetInt32(2, 1));
+                if (minCount > grp.Count)
+                    return HostReturn.Single(false);
                 object?[] extra = ctx.Slice(4);
                 int found = 0;
                 foreach (EgoCard c in grp)
@@ -1314,8 +1268,8 @@ public sealed partial class EraScriptEgoRuntime
                 List<EgoCard> pool = [.. grp.Where(c => !IsExcluded(c, ex))];
                 return ScheduleOrRunImmediate(ctx.IsYieldable, async ct =>
                 {
-                    IReadOnlyList<EgoCard> chosen = await _duel.SelectCardsAsync(player, pool, min, max, cancelable, null, ct);
-                    return cancelable && chosen.Count == 0 ? HostReturn.Single(null) : HostReturn.Single(new EgoGroup(chosen));
+                    var chosen = await _duel.SelectCardsWithResultAsync(player, pool, min, max, cancelable, null, ct);
+                    return HostReturn.Single(chosen.Canceled ? null : new EgoGroup(chosen.Cards));
                 });
             });
 
@@ -1336,8 +1290,8 @@ public sealed partial class EraScriptEgoRuntime
                 List<EgoCard> pool = [.. grp.Where(c => !IsExcluded(c, ex) && EvalFilter(ctx.Get(2), c, extra))];
                 return ScheduleOrRunImmediate(ctx.IsYieldable, async ct =>
                 {
-                    IReadOnlyList<EgoCard> chosen = await _duel.SelectCardsAsync(player, pool, min, max, cancelable, null, ct);
-                    return cancelable && chosen.Count == 0 ? HostReturn.Single(null) : HostReturn.Single(new EgoGroup(chosen));
+                    var chosen = await _duel.SelectCardsWithResultAsync(player, pool, min, max, cancelable, null, ct);
+                    return HostReturn.Single(chosen.Canceled ? null : new EgoGroup(chosen.Cards));
                 });
             });
 
@@ -1351,8 +1305,8 @@ public sealed partial class EraScriptEgoRuntime
                 List<EgoCard> pool = [.. grp.Where(c => !IsExcluded(c, ctx.Get(4)))];
                 return ScheduleOrRunImmediate(ctx.IsYieldable, async ct =>
                 {
-                    IReadOnlyList<EgoCard> chosen = await _duel.SelectCardsAsync(player, pool, min, max, cancelable: true, null, ct);
-                    return chosen.Count == 0 ? HostReturn.Single(null) : HostReturn.Single(new EgoGroup(chosen));
+                    var chosen = await _duel.SelectCardsWithResultAsync(player, pool, min, max, cancelable: true, null, ct);
+                    return HostReturn.Single(chosen.Canceled ? null : new EgoGroup(chosen.Cards));
                 });
             });
 
@@ -1837,23 +1791,6 @@ public sealed partial class EraScriptEgoRuntime
         return false;
     }
 
-    private static bool CanReachLevelSum(List<EgoCard> cards, int startIndex, int remainingLevel, int minCount, int maxCount, int picked)
-    {
-        if (remainingLevel == 0 && picked >= minCount)
-            return true;
-        if (remainingLevel <= 0 || picked >= maxCount || startIndex >= cards.Count)
-            return false;
-
-        for (int i = startIndex; i < cards.Count; i++)
-        {
-            int lv = (int)cards[i].GetLevel();
-            if (lv <= 0 || lv > remainingLevel)
-                continue;
-            if (CanReachLevelSum(cards, i + 1, remainingLevel - lv, minCount, maxCount, picked + 1))
-                return true;
-        }
-        return false;
-    }
 
     private static EgoChainInfo MapEdoSequentialChainInfo(int edoFlag) => edoFlag switch
     {

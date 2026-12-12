@@ -67,11 +67,11 @@ public sealed class RoomRuleOverrides
             : (BanlistIndex ?? baseOptions.Banlist);
 
         IReadOnlyList<string> extraScripts = ExtraScripts.Count == 0
-            ? baseOptions.ExtraScripts
+            ? baseOptions.ExtraScripts.ToArray()
             : baseOptions.ExtraScripts.Concat(ExtraScripts).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
-        IReadOnlyDictionary<string, string>? customTags = baseOptions.CustomTags;
-        if (CustomTags.Count > 0)
+        IReadOnlyDictionary<string, string>? customTags = null;
+        if (baseOptions.CustomTags is not null || CustomTags.Count > 0)
         {
             Dictionary<string, string> merged = baseOptions.CustomTags is null
                 ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)

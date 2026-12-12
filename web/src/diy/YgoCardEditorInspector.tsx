@@ -30,15 +30,18 @@ const PSCT_QUICK_SNIPPETS: { label: string; text: string }[] = [
 export function CardBaseStatsInspector({
   card,
   onChange,
+  lockCardId = false,
   stringsConfText = '',
   accent = 'indigo'
 }: {
   card: EditableDiyCard;
   onChange: (next: EditableDiyCard) => void;
+  lockCardId?: boolean;
   stringsConfText?: string;
   accent?: 'indigo' | 'emerald';
 }) {
   const [showRawBitmask, setShowRawBitmask] = useState(false);
+  const [slotError, setSlotError] = useState('');
 
   const isSpellOrTrap =
     ((card.type & CARD_BITS.SPELL) !== 0 || (card.type & CARD_BITS.TRAP) !== 0) &&
@@ -100,10 +103,13 @@ export function CardBaseStatsInspector({
   const updateSetcodeSlot = (slotIdx: number, val: string) => {
     const nextSlots = [...setcodeSlots];
     nextSlots[slotIdx] = val;
-    onChange({
-      ...card,
-      setcodeHex: packSetcodes(nextSlots)
-    });
+    try {
+      const setcodeHex = packSetcodes(nextSlots);
+      setSlotError('');
+      onChange({ ...card, setcodeHex });
+    } catch (err) {
+      setSlotError(err instanceof Error ? err.message : '系列码格式错误');
+    }
   };
 
   const toggleTypeBit = (bit: number) => {
@@ -155,6 +161,8 @@ export function CardBaseStatsInspector({
           <input
             type="number"
             value={card.id}
+            readOnly={lockCardId}
+            title={lockCardId ? '已入库卡密固定，如需更换请使用克隆' : undefined}
             onChange={(e) => onChange({ ...card, id: Number(e.target.value) })}
             className={`w-full px-3 py-2 font-mono font-semibold ${inputCls}`}
           />
@@ -417,13 +425,23 @@ export function CardBaseStatsInspector({
               <label className="block text-[10px] text-muted mb-0.5">字段槽 #{idx + 1}</label>
               <input
                 value={setcodeSlots[idx]}
-                onChange={(e) => updateSetcodeSlot(idx, e.target.value)}
+                onChange={(e) => updateSetcodeSlot(idx, /^0x$/i.test(e.target.value) ? '' : e.target.value)}
                 placeholder="如 0xa100"
                 className={`w-full px-2.5 py-1.5 font-mono text-xs ${inputCls}`}
               />
             </div>
           ))}
         </div>
+        {slotError && <p className="text-danger" role="alert">{slotError} 已保留原值。</p>}
+        <label className="block text-[11px] text-muted">
+          效果分类 (Category，最多 16 位十六进制数)
+          <input
+            value={card.categoryHex}
+            onChange={(e) => onChange({ ...card, categoryHex: e.target.value })}
+            aria-invalid={!/^(?:0x)?[0-9a-f]{1,16}$/i.test(card.categoryHex.trim())}
+            className={`mt-1 w-full px-2.5 py-1.5 font-mono text-xs aria-invalid:border-danger ${inputCls}`}
+          />
+        </label>
       </div>
 
       {/* 5. 可展开精细位掩码矩阵 */}

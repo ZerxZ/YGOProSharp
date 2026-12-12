@@ -227,7 +227,15 @@ public sealed unsafe class EdoDuelSession : IDisposable
         EdoQueryInfo copy = info;
         uint length = 0;
         byte* ptr = EdoOcgImports.DuelQuery(_handle, &length, &copy);
-        return CopyNativeBuffer(ptr, length);
+        if (length != 0 || info.Location != (EdoLocation.MZone | EdoLocation.Overlay)
+            && info.Location != (EdoLocation.SZone | EdoLocation.Overlay))
+            return CopyNativeBuffer(ptr, length);
+
+        // 兼容旧版素材查询。新库支持时始终优先使用原生结果。
+        copy.Location &= ~EdoLocation.Overlay;
+        copy.Flags = EdoQueryFlags.OverlayCard;
+        copy.OverlaySequence = 0;
+        return OverlayQuery.FromHost(QueryCard(copy), info.OverlaySequence, (uint)info.Flags);
     }
 
     public byte[] QueryLocation(in EdoQueryInfo info)

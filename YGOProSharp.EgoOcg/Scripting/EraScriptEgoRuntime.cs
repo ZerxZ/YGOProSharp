@@ -643,6 +643,16 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
 
     private object?[] BuildLegacyEffectArgs(EgoEffectContext ctx, int? chk, bool isCondition)
     {
+        if (ctx.SummonArguments is { } arguments)
+        {
+            // 召唤手续的 target/operation 在标准事件参数后接召唤卡和手续参数，不插入发动效果的 chk。
+            return isCondition
+                ? [ctx.Effect, ctx.Handler, .. arguments]
+                : [ctx.Effect, (long)ctx.TriggerPlayer, ctx.EventGroup, (long)ctx.EventPlayer,
+                    (long)ctx.EventValue, ctx.ReasonEffect, (long)(uint)ctx.Reason, (long)ctx.ReasonPlayer,
+                    ctx.Handler, .. arguments];
+        }
+
         bool isSummonProc = ctx.Effect.Code is EgoEffectCode.SpSummonProc or EgoEffectCode.SummonProc or EgoEffectCode.SetProc or EgoEffectCode.SpSummonProcG or EgoEffectCode.LimitSummonProc or EgoEffectCode.LimitSetProc;
         if (isSummonProc && isCondition && !chk.HasValue)
             return [ctx.Effect, ctx.Handler];
@@ -1004,7 +1014,9 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
     private void InstallGeneratedConstants()
     {
         foreach (EgoLuaConstantSpec spec in EgoLuaConstantCatalog.All)
-            _lua[spec.LuaName] = unchecked((long)spec.Value);
+            _lua[spec.LuaName] = unchecked((long)(spec.GroupName == "DeclareOpcode"
+                ? EgoDeclaration.WireValue(spec.Value, _duel!.Options.Profile != EgoApiProfile.Classic)
+                : spec.Value));
         _lua["SUMMON_VALUE_SELF"] = 1L;
     }
 
@@ -1015,9 +1027,7 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
             LuaTable libTable = CreateLuaTable();
             foreach (EgoLuaMethodSpec spec in methods.Values)
             {
-                string lib = spec.Library;
-                string method = spec.LuaName;
-                libTable[method] = CreateLuaCallback(ctx => DispatchBridgeCall(lib, method, ctx.Args));
+                libTable[spec.LuaName] = CreateLuaCallback(ctx => DispatchBridgeCall(spec, ctx.Args));
             }
 
             switch (libraryName)
@@ -1032,16 +1042,17 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
         }
     }
 
-    private HostReturn DispatchBridgeCall(string library, string method, object?[] rawArgs)
+    private HostReturn DispatchBridgeCall(EgoLuaMethodSpec spec, object?[] rawArgs)
     {
         if (_bridge is null)
             return HostReturn.Zero;
 
         object?[] clrArgs = rawArgs;
-        if (library == "Duel" && method is "GetMatchingGroup" or "GetFieldGroupCount" && clrArgs.Length >= 4 && !IsNumeric(clrArgs[0]))
+        if (spec.Library == "Duel" && spec.LuaName is "GetMatchingGroup" or "GetFieldGroupCount" && clrArgs.Length >= 4 && !IsNumeric(clrArgs[0]))
             clrArgs = [clrArgs[1], clrArgs[2], clrArgs[3]];
 
-        return _bridge.TryInvoke(library, method, clrArgs, out object? result)
+        // Lua 用 select('#', ...) 区分无返回值和返回一个 nil 的查询。
+        return _bridge.TryInvoke(spec.Library, spec.LuaName, clrArgs, out object? result) && spec.ReturnLuaType != "nil"
             ? HostReturn.Single(result)
             : HostReturn.Zero;
     }
@@ -1214,6 +1225,7 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
         local _raw_setmt = setmetatable
         local _raw_rawget = rawget
         local _raw_rawset = rawset
+        local _raw_equal = rawequal
         local _raw_pcall = pcall
         local _raw_xpcall = xpcall
         local _select = select
@@ -1299,7 +1311,8 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
             local cached = per_self[k]
             if cached ~= nil then return cached end
             cached = function(...)
-                if _select(1, ...) == self then
+                -- Group 的 __eq 比较数量，绑定方法必须用代理本身判断是否已传入 self。
+                if _raw_equal((_select(1, ...)), self) then
                     return fn(...)
                 else
                     return fn(self, ...)

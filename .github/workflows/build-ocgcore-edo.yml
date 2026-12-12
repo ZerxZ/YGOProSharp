@@ -228,12 +228,17 @@ jobs:
       - name: Pack NuGet and stage flat DLL/SO/DYLIB bundle
         shell: bash
         run: |
+          dotnet pack YGOProSharp.Abstractions/YGOProSharp.Abstractions.csproj \
+            -c "${CONFIGURATION}" \
+            -o artifacts/nuget-edo
           dotnet pack "${NATIVE_DIR}/YGOProSharp.Native.Edo.csproj" \
             -c "${CONFIGURATION}" \
             -o artifacts/nuget-edo
           dotnet pack "${NATIVE_API_PROJECT}" \
             -c "${CONFIGURATION}" \
             -o artifacts/nuget-edo
+
+          node .github/scripts/check-native-packages.mjs edo artifacts/nuget-edo
 
           mkdir -p artifacts/binaries-edo-stage/native artifacts/binaries-edo-stage/managed/net10.0 artifacts/binaries-edo
           cp -R "${NATIVE_DIR}/lib"/* artifacts/binaries-edo-stage/native/

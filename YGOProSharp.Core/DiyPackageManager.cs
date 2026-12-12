@@ -47,14 +47,22 @@ public sealed record DiyPackageValidationReport(
 public sealed record DiyCardSummary(
     DiyCardEntry Card,
     bool HasScript,
-    bool HasImage);
+    bool HasImage)
+{
+    public string? SourceCdb { get; init; }
+    public int SourceCount { get; init; } = 1;
+}
 
 public sealed record DiyCardDetail(
     string PackageId,
     DiyCardEntry Card,
     string? ScriptContent,
     bool HasImage,
-    string? ImageFileName);
+    string? ImageFileName)
+{
+    public string? SourceCdb { get; init; }
+    public int SourceCount { get; init; } = 1;
+}
 
 public sealed record StringsConfEntry(
     string Kind,
@@ -546,6 +554,12 @@ public sealed partial class DiyPackageManager
     public DiyPackageManifest UpsertManifest(DiyPackageManifest manifest)
     {
         ArgumentNullException.ThrowIfNull(manifest);
+        using var lease = EnterWrite(manifest.Id);
+        return WriteManifest(manifest);
+    }
+
+    private DiyPackageManifest WriteManifest(DiyPackageManifest manifest)
+    {
         EnsureValidPackageId(manifest.Id);
 
         string pkgDir = GetPackageDirectory(manifest.Id);
@@ -592,6 +606,7 @@ public sealed partial class DiyPackageManager
     /// </summary>
     public CardDatabaseValidationResult SaveCardDatabase(string packageId, ReadOnlySpan<byte> cdbBytes, string fileName = "cards.cdb")
     {
+        using var lease = EnterWrite(packageId);
         EnsureValidPackageId(packageId);
         string safeFile = EnsureSafeChildPath(GetPackageDirectory(packageId), fileName, ".cdb");
         Directory.CreateDirectory(Path.GetDirectoryName(safeFile)!);
@@ -622,6 +637,7 @@ public sealed partial class DiyPackageManager
     /// </summary>
     public LuaScriptSecurityAudit SaveScript(string packageId, string scriptFileName, string luaSource)
     {
+        using var lease = EnterWrite(packageId);
         EnsureValidPackageId(packageId);
         ArgumentNullException.ThrowIfNull(luaSource);
 
@@ -640,6 +656,7 @@ public sealed partial class DiyPackageManager
 
     public void SaveDeck(string packageId, string deckName, string ydkContent)
     {
+        using var lease = EnterWrite(packageId);
         EnsureValidPackageId(packageId);
         string normalizedFile = deckName.EndsWith(".ydk", StringComparison.OrdinalIgnoreCase) ? deckName : deckName + ".ydk";
         string decksDir = Path.Combine(GetPackageDirectory(packageId), "decks");
@@ -665,12 +682,7 @@ public sealed partial class DiyPackageManager
         if (!Directory.Exists(pkgDir))
             return [];
 
-        Dictionary<int, DiyCardEntry> byId = new();
-        foreach (string cdbPath in Directory.EnumerateFiles(pkgDir, "*.cdb", SearchOption.TopDirectoryOnly).OrderBy(static p => p, StringComparer.OrdinalIgnoreCase))
-        {
-            foreach (DiyCardEntry c in _databaseManager.LoadEditableCards(cdbPath))
-                byId[c.Id] = c;
-        }
+        var byId = ResolveCardSources(pkgDir);
 
         string scriptDir = Path.Combine(pkgDir, "script");
         string picsDir = Path.Combine(pkgDir, "pics");
@@ -678,9 +690,10 @@ public sealed partial class DiyPackageManager
         IReadOnlyList<string>? fallbackArchives = includeFallbackImageSources ? GetFallbackYpkArchives() : null;
 
         return byId.Values
-            .OrderBy(static c => c.Id)
-            .Select(c =>
+            .OrderBy(static source => source.Card.Id)
+            .Select(source =>
             {
+                var c = source.Card;
                 bool hasLocal = FindCardImagePath(picsDir, c.Id) is not null ||
                                 (c.Alias > 0 && FindCardImagePath(picsDir, c.Alias) is not null);
                 bool hasImage = hasLocal || (includeFallbackImageSources &&
@@ -688,9 +701,27 @@ public sealed partial class DiyPackageManager
                 return new DiyCardSummary(
                     c,
                     HasScript: File.Exists(Path.Combine(scriptDir, $"c{c.Id}.lua")),
-                    HasImage: hasImage);
+                    HasImage: hasImage) { SourceCdb = source.FileName, SourceCount = source.Count };
             })
             .ToArray();
+    }
+
+    private sealed record CardSource(DiyCardEntry Card, string FileName, int Count);
+
+    // 与对局加载器保持相同的覆盖顺序，单卡查询、默认保存、删除只处理实际生效的一条。
+    private Dictionary<int, CardSource> ResolveCardSources(string pkgDir, int? cardId = null)
+    {
+        Dictionary<int, CardSource> result = [];
+        foreach (string path in Directory.EnumerateFiles(pkgDir, "*.cdb").OrderBy(static p => p, StringComparer.OrdinalIgnoreCase))
+        {
+            foreach (DiyCardEntry card in _databaseManager.LoadEditableCards(path))
+            {
+                if (cardId.HasValue && card.Id != cardId.Value) continue;
+                int count = result.TryGetValue(card.Id, out var previous) ? previous.Count + 1 : 1;
+                result[card.Id] = new(card, Path.GetFileName(path), count);
+            }
+        }
+        return result;
     }
 
     public DiyCardDetail? GetCardDetail(string packageId, int cardId)
@@ -700,18 +731,9 @@ public sealed partial class DiyPackageManager
         if (!Directory.Exists(pkgDir))
             return null;
 
-        DiyCardEntry? found = null;
-        foreach (string cdbPath in Directory.EnumerateFiles(pkgDir, "*.cdb", SearchOption.TopDirectoryOnly).OrderBy(static p => p, StringComparer.OrdinalIgnoreCase))
-        {
-            foreach (DiyCardEntry c in _databaseManager.LoadEditableCards(cdbPath))
-            {
-                if (c.Id == cardId)
-                    found = c;
-            }
-        }
-
-        if (found is null)
+        if (!ResolveCardSources(pkgDir, cardId).TryGetValue(cardId, out var source))
             return null;
+        var found = source.Card;
 
         string scriptPath = Path.Combine(pkgDir, "script", $"c{cardId}.lua");
         string? scriptContent = File.Exists(scriptPath) ? File.ReadAllText(scriptPath, Encoding.UTF8) : null;
@@ -726,7 +748,8 @@ public sealed partial class DiyPackageManager
             found,
             scriptContent,
             hasImage,
-            imgPath is not null ? Path.GetFileName(imgPath) : null);
+            imgPath is not null ? Path.GetFileName(imgPath) : null)
+        { SourceCdb = source.FileName, SourceCount = source.Count };
     }
 
     /// <summary>
@@ -736,7 +759,8 @@ public sealed partial class DiyPackageManager
         string packageId,
         DiyCardEntry card,
         string? luaScript = null,
-        string cdbFileName = "cards.cdb")
+        string? cdbFileName = null,
+        string? expectedSourceCdb = null)
     {
         EnsureValidPackageId(packageId);
         ArgumentNullException.ThrowIfNull(card);
@@ -750,8 +774,30 @@ public sealed partial class DiyPackageManager
                 throw new InvalidOperationException("Lua script failed security audit: " + string.Join(" ", audit.Violations));
         }
 
+        if (!IsWorkingCopy)
+        {
+            using var edit = BeginPackageEdit(packageId);
+            var result = edit.WorkingCopy.UpsertCard(packageId, card, luaScript, cdbFileName, expectedSourceCdb);
+            if (result.IsValid)
+            {
+                edit.Publish();
+                edit.Commit();
+            }
+            return result;
+        }
+
         string pkgDir = GetPackageDirectory(packageId);
         Directory.CreateDirectory(pkgDir);
+        if (cdbFileName is null || expectedSourceCdb is not null)
+        {
+            var source = ResolveCardSources(pkgDir, card.Id).GetValueOrDefault(card.Id);
+            if (expectedSourceCdb is not null && (source?.FileName != expectedSourceCdb ||
+                (cdbFileName is not null && cdbFileName != expectedSourceCdb)))
+                throw new InvalidOperationException("卡片来源库已改变，请刷新卡表后重试。");
+            cdbFileName ??= source?.FileName ?? "cards.cdb";
+        }
+        if (Path.GetFileName(cdbFileName) != cdbFileName)
+            throw new ArgumentException("仅支持工作包顶层卡库。", nameof(cdbFileName));
         string safeCdb = EnsureSafeChildPath(pkgDir, cdbFileName, ".cdb");
 
         CardDatabaseValidationResult dbResult = _databaseManager.UpsertCard(safeCdb, card);
@@ -778,46 +824,41 @@ public sealed partial class DiyPackageManager
         return dbResult;
     }
 
-    public bool DeleteCard(string packageId, int cardId, bool deleteAssets = true)
+    public bool DeleteCard(string packageId, int cardId, bool deleteAssets = true, string? expectedSourceCdb = null)
     {
         EnsureValidPackageId(packageId);
         string pkgDir = GetPackageDirectory(packageId);
         if (!Directory.Exists(pkgDir))
             return false;
 
-        bool removedAny = false;
-        foreach (string cdbPath in Directory.EnumerateFiles(pkgDir, "*.cdb", SearchOption.TopDirectoryOnly))
+        if (!IsWorkingCopy)
         {
-            IReadOnlyList<DiyCardEntry> before = _databaseManager.LoadEditableCards(cdbPath);
-            if (before.All(c => c.Id != cardId))
-                continue;
-
-            CardDatabaseValidationResult res = _databaseManager.DeleteCard(cdbPath, cardId);
-            if (res.IsValid)
-                removedAny = true;
+            using var edit = BeginPackageEdit(packageId);
+            if (!edit.WorkingCopy.DeleteCard(packageId, cardId, deleteAssets, expectedSourceCdb)) return false;
+            edit.Publish();
+            edit.Commit();
+            return true;
         }
 
-        if (deleteAssets)
+        if (!ResolveCardSources(pkgDir, cardId).TryGetValue(cardId, out var source)) return false;
+        if (expectedSourceCdb is not null && source.FileName != expectedSourceCdb)
+            throw new InvalidOperationException("卡片来源库已改变，请刷新卡表后重试。");
+        var result = _databaseManager.DeleteCard(EnsureSafeChildPath(pkgDir, source.FileName, ".cdb"), cardId);
+        if (!result.IsValid) throw new InvalidDataException(result.ErrorMessage);
+
+        if (deleteAssets && source.Count == 1)
         {
             string scriptPath = Path.Combine(pkgDir, "script", $"c{cardId}.lua");
             if (File.Exists(scriptPath))
-            {
                 File.Delete(scriptPath);
-                removedAny = true;
-            }
 
             string? imgPath = FindCardImagePath(Path.Combine(pkgDir, "pics"), cardId);
             if (imgPath is not null && File.Exists(imgPath))
-            {
                 File.Delete(imgPath);
-                removedAny = true;
-            }
         }
 
-        if (removedAny)
-            TouchManifestIfExists(packageId);
-
-        return removedAny;
+        TouchManifestIfExists(packageId);
+        return true;
     }
 
     public string? ReadScript(string packageId, string scriptFileName)
@@ -833,6 +874,7 @@ public sealed partial class DiyPackageManager
     /// </summary>
     public string SaveCardImage(string packageId, int cardId, ReadOnlySpan<byte> imageBytes)
     {
+        using var lease = EnterWrite(packageId);
         EnsureValidPackageId(packageId);
         if (cardId <= 0)
             throw new ArgumentOutOfRangeException(nameof(cardId), "Card ID must be positive.");
@@ -1190,14 +1232,19 @@ public sealed partial class DiyPackageManager
 
     public StringsConfSummary SaveStringsConf(string packageId, string content)
     {
-        EnsureValidPackageId(packageId);
         ArgumentNullException.ThrowIfNull(content);
+        SaveConfiguration(packageId, "strings.conf", Encoding.UTF8.GetBytes(content));
+        return ParseStringsConf(content);
+    }
+
+    public void SaveConfiguration(string packageId, string fileName, byte[] content)
+    {
+        using var lease = EnterWrite(packageId);
         string pkgDir = GetPackageDirectory(packageId);
         Directory.CreateDirectory(pkgDir);
-        string safePath = EnsureSafeChildPath(pkgDir, "strings.conf", ".conf");
-        WriteFileAtomically(safePath, Encoding.UTF8.GetBytes(content));
+        string safePath = EnsureSafeChildPath(pkgDir, fileName, ".conf");
+        WriteFileAtomically(safePath, content);
         TouchManifestIfExists(packageId);
-        return ParseStringsConf(content);
     }
 
     /// <summary>
@@ -1273,7 +1320,8 @@ public sealed partial class DiyPackageManager
         using MemoryStream ms = new();
         using (ZipArchive zip = new(ms, ZipArchiveMode.Create, leaveOpen: true))
         {
-            foreach (string topFile in Directory.EnumerateFiles(pkgDir, "*.*", SearchOption.TopDirectoryOnly))
+            foreach (string topFile in Directory.EnumerateFiles(pkgDir, "*.*", SearchOption.TopDirectoryOnly)
+                         .OrderBy(static p => p, StringComparer.OrdinalIgnoreCase))
             {
                 string ext = Path.GetExtension(topFile);
                 string fileName = Path.GetFileName(topFile);
@@ -1283,7 +1331,8 @@ public sealed partial class DiyPackageManager
                 {
                     // 原版 YGOPro 用全局 IrrFileSystem 按文件名打开 .ypk 内 .cdb；
                     // 将 cards.cdb 导出为 <packageId>.cdb 可避免多个 .ypk 同名撞车。
-                    string exportCdbName = fileName.Equals("cards.cdb", StringComparison.OrdinalIgnoreCase)
+                    string exportCdbName = fileName.Equals("cards.cdb", StringComparison.OrdinalIgnoreCase) &&
+                                           !File.Exists(Path.Combine(pkgDir, $"{packageId}.cdb"))
                         ? $"{packageId}.cdb"
                         : fileName;
                     AddFileToZip(zip, topFile, exportCdbName);
@@ -1482,6 +1531,7 @@ public sealed partial class DiyPackageManager
         bool mergeIntoExisting = true,
         long maxUncompressedBytes = DefaultMaxUncompressedArchiveBytes)
     {
+        using var lease = EnterWrite(packageId);
         EnsureValidPackageId(packageId);
         ArgumentNullException.ThrowIfNull(archiveStream);
 
@@ -2865,6 +2915,7 @@ public sealed partial class DiyPackageManager
     /// </summary>
     public string MoveToTrash(string packageId)
     {
+        using var lease = EnterWrite(packageId);
         EnsureValidPackageId(packageId);
         string pkgDir = GetPackageDirectory(packageId);
         if (!Directory.Exists(pkgDir))
@@ -2888,6 +2939,7 @@ public sealed partial class DiyPackageManager
 
         string inferredId = targetPackageId ?? InferPackageIdFromTrashEntry(trashEntryName);
         EnsureValidPackageId(inferredId);
+        using var lease = EnterWrite(inferredId);
 
         string destPkgDir = GetPackageDirectory(inferredId);
         if (Directory.Exists(destPkgDir))
@@ -2936,12 +2988,15 @@ public sealed partial class DiyPackageManager
         string manifestPath = Path.Combine(pkgDir, "manifest.json");
         if (!File.Exists(manifestPath))
         {
-            UpsertManifest(new DiyPackageManifest { Id = packageId, Name = packageId });
+            WriteManifest(new DiyPackageManifest { Id = packageId, Name = packageId });
             return;
         }
 
-        DiyPackageManifest current = ReadOrCreateDefaultManifest(packageId, pkgDir);
-        UpsertManifest(current);
+        // 编辑时不能用默认清单覆盖损坏的原件。
+        DiyPackageManifest current = JsonSerializer.Deserialize<DiyPackageManifest>(File.ReadAllBytes(manifestPath), JsonOptions)
+            ?? throw new InvalidDataException("工作包的 manifest.json 为空。");
+        current = current with { Id = packageId };
+        WriteManifest(current);
     }
 
     private static string InferPackageIdFromTrashEntry(string trashEntryName)

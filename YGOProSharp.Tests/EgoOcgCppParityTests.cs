@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using YGOProSharp.EgoOcg.Core;
 using YGOProSharp.EgoOcg.Engine;
 using YGOProSharp.EgoOcg.Scripting;
@@ -8,109 +7,8 @@ namespace YGOProSharp.Tests;
 public sealed class EgoOcgCppParityTests
 {
     [Fact]
-    public void OfficialCppSources_Ygo616AndEdo629Apis_Have100PercentSymbolAndLuaVmCoverage()
+    public void LuaLsDeclarationsKeepClassicAndModernExtensionsSeparate()
     {
-        string repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
-        string ygoDir = Path.Combine(repoRoot, "YGOProSharp.Native", "ygopro-core");
-        AssertTrue(Directory.Exists(ygoDir));
-
-        (string Library, string FileName)[] libFiles =
-        [
-            ("Card", "libcard.cpp"),
-            ("Effect", "libeffect.cpp"),
-            ("Group", "libgroup.cpp"),
-            ("Duel", "libduel.cpp"),
-            ("Debug", "libdebug.cpp")
-        ];
-
-        HashSet<(string Lib, string Name)> allGenerated = EgoLuaBridge.GeneratedMethods
-            .Select(static m => (m.Library, m.LuaName))
-            .ToHashSet();
-        HashSet<(string Lib, string Name)> ygoGenerated = EgoLuaBridge.GeneratedMethods
-            .Where(static m => (m.Compat & EgoLuaApiCompat.Ygo) != 0)
-            .Select(static m => (m.Library, m.LuaName))
-            .ToHashSet();
-        HashSet<(string Lib, string Name)> edoGenerated = EgoLuaBridge.GeneratedMethods
-            .Where(static m => (m.Compat & EgoLuaApiCompat.Edo) != 0)
-            .Select(static m => (m.Library, m.LuaName))
-            .ToHashSet();
-
-        static List<string> ExtractLuaLibEntries(string cppPath)
-        {
-            string cpp = File.ReadAllText(cppPath);
-            if (cpp.Contains("GET_LUA_FUNCTIONS_ARRAY()", StringComparison.Ordinal))
-            {
-                return Regex.Matches(
-                        cpp,
-                        @"(?m)^\s*(?:LUA_STATIC_FUNCTION|LUA_FUNCTION|LUA_FUNCTION_EXISTING|LUA_FUNCTION_ALIAS|CARD_INFO_FUNC)\(\s*(\w+)\s*[,)]")
-                    .Select(static m => m.Groups[1].Value)
-                    .Where(static n => !string.Equals(n, "lua_name", StringComparison.Ordinal))
-                    .Distinct(StringComparer.Ordinal)
-                    .ToList();
-            }
-
-            int openIdx = cpp.IndexOf("luaL_Reg ", StringComparison.Ordinal);
-            AssertTrue(openIdx >= 0);
-
-            int braceStart = cpp.IndexOf('{', openIdx);
-            int endIdx = cpp.IndexOf("{ nullptr, nullptr }", braceStart, StringComparison.Ordinal);
-            if (endIdx < 0)
-                endIdx = cpp.IndexOf("{ NULL, NULL }", braceStart, StringComparison.Ordinal);
-            AssertTrue(braceStart >= 0 && endIdx > braceStart);
-
-            string slice = cpp.Substring(braceStart, endIdx - braceStart);
-            return Regex.Matches(slice, @"\{\s*""([^""]+)""\s*,")
-                .Select(static m => m.Groups[1].Value)
-                .Distinct(StringComparer.Ordinal)
-                .ToList();
-        }
-
-        // 1. 核对 YGOPro ocgcore 全部 616 个 C++ 导出项（含全部 Group 元方法）
-        Dictionary<string, List<string>> ygoApis = new(StringComparer.Ordinal);
-        List<string> missingYgo = [];
-        int ygoTotal = 0;
-        foreach ((string lib, string file) in libFiles)
-        {
-            List<string> names = ExtractLuaLibEntries(Path.Combine(ygoDir, file));
-            ygoApis[lib] = names;
-            ygoTotal += names.Count;
-            foreach (string name in names)
-            {
-                if (!allGenerated.Contains((lib, name)) || !ygoGenerated.Contains((lib, name)))
-                    missingYgo.Add($"{lib}.{name}");
-            }
-        }
-        AssertEqual(616, ygoTotal);
-        if (missingYgo.Count > 0)
-            throw new InvalidOperationException($"Missing YGOPro C++ APIs ({missingYgo.Count}): {string.Join(", ", missingYgo)}");
-
-        // 2. 若本地存在 EDOPro C++ 参考源码，同步核对全部 629 个 C++ 导出项（含 CARD_INFO_FUNC 与元方法）
-        string edoDir = Path.Combine(repoRoot, ".external", "reference-projects", "github", "edo9300", "ygopro-core");
-        Dictionary<string, List<string>> edoApis = new(StringComparer.Ordinal);
-        if (Directory.Exists(edoDir))
-        {
-            List<string> missingEdo = [];
-            int edoTotal = 0;
-            foreach ((string lib, string file) in libFiles)
-            {
-                string edoFile = Path.Combine(edoDir, file);
-                if (!File.Exists(edoFile))
-                    continue;
-                List<string> names = ExtractLuaLibEntries(edoFile);
-                edoApis[lib] = names;
-                edoTotal += names.Count;
-                foreach (string name in names)
-                {
-                    if (!allGenerated.Contains((lib, name)) || !edoGenerated.Contains((lib, name)))
-                        missingEdo.Add($"{lib}.{name}");
-                }
-            }
-            AssertEqual(640, edoTotal);
-            if (missingEdo.Count > 0)
-                throw new InvalidOperationException($"Missing EDOPro C++ APIs ({missingEdo.Count}): {string.Join(", ", missingEdo)}");
-        }
-
-        // 3. 验证生成的三套 LuaLS 声明均可正常生成且 YgoCompat 严格隔离 EDO 专属扩展
         string unifiedDecl = EgoLuaApiGenerator.GenerateLuaLsDeclarations(EgoLuaApiTarget.EgoUnified);
         string ygoDecl = EgoLuaApiGenerator.GenerateLuaLsDeclarations(EgoLuaApiTarget.YgoCompat);
         string edoDecl = EgoLuaApiGenerator.GenerateLuaLsDeclarations(EgoLuaApiTarget.EdoCompat);
@@ -119,43 +17,42 @@ public sealed class EgoOcgCppParityTests
         AssertFalse(ygoDecl.Contains("Duel.Sendto(", StringComparison.Ordinal));
         AssertTrue(edoDecl.Contains("Card:Recreate(", StringComparison.Ordinal));
         AssertFalse(ygoDecl.Contains("Card:Recreate(", StringComparison.Ordinal));
+    }
 
-        // 4. 在真实 Lua VM 中验证 YGO + EDO 并集全部符号（含所有 Group 元方法与 Card.lua_name）均可解析
-        if (EraScriptEgoRuntimeFactory.IsLuaAvailable)
+    [Fact]
+    public void NativeLuaExportsResolveInVmIncludingGroupMetamethods()
+    {
+        string root = FindRepositoryRoot();
+        (EgoApiProfile Profile, string Path)[] profiles =
+        [
+            (EgoApiProfile.Classic, "YGOProSharp.Native/ygopro-core"),
+            (EgoApiProfile.Edo, "YGOProSharp.Native.Edo/ygopro-core"),
+            (EgoApiProfile.Kcg, "YGOProSharp.Native.Kcg/ocgcore-KCG")
+        ];
+        foreach (var (_, path) in profiles)
+            Assert.SkipUnless(File.Exists(Path.Combine(root, path, "libcard.cpp")), $"未提供原生对照源码 {path}。");
+
+        List<string> errors = [];
+        using EgoDuel duel = new(new EgoDuelOptions
         {
-            List<string> runtimeErrors = [];
-            using EgoDuel duel = new(new EgoDuelOptions
+            AllowDebugApi = true, LuaRuntime = EraScriptEgoRuntimeFactory.TryCreate(),
+            LogHandler = (msg, type) => { if (type == EgoLogType.Error) errors.Add(msg); }
+        });
+        StringBuilder lua = new("local gmt = getmetatable(Group.CreateGroup())\n");
+        foreach (string lib in new[] { "Card", "Effect", "Group", "Duel", "Debug" })
+        {
+            var names = profiles.SelectMany(p => EgoOcgLuaSurfaceTests.ReadExports(
+                File.ReadAllText(Path.Combine(root, p.Path, $"lib{lib.ToLowerInvariant()}.cpp")), p.Profile))
+                .Distinct(StringComparer.Ordinal);
+            foreach (string fn in names)
             {
-                AllowDebugApi = true,
-                LuaRuntime = EraScriptEgoRuntimeFactory.TryCreate(),
-                LogHandler = (msg, type) =>
-                {
-                    if (type == EgoLogType.Error)
-                        runtimeErrors.Add(msg);
-                }
-            });
-
-            StringBuilder lua = new(16384);
-            lua.AppendLine("local g = Group.CreateGroup()");
-            lua.AppendLine("local gmt = getmetatable(g)");
-            foreach ((string lib, _) in libFiles)
-            {
-                HashSet<string> unionNames = new(ygoApis[lib], StringComparer.Ordinal);
-                if (edoApis.TryGetValue(lib, out List<string>? edoList))
-                    unionNames.UnionWith(edoList);
-
-                foreach (string fn in unionNames)
-                {
-                    lua.AppendLine($"assert(type({lib}.{fn}) == 'function', 'Missing Lua function {lib}.{fn}')");
-                    if (lib == "Group" && fn.StartsWith("__", StringComparison.Ordinal))
-                        lua.AppendLine($"assert(type(gmt.{fn}) == 'function', 'Missing Group metatable {fn}')");
-                }
+                lua.AppendLine($"assert(type({lib}.{fn}) == 'function', 'Missing Lua function {lib}.{fn}')");
+                if (lib == "Group" && fn.StartsWith("__", StringComparison.Ordinal))
+                    lua.AppendLine($"assert(type(gmt.{fn}) == 'function', 'Missing Group metatable {fn}')");
             }
-
-            bool ok = duel.LoadLegacyLuaSource("c99880001_union_check.lua", Encoding.UTF8.GetBytes(lua.ToString()));
-            if (!ok || runtimeErrors.Count > 0)
-                throw new InvalidOperationException("Lua VM union API check failed: " + string.Join(" | ", runtimeErrors));
         }
+        bool loaded = duel.LoadLegacyLuaSource("c99880001_union_check.lua", Encoding.UTF8.GetBytes(lua.ToString()));
+        Assert.True(loaded && errors.Count == 0, string.Join(Environment.NewLine, errors));
     }
 
     [Fact]
@@ -313,8 +210,7 @@ public sealed class EgoOcgCppParityTests
         AssertEqual(3000, db[blueEyesAltArt].Attack);
         cAlt.Data.Attack = 3000;
 
-        if (!EraScriptEgoRuntimeFactory.IsLuaAvailable)
-            return;
+        Assert.True(EraScriptEgoRuntimeFactory.IsLuaAvailable);
 
         // --- B. 真实 Lua VM 深度 C++ 语义一致性回归 ---
         string luaParitySuite = """

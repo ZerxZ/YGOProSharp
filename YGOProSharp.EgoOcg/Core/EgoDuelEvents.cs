@@ -23,11 +23,19 @@ public sealed record EgoDeckShuffledEvent(int Player) : EgoDuelEvent;
 public sealed record EgoHandShuffledEvent(int Player, IReadOnlyList<EgoCard> HandCards) : EgoDuelEvent;
 public sealed record EgoExtraShuffledEvent(int Player, IReadOnlyList<EgoCard> ExtraCards) : EgoDuelEvent;
 public sealed record EgoCardsDrawnEvent(int Player, IReadOnlyList<EgoCard> Cards) : EgoDuelEvent;
-public sealed record EgoCardMovedEvent(EgoCard Card, uint PreviousInfoLocation, uint CurrentInfoLocation, EgoReason Reason) : EgoDuelEvent;
+public sealed record EgoCardMovedEvent(EgoCard Card, uint PreviousInfoLocation, uint CurrentInfoLocation, EgoReason Reason) : EgoDuelEvent
+{
+    /// <summary>同一次批量操作中实际发生的第一张移动，单卡操作始终为 true。</summary>
+    public bool FirstInBatch { get; init; } = true;
+}
 public sealed record EgoPositionChangedEvent(EgoCard Card, CardPosition PreviousPosition, CardPosition CurrentPosition) : EgoDuelEvent;
 public sealed record EgoCardSetEvent(EgoCard Card) : EgoDuelEvent;
-public sealed record EgoCardSummonedEvent(EgoCard Card, GameMessage SummonMessage) : EgoDuelEvent;
-public sealed record EgoLifePointsChangedEvent(int Player, int Amount, int CurrentLifePoints, EgoLpChangeKind Kind) : EgoDuelEvent;
+public sealed record EgoSummonAnnouncedEvent(EgoCard Card, GameMessage SummonMessage) : EgoDuelEvent;
+public sealed record EgoCardSummonedEvent(EgoCard Card, GameMessage SummonMessage) : EgoDuelEvent
+{
+    public bool AlreadyAnnounced { get; init; }
+}
+public sealed record EgoLifePointsChangedEvent(int Player, int Amount, int CurrentLifePoints, EgoLpChangeKind Kind, EgoReason Reason = EgoReason.None) : EgoDuelEvent;
 public sealed record EgoChainLinkAddedEvent(EgoChainLink Link) : EgoDuelEvent;
 public sealed record EgoChainStepEvent(GameMessage StepMessage, int ChainNumber) : EgoDuelEvent;
 public sealed record EgoChainEndedEvent() : EgoDuelEvent;
@@ -43,7 +51,10 @@ public sealed record EgoBattleCalculatedEvent(
     int DefenderDefense,
     bool DefenderDestroyed) : EgoDuelEvent;
 public sealed record EgoDamageStepEvent(bool IsStart) : EgoDuelEvent;
-public sealed record EgoHintEvent(byte HintType, int Player, uint Data) : EgoDuelEvent;
+public sealed record EgoHintEvent(byte HintType, int Player, ulong Data) : EgoDuelEvent;
+// 牌堆内部排序只投影位置，禁止携带卡密。
+public sealed record EgoDeckReorderedEvent(int Player, int PreviousSequence, int CurrentSequence,
+    CardPosition Position, EgoReason Reason, int ReasonPlayer, bool FirstInBatch) : EgoDuelEvent;
 public sealed record EgoConfirmCardsEvent(int Player, IReadOnlyList<EgoCard> Cards, bool SkipPanel = false) : EgoDuelEvent;
 public sealed record EgoEquipEvent(EgoCard EquipCard, EgoCard TargetCard) : EgoDuelEvent;
 public sealed record EgoBecomeTargetEvent(IReadOnlyList<EgoCard> Targets) : EgoDuelEvent;
@@ -59,5 +70,3 @@ public sealed record EgoPromptIssuedEvent(EgoPendingPrompt Prompt) : EgoDuelEven
 public sealed record EgoRetryEvent() : EgoDuelEvent;
 public sealed record EgoDuelEndedEvent(int Winner, EgoWinReason Reason) : EgoDuelEvent;
 public sealed record EgoSkillActivatedEvent(int Player, string SkillKey, string SkillName, EgoSkillSpeed Speed, uint WireHintCode) : EgoDuelEvent;
-public sealed record EgoCardStampedEvent(EgoCard Card, EgoCardStamp Stamp) : EgoDuelEvent;
-public sealed record EgoRelicTriggeredEvent(int Player, string RelicKey, string RelicName, uint WireHintCode) : EgoDuelEvent;

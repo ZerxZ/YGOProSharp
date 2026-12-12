@@ -54,6 +54,10 @@ public sealed class EgoPlayerField(int teamId)
         (ReserveTeammates.Count > 0 ? ReserveTeammates.Count : (TagMainDeck.Count > 0 || TagExtraDeck.Count > 0 || TagHand.Count > 0 ? 1 : 0));
 
     public int NormalSummonsUsedThisTurn { get; set; }
+    internal bool ExtraNormalSummonUsed { get; set; }
+    // 次数额度与实际活动分开，效果给予的不占次数的召唤仍算一次活动。
+    internal int NormalSummonActivity { get; set; }
+    internal int MonsterSetActivity { get; set; }
     public int SpecialSummonsUsedThisTurn { get; set; }
     public int FlipSummonsUsedThisTurn { get; set; }
     public int AttacksDeclaredThisTurn { get; set; }
@@ -65,8 +69,6 @@ public sealed class EgoPlayerField(int teamId)
     public Dictionary<ulong, int> EffectUsageThisChain { get; } = [];
     public List<EgoFlagEffect> PlayerFlagEffects { get; } = [];
     public List<EgoSkillInstance> Skills { get; } = [];
-    public List<EgoRelicInstance> Relics { get; } = [];
-    public Dictionary<string, long> RogueRunState { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public int GetMainMonsterCount()
     {
@@ -208,6 +210,9 @@ public sealed class EgoPlayerField(int teamId)
     internal void ClearTurnCounters()
     {
         NormalSummonsUsedThisTurn = 0;
+        ExtraNormalSummonUsed = false;
+        NormalSummonActivity = 0;
+        MonsterSetActivity = 0;
         SpecialSummonsUsedThisTurn = 0;
         FlipSummonsUsedThisTurn = 0;
         AttacksDeclaredThisTurn = 0;
@@ -217,8 +222,6 @@ public sealed class EgoPlayerField(int teamId)
         EffectUsageThisTurn.Clear();
         for (int i = 0; i < Skills.Count; i++)
             Skills[i].UsesThisTurn = 0;
-        for (int i = 0; i < Relics.Count; i++)
-            Relics[i].TriggersThisTurn = 0;
 
         foreach (EgoCard monster in EnumerateMonsters())
         {
@@ -229,7 +232,7 @@ public sealed class EgoPlayerField(int teamId)
             monster.AttackedCards.Clear();
             monster.BattledCards.Clear();
             monster.Status &= ~(EgoCardStatus.SetTurn | EgoCardStatus.SummonTurn | EgoCardStatus.FlipSummonTurn |
-                                EgoCardStatus.SpSummonTurn | EgoCardStatus.CannotChangeForm | EgoCardStatus.AttackCanceled);
+                                EgoCardStatus.SpSummonTurn | EgoCardStatus.CannotChangeForm);
         }
 
         foreach (EgoCard spell in EnumerateSpells())

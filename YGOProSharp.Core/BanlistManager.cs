@@ -43,6 +43,15 @@ namespace YGOProSharp.Core
                 s_banlists = loaded;
         }
 
+        /// <summary>兼容原有静态读取接口。各宿主自行持有本次加载结果，不反向查询全局列表。</summary>
+        public static void Publish(IEnumerable<Banlist> banlists)
+        {
+            ArgumentNullException.ThrowIfNull(banlists);
+            var snapshot = banlists.ToList();
+            lock (s_gate)
+                s_banlists = snapshot;
+        }
+
         /// <summary>
         /// 追加或前置加载额外的禁限表文件（默认前置，使扩展/DIY 禁限表排在前面，与主流 srvpro 习惯一致）。
         /// </summary>

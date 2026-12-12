@@ -279,11 +279,28 @@ public sealed partial class EgoLuaBridge
     [EgoLuaMethod("Effect", "GetHandler", Summary = "获取效果当前挂载的卡片", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public EgoCard EffectGetHandler(EgoEffect e) => e.Handler;
 
+    [EgoLuaMethod("Effect", "SetHandler", Summary = "更换效果的处理卡片，保留其注册状态", Compat = EgoLuaApiCompat.Kcg | EgoLuaApiCompat.Ego, IsInstanceMethod = true)]
+    public void EffectSetHandler(EgoEffect e, EgoCard handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        if (e.Handler == handler)
+            return;
+        // KCG 临时实体的快照属于被改写的卡片，修改处理卡不能把还原数据转嫁给另一张卡。
+        if (e.EntityChange is null && e.Handler.Effects.Remove(e))
+            handler.RegisterEffect(e);
+        else
+            e.Handler = handler;
+    }
+
     [EgoLuaMethod("Effect", "GetHandlerPlayer", Summary = "获取效果当前挂载卡片的控制者编号", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public int EffectGetHandlerPlayer(EgoEffect e) => e.IsFieldGlobal ? e.FieldPlayer : e.Handler.Controller;
 
     [EgoLuaMethod("Effect", "GetOwner", Summary = "获取效果原始创建卡片", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public EgoCard EffectGetOwner(EgoEffect e) => e.Owner;
+
+    [EgoLuaMethod("Effect", "SetOwner", Summary = "更换效果的来源卡片，保留处理卡片", Compat = EgoLuaApiCompat.Kcg | EgoLuaApiCompat.Ego, IsInstanceMethod = true)]
+    public void EffectSetOwner(EgoEffect e, EgoCard owner) =>
+        e.Owner = owner ?? throw new ArgumentNullException(nameof(owner));
 
     [EgoLuaMethod("Effect", "GetOwnerPlayer", Summary = "获取效果原始创建卡片的控制者编号", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public int EffectGetOwnerPlayer(EgoEffect e) => e.IsFieldGlobal ? e.FieldPlayer : e.Owner.Controller;

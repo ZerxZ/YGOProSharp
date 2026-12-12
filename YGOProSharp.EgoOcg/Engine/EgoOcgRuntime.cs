@@ -7,6 +7,12 @@ using YGOProSharp.EgoOcg.Scripting;
 
 namespace YGOProSharp.EgoOcg.Engine;
 
+/// <summary>OCG 11.0 创建结果，数值与 EDO 和 KCG 一致。</summary>
+public enum EgoDuelCreationStatus
+{
+    Success, NoOutput, NotCreated, NullDataReader, NullScriptReader, IncompatibleLuaApi, NullRngSeed
+}
+
 /// <summary>
 /// EgoOcg 纯托管运行时（实现 <see cref="IOcgRuntime"/> 与 <see cref="IDuelFactory"/>）。
 /// 可直接替代 <c>NativeOcgRuntime</c> 注入 <c>YGOProSharp.Server</c>，无需任何 C++ 原生动态库；
@@ -27,6 +33,7 @@ public sealed class EgoOcgRuntime(Func<IEgoLuaRuntime?>? luaRuntimeFactory = nul
 
     public void Initialize(OcgRuntimeOptions options)
     {
+        ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(options);
         _cardReader = EgoDuelOptions.WrapClassicCardProvider(options.CardDataProvider);
         _scriptReader = EgoDuelOptions.WrapClassicScriptProvider(options.ScriptProvider);
@@ -53,43 +60,100 @@ public sealed class EgoOcgRuntime(Func<IEgoLuaRuntime?>? luaRuntimeFactory = nul
         _luaRuntimeFactory = factory;
     }
 
+    /// <summary>与 NativeDuelFactory 一致，使用单种子产生八个种子字，再调用 v2。</summary>
     public IDuelSession Create(uint seed)
     {
         ThrowIfDisposed();
-        return CreateSession(new EgoMt19937Rng(seed));
+        EgoMt19937Rng generator = new(seed);
+        Span<uint> words = stackalloc uint[OcgCoreConstants.SeedCount];
+        for (int i = 0; i < words.Length; i++)
+            words[i] = generator.NextUInt32();
+        return Create(words);
     }
 
     public IDuelSession Create(ReadOnlySpan<uint> seedSequence)
     {
         ThrowIfDisposed();
-        return CreateSession(new EgoMt19937Rng(seedSequence));
+        if (seedSequence.Length != OcgCoreConstants.SeedCount)
+            throw new ArgumentException($"需要 {OcgCoreConstants.SeedCount} 个 32 位种子字。", nameof(seedSequence));
+        return CreateSession(new EgoDuelOptions { Rng = new EgoMt19937Rng(seedSequence) });
     }
 
     public IDuelSession CreateLegacy(uint seed)
     {
         ThrowIfDisposed();
-        return CreateSession(new EgoMt19937Rng(seed));
+        return CreateSession(new EgoDuelOptions { Rng = new EgoMt19937Rng(seed) });
     }
 
-    public EgoDuelSession CreateEdoStyle(ReadOnlySpan<ulong> xoshiroSeed, EgoDuelFlags flags = EgoDuelFlags.ModeMr5)
+    /// <summary>报告兼容的宿主 API 版本，与脚本和规则的覆盖范围独立。</summary>
+    public static Version GetVersion() => new(11, 0);
+
+    public EgoDuelSession CreateEdoStyle(ReadOnlySpan<ulong> xoshiroSeed, EgoDuelFlags flags = EgoDuelFlags.ModeMr5) =>
+        CreateModern(xoshiroSeed, flags, EgoApiProfile.Edo);
+
+    public EgoDuelSession CreateKcgStyle(ReadOnlySpan<ulong> xoshiroSeed, EgoDuelFlags flags = EgoDuelFlags.ModeMr5) =>
+        CreateModern(xoshiroSeed, flags, EgoApiProfile.Kcg);
+
+    private EgoDuelSession CreateModern(ReadOnlySpan<ulong> seed, EgoDuelFlags flags, EgoApiProfile profile)
     {
         ThrowIfDisposed();
-        return CreateSession(new EgoXoshiro256Rng(xoshiroSeed), flags);
-    }
-
-    private EgoDuelSession CreateSession(IEgoRng rng, EgoDuelFlags flags = EgoDuelFlags.ModeMr5) =>
-        new(new EgoDuelOptions
+        return CreateSession(new EgoDuelOptions
         {
             Flags = flags,
-            Rng = rng,
-            ContentCatalog = ContentCatalog.Cards.Count > 0 ? ContentCatalog : null,
-            ContentLayout = ContentLayout,
-            EraScriptReader = _eraScriptReader,
-            CardReader = _cardReader,
-            ScriptReader = _scriptReader,
-            ScriptRegistry = ScriptRegistry,
-            LuaRuntime = _luaRuntimeFactory()
+            MasterRule = EgoDuelRuleset.InferMasterRule(flags),
+            Rng = new EgoXoshiro256Rng(seed),
+            Profile = profile
         });
+    }
+
+    /// <summary>OCG_CreateDuel 对应的严格入口。允许按局覆盖读取器、两队开局数值及日志。</summary>
+    public EgoDuelCreationStatus CreateDuel(ReadOnlySpan<ulong> seed, EgoDuelOptions options,
+        out EgoDuelSession? session)
+    {
+        ThrowIfDisposed();
+        ArgumentNullException.ThrowIfNull(options);
+        session = null;
+        if (options.CardReader is null && _cardReader is null)
+            return EgoDuelCreationStatus.NullDataReader;
+        if (options.ScriptReader is null && _scriptReader is null)
+            return EgoDuelCreationStatus.NullScriptReader;
+        if (seed.Length != 4 || !seed.ContainsAnyExcept(0UL))
+            return EgoDuelCreationStatus.NullRngSeed;
+
+        session = CreateSession(options with
+        {
+            Profile = options.Profile == EgoApiProfile.Kcg ? EgoApiProfile.Kcg : EgoApiProfile.Edo,
+            MasterRule = EgoDuelRuleset.InferMasterRule(options.Flags),
+            Rng = new EgoXoshiro256Rng(seed)
+        });
+        return EgoDuelCreationStatus.Success;
+    }
+
+    public EgoDuelSession CreateSession(EgoDuelOptions options)
+    {
+        ThrowIfDisposed();
+        ArgumentNullException.ThrowIfNull(options);
+        IEgoLuaRuntime? lua = options.LuaRuntime ?? _luaRuntimeFactory();
+        try
+        {
+            return new EgoDuelSession(options with
+            {
+                ContentCatalog = options.ContentCatalog ?? ContentCatalog,
+                ContentLayout = options.ContentLayout == EgoContentLayout.Default ? ContentLayout : options.ContentLayout,
+                EraScriptReader = options.EraScriptReader ?? _eraScriptReader,
+                CardReader = options.CardReader ?? _cardReader,
+                ScriptReader = options.ScriptReader ?? _scriptReader,
+                ScriptRegistry = options.ScriptRegistry ?? ScriptRegistry,
+                LuaRuntime = lua
+            });
+        }
+        catch
+        {
+            if (options.LuaRuntime is null)
+                lua?.Dispose();
+            throw;
+        }
+    }
 
     public void Dispose() => _disposed = true;
 

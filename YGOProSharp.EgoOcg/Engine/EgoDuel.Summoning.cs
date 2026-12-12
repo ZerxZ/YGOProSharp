@@ -19,7 +19,7 @@ public sealed partial class EgoDuel
             return false;
 
         int destPlayer = targetPlayer is 0 or 1 ? targetPlayer : sumPlayer;
-        EgoEffect? se = reasonEffect ?? Chains.ActiveContextLink?.Effect;
+        EgoEffect? se = reasonEffect ?? Chains.ReasonEffect;
 
         if (card is not null && HasUsedSpSummonOnce(sumPlayer, card.SpSummonOnceCode))
             return false;
@@ -152,11 +152,18 @@ public sealed partial class EgoDuel
 
         int actualSummonPlayer = sumPlayer is 0 or 1 ? sumPlayer.Value : targetPlayer;
         EgoSummonType normalizedSumType = summonType == EgoSummonType.None ? EgoSummonType.Special : (summonType | EgoSummonType.Special);
-        EgoEffect? effectiveReason = sumEffect ?? Chains.ActiveContextLink?.Effect;
+        EgoEffect? effectiveReason = sumEffect ?? Chains.ReasonEffect;
 
         if (!CanCardBeSpecialSummoned(card, effectiveReason, normalizedSumType, actualSummonPlayer, targetPlayer, position, noCheck, noLimit))
             return false;
 
+        return PlaceSpecialSummon(card, targetPlayer, position, normalizedSumType, actualSummonPlayer, zone, forcedSlot, effectiveReason, false);
+    }
+
+    private bool PlaceSpecialSummon(EgoCard card, int targetPlayer, CardPosition position,
+        EgoSummonType normalizedSumType, int actualSummonPlayer, uint zone, int? forcedSlot,
+        EgoEffect? effectiveReason, bool ruleSummon)
+    {
         int slot;
         if (forcedSlot is { } explicitSlot && explicitSlot >= 0)
         {
@@ -174,6 +181,14 @@ public sealed partial class EgoDuel
         if (slot < 0)
             return false;
 
+        return CommitSpecialPlacement(card, targetPlayer, position, normalizedSumType, actualSummonPlayer, slot,
+            effectiveReason, ruleSummon);
+    }
+
+    // 常规特召及同调均在提交素材前确定合法格位，提交阶段不再重新选格。
+    private bool CommitSpecialPlacement(EgoCard card, int targetPlayer, CardPosition position,
+        EgoSummonType normalizedSumType, int actualSummonPlayer, int slot, EgoEffect? effectiveReason, bool ruleSummon)
+    {
         CardLocation srcLoc = card.Location;
         Zones.MoveCard(card, targetPlayer, CardLocation.MonsterZone, slot, position, EgoReason.SpSummon);
         card.TurnId = TurnCount;
@@ -182,7 +197,17 @@ public sealed partial class EgoDuel
         card.SummonPlayer = actualSummonPlayer;
         card.ReasonEffect = effectiveReason;
         card.ReasonPlayer = actualSummonPlayer;
-        card.Status |= EgoCardStatus.SpSummonStep | EgoCardStatus.Summoning | EgoCardStatus.SpSummonTurn;
+        card.Status &= ~(EgoCardStatus.EffectEnabled | EgoCardStatus.SummonDisabled);
+        if (ruleSummon)
+        {
+            Array.Clear(_hintTiming);
+            MarkPhaseActivity();
+            if ((Flags & EgoDuelFlags.SpSummonOnceOldNegate) != 0)
+                MarkSpSummonOnceUsed(actualSummonPlayer, card.SpSummonOnceCode);
+            BeginSummonWindow(card, SummonStage.Announce);
+            return true;
+        }
+        card.Status |= EgoCardStatus.SpSummonStep;
 
         bool completesProc = IsProperProcedureSummon(card, normalizedSumType, effectiveReason) ||
                              (!card.ReviveLimitEnabled && !card.HasActiveEffect(EgoEffectCode.ReviveLimit) && !card.IsExtraDeckMonster && !card.IsType(CardType.Ritual) && !card.IsType(CardType.SpSummon));
@@ -193,7 +218,7 @@ public sealed partial class EgoDuel
             _stepSummoningBuffer.Add(card);
 
         MarkSpSummonOnceUsed(actualSummonPlayer, card.SpSummonOnceCode);
-        EmitEvent(new EgoCardSummonedEvent(card, GameMessage.SpSummoning));
+        EmitEvent(new EgoSummonAnnouncedEvent(card, GameMessage.SpSummoning));
         return true;
     }
 
@@ -214,34 +239,40 @@ public sealed partial class EgoDuel
 
         int actualSummonPlayer = sumPlayer is 0 or 1 ? sumPlayer.Value : targetPlayer;
         EgoSummonType normalizedSumType = summonType == EgoSummonType.None ? EgoSummonType.Special : (summonType | EgoSummonType.Special);
-        EgoEffect? effectiveReason = sumEffect ?? Chains.ActiveContextLink?.Effect;
+        EgoEffect? effectiveReason = sumEffect ?? Chains.ReasonEffect;
 
         if (!CanCardBeSpecialSummoned(card, effectiveReason, normalizedSumType, actualSummonPlayer, targetPlayer, allowedPositions, noCheck, noLimit))
             return false;
 
+        var choice = await ChooseSpecialPlacement(card, actualSummonPlayer, targetPlayer, allowedPositions, zone, ct);
+        return choice is { } place && SpecialSummonStep(card, targetPlayer, place.Position, normalizedSumType,
+            actualSummonPlayer, zone, place.Slot, noCheck, noLimit, effectiveReason);
+    }
+
+    // MoveToField 先确定格位，再询问表示形式。只有一个合法选项时不发询问。
+    private async ValueTask<(CardPosition Position, int? Slot)?> ChooseSpecialPlacement(EgoCard card,
+        int player, int targetPlayer, CardPosition allowedPositions, uint zone, CancellationToken ct)
+    {
+        if (card.IsType(CardType.Link))
+            allowedPositions = CardPosition.FaceUpAttack;
         if (!Interactions.HasActiveCoroutine)
-            return SpecialSummonStep(card, targetPlayer, allowedPositions, normalizedSumType, actualSummonPlayer, zone, null, noCheck, noLimit, effectiveReason);
+            return (allowedPositions, null);
 
-        CardPosition chosenPos = card.IsType(CardType.Link)
-            ? CardPosition.FaceUpAttack
-            : await SelectPositionAsync(actualSummonPlayer, card, allowedPositions == 0 ? CardPosition.FaceUp : allowedPositions, ct);
-
-        int? chosenSlot = null;
+        int? slot = null;
         if (ShouldPromptZoneSelection)
         {
-            uint disabledMask = BuildMonsterPlaceDisabledMask(actualSummonPlayer, targetPlayer, card, actualSummonPlayer, zone);
-            if ((~disabledMask & ~GetStructuralInvalidPlaceMask()) == 0U)
-                return false;
-
-            int selPlayer = (uint)actualSummonPlayer <= 1U ? actualSummonPlayer : targetPlayer;
-            uint hintCode = (chosenPos & CardPosition.FaceUp) != 0 ? card.Data.Code : 0U;
-            EgoPlaceSelectedAnswer placeAns = await SelectPlaceAsync(selPlayer, 1, disabledMask, isDisableField: false, hintCode, ct);
-            if (placeAns.Canceled || placeAns.Zones.Count == 0)
-                return false;
-            chosenSlot = placeAns.Zones[0].Sequence;
+            uint disabled = BuildMonsterPlaceDisabledMask(player, targetPlayer, card, player, zone);
+            if ((~disabled & ~GetStructuralInvalidPlaceMask()) == 0U)
+                return null;
+            uint hint = (allowedPositions & CardPosition.FaceUp) != 0 ? card.Data.Code : 0U;
+            var answer = await SelectPlaceAsync(player, 1, disabled, false, hint, ct);
+            if (answer.Canceled || answer.Zones.Count == 0)
+                return null;
+            slot = answer.Zones[0].Sequence;
         }
-
-        return SpecialSummonStep(card, targetPlayer, chosenPos, normalizedSumType, actualSummonPlayer, zone, chosenSlot, noCheck, noLimit, effectiveReason);
+        CardPosition position = await SelectPositionAsync(player, card,
+            allowedPositions == 0 ? CardPosition.FaceUp : allowedPositions, ct);
+        return (position, slot);
     }
 
     /// <summary>
@@ -254,8 +285,16 @@ public sealed partial class EgoDuel
         if (_stepSummoningBuffer.Count == 0)
             return 0;
 
-        List<EgoCard> completed = [.. _stepSummoningBuffer];
+        List<EgoCard> completed = [];
+        foreach (EgoCard pending in _stepSummoningBuffer)
+        {
+            pending.Status &= ~EgoCardStatus.SpSummonStep;
+            if (pending.Location == CardLocation.MonsterZone && !pending.IsStatus(EgoCardStatus.SummonDisabled))
+                completed.Add(pending);
+        }
         _stepSummoningBuffer.Clear();
+        if (completed.Count == 0)
+            return 0;
 
         List<EgoCard> usedMaterials = [];
         int primaryPlayer = completed[0].SummonPlayer;
@@ -266,8 +305,9 @@ public sealed partial class EgoDuel
         for (int i = 0; i < completed.Count; i++)
         {
             EgoCard c = completed[i];
-            c.Status &= ~(EgoCardStatus.SpSummonStep | EgoCardStatus.Summoning);
-            c.Status |= EgoCardStatus.EffectEnabled;
+            c.Status |= EgoCardStatus.SpSummonTurn;
+            if (c.IsFaceUp)
+                c.Status |= EgoCardStatus.EffectEnabled;
             RecordCardActivity(c.SummonPlayer, (int)EgoActivityType.Summon, c);
             RecordCardActivity(c.SummonPlayer, (int)EgoActivityType.SpSummon, c);
             for (int m = 0; m < c.SummonMaterials.Count; m++)
@@ -277,6 +317,8 @@ public sealed partial class EgoDuel
             }
         }
 
+        // 同时特召只发一条完成消息，逐张宣言保留在 SpecialSummonStep。
+        EmitEvent(new EgoCardSummonedEvent(completed[0], GameMessage.SpSummoning) { AlreadyAnnounced = true });
         EgoGroup summonedGroup = new(completed);
         LastOperatedGroup = summonedGroup;
 
@@ -287,12 +329,7 @@ public sealed partial class EgoDuel
             if (usedMaterials.Count > 0)
             {
                 EgoGroup matGrp = new(usedMaterials);
-                EgoReason matReason = EgoReason.Material | EgoReason.SpSummon;
-                if ((completed[0].SummonType & EgoSummonType.Fusion) == EgoSummonType.Fusion) matReason |= EgoReason.Fusion;
-                else if ((completed[0].SummonType & EgoSummonType.Synchro) == EgoSummonType.Synchro) matReason |= EgoReason.Synchro;
-                else if ((completed[0].SummonType & EgoSummonType.Xyz) == EgoSummonType.Xyz) matReason |= EgoReason.Xyz;
-                else if ((completed[0].SummonType & EgoSummonType.Link) == EgoSummonType.Link) matReason |= EgoReason.Link;
-                else if ((completed[0].SummonType & EgoSummonType.Ritual) == EgoSummonType.Ritual) matReason |= EgoReason.Ritual;
+                EgoReason matReason = EgoReason.Material | EgoReason.SpSummon | MaterialReason(completed[0].SummonType);
 
                 for (int i = 0; i < usedMaterials.Count; i++)
                     usedMaterials[i].Reason |= matReason;
@@ -365,22 +402,37 @@ public sealed partial class EgoDuel
         return SpecialSummonComplete();
     }
 
+    private static EgoReason MaterialReason(EgoSummonType type) => (EgoSummonType)((uint)type & 0xFF000000U) switch
+    {
+        EgoSummonType.Synchro => EgoReason.Synchro,
+        EgoSummonType.Xyz => EgoReason.Xyz,
+        EgoSummonType.Link => EgoReason.Link,
+        EgoSummonType.Fusion => EgoReason.Fusion,
+        EgoSummonType.Ritual => EgoReason.Ritual,
+        _ => EgoReason.SpSummon
+    };
+
     public bool SpecialSummonRule(int player, EgoCard card, EgoSummonType sumType = EgoSummonType.Special)
     {
         if (card is null || (uint)player > 1U)
             return false;
+        if (IsSynchroProcedure(card, (uint)sumType))
+            return TrySynchroSummon(player, card, null, null, 0, 0, execute: true);
         List<EgoEffect> procs = FindUsableSpSummonProcs(player, card, sumType);
-        if (procs.Count > 0)
+        if (procs.Count == 0)
+            return false;
+        uint generation = card.RelationGeneration;
+        return RunOrReserveAction(() =>
         {
-            ExecuteSpecialSummonProc(card, fallback: null, forcedProc: procs[0]);
-            return true;
-        }
-        return SpecialSummon(card, player, CardPosition.FaceUpAttack, sumType == EgoSummonType.None ? EgoSummonType.Special : sumType, player);
+            if (card.RelationGeneration == generation && procs[0].IsActive)
+                ExecuteSpecialSummonProc(card, fallback: null, forcedProc: procs[0], player);
+        });
     }
 
     // ==================== 规则特殊召唤手续（EFFECT_SPSUMMON_PROC & 灵摆召唤） ====================
 
-    internal List<EgoEffect> FindUsableSpSummonProcs(int player, EgoCard card, EgoSummonType requiredType = EgoSummonType.None)
+    internal List<EgoEffect> FindUsableSpSummonProcs(int player, EgoCard card,
+        EgoSummonType requiredType = EgoSummonType.None, object?[]? synchroArguments = null)
     {
         List<EgoEffect> usable = [];
         if (card is null || (uint)player > 1U)
@@ -418,12 +470,13 @@ public sealed partial class EgoDuel
                     Duel = this,
                     Effect = eff,
                     Handler = card,
-                    TriggerPlayer = player
+                    TriggerPlayer = player,
+                    SummonArguments = synchroArguments
                 };
                 if (!eff.Condition(ctx))
                     continue;
             }
-            else
+            else if (synchroArguments is null)
             {
                 int availZones = card.Location == CardLocation.Extra
                     ? Zones.CountFreeExtraDeckZones(destPlayer, card)
@@ -436,125 +489,21 @@ public sealed partial class EgoDuel
         return usable;
     }
 
-    private bool TryGetPendulumScaleEntry(int player, out EgoCard? leftScaleCard)
+    private void ExecuteSpecialSummonProc(EgoCard card, EgoPendingPrompt? fallback, EgoEffect? forcedProc = null,
+        int? player = null, object?[]? synchroArguments = null)
     {
-        leftScaleCard = null;
-        if ((Flags & EgoDuelFlags.PZone) == 0 || _pendulumSummonedThisTurn || (uint)player > 1U)
-            return false;
-
-        (int pLeft, int pRight) = Zones.GetPendulumZoneSlots();
-        EgoPlayerField pf = Players[player];
-        EgoCard? left = (uint)pLeft < (uint)pf.SpellZones.Length ? pf.SpellZones[pLeft] : null;
-        EgoCard? right = (uint)pRight < (uint)pf.SpellZones.Length ? pf.SpellZones[pRight] : null;
-        if (left is not { IsInPendulumZone: true, IsFaceUp: true } || right is not { IsInPendulumZone: true, IsFaceUp: true })
-            return false;
-
-        List<EgoCard> candidates = CollectPendulumSummonCandidates(player, left, right);
-        if (candidates.Count == 0)
-            return false;
-
-        leftScaleCard = left;
-        return true;
-    }
-
-    private List<EgoCard> CollectPendulumSummonCandidates(int player, EgoCard leftScale, EgoCard rightScale)
-    {
-        List<EgoCard> result = [];
-        uint s1 = leftScale.GetLeftScale();
-        uint s2 = rightScale.GetRightScale();
-        uint minScale = Math.Min(s1, s2);
-        uint maxScale = Math.Max(s1, s2);
-        if (maxScale <= minScale + 1)
-            return result;
-
-        EgoPlayerField pf = Players[player];
-        int freeMain = Zones.CountFreeMonsterZones(player);
-        int freeEx = Zones.CountFreeExtraDeckZones(player);
-
-        foreach (EgoCard c in pf.Hand)
-        {
-            if (!c.IsMonster || freeMain <= 0)
-                continue;
-            uint lv = c.GetLevel();
-            if (lv > minScale && lv < maxScale &&
-                CanCardBeSpecialSummoned(c, leftScale.Effects.FirstOrDefault(), EgoSummonType.Pendulum, player, player, CardPosition.FaceUp, noCheck: false, noLimit: false))
-            {
-                result.Add(c);
-            }
-        }
-
-        foreach (EgoCard c in pf.Extra)
-        {
-            if (!c.IsMonster || !c.IsFaceUp || !c.IsType(CardType.Pendulum) || freeEx <= 0)
-                continue;
-            uint lv = c.GetLevel();
-            if (lv > minScale && lv < maxScale &&
-                CanCardBeSpecialSummoned(c, leftScale.Effects.FirstOrDefault(), EgoSummonType.Pendulum, player, player, CardPosition.FaceUp, noCheck: false, noLimit: false))
-            {
-                result.Add(c);
-            }
-        }
-        return result;
-    }
-
-    private void ExecutePendulumSummon(int player, EgoCard scaleEntry, EgoPendingPrompt? fallback)
-    {
-        (int pLeft, int pRight) = Zones.GetPendulumZoneSlots();
-        EgoPlayerField pf = Players[player];
-        EgoCard? left = (uint)pLeft < (uint)pf.SpellZones.Length ? pf.SpellZones[pLeft] : null;
-        EgoCard? right = (uint)pRight < (uint)pf.SpellZones.Length ? pf.SpellZones[pRight] : null;
-        if (left is null || right is null)
-        {
-            RejectAndRetry(fallback);
-            return;
-        }
-
-        List<EgoCard> candidates = CollectPendulumSummonCandidates(player, left, right);
-        int maxCount = Math.Min(candidates.Count, Math.Max(1, Zones.CountFreeMonsterZones(player) + ((Flags & EgoDuelFlags.EmZone) != 0 ? 1 : 0)));
-        if (candidates.Count == 0 || maxCount <= 0)
-        {
-            RejectAndRetry(fallback);
-            return;
-        }
-
-        _ = scaleEntry;
-        bool succeeded = false;
-        EgoPendingPrompt? suspended = Interactions.StartAndPump(
-            async ct =>
-            {
-                IReadOnlyList<EgoCard> chosen = await SelectCardsAsync(player, candidates, 1, maxCount, cancelable: true, "pendulum_summon", ct);
-                if (chosen.Count == 0)
-                    return;
-
-                int exChosen = chosen.Count(static c => c.Location == CardLocation.Extra);
-                if (exChosen > Math.Max(1, Zones.CountFreeExtraDeckZones(player)))
-                    return;
-
-                _pendulumSummonedThisTurn = true;
-                int summoned = await SpecialSummonGroupAsync(new EgoGroup(chosen), player, CardPosition.FaceUp, EgoSummonType.Pendulum, player, 0xFFU, noCheck: false, noLimit: false, ct);
-                succeeded = summoned > 0;
-            },
-            onCompleted: () =>
-            {
-                if (!succeeded && !IsEnded && fallback is not null)
-                    RejectAndRetry(fallback);
-                else if (succeeded && !IsEnded)
-                    EventBus.TryProcessPendingTriggers(EgoChainContinuation.IdleMainPhase);
-            });
-
-        if (suspended is not null)
-            IssuePrompt(suspended);
-    }
-
-    private void ExecuteSpecialSummonProc(EgoCard card, EgoPendingPrompt? fallback, EgoEffect? forcedProc = null)
-    {
+        int summoner = player ?? TurnPlayer;
         if (forcedProc is null && card.Location == CardLocation.SpellZone && card.IsInPendulumZone)
         {
-            ExecutePendulumSummon(TurnPlayer, card, fallback);
+            if (PlanGroupSummon(summoner, EgoSummonType.Pendulum, false, null) is { } plan &&
+                plan.Entry == card)
+                ExecuteGroupSummon(plan, fallback);
+            else
+                RejectAndRetry(fallback);
             return;
         }
 
-        List<EgoEffect> procs = forcedProc is not null ? [forcedProc] : FindUsableSpSummonProcs(TurnPlayer, card);
+        List<EgoEffect> procs = forcedProc is not null ? [forcedProc] : FindUsableSpSummonProcs(summoner, card);
         if (procs.Count == 0)
         {
             // 严禁在无合法 SpSummonProc 时回退白送特殊召唤！
@@ -568,7 +517,7 @@ public sealed partial class EgoDuel
 
         (int DestPlayer, CardPosition AllowedPos, EgoSummonType SumType) ResolveProcSpec(EgoEffect proc)
         {
-            int destPlayer = proc.IsHasProperty(EgoEffectFlag.SpSumParam) && proc.TargetRangeOpp == 1 ? (1 - TurnPlayer) : TurnPlayer;
+            int destPlayer = proc.IsHasProperty(EgoEffectFlag.SpSumParam) && proc.TargetRangeOpp == 1 ? (1 - summoner) : summoner;
             CardPosition allowedPos = proc.IsHasProperty(EgoEffectFlag.SpSumParam) && proc.TargetRangeSelf != 0
                 ? (CardPosition)proc.TargetRangeSelf
                 : CardPosition.FaceUp;
@@ -587,7 +536,7 @@ public sealed partial class EgoDuel
                     if (procs.Count > 1)
                     {
                         List<string> descs = [.. procs.Select(static p => p.Description.ToString(System.Globalization.CultureInfo.InvariantCulture))];
-                        int optIdx = await SelectOptionAsync(TurnPlayer, descs, null, ct);
+                        int optIdx = await SelectOptionAsync(summoner, descs, null, ct);
                         proc = procs[Math.Clamp(optIdx, 0, procs.Count - 1)];
                     }
 
@@ -597,7 +546,8 @@ public sealed partial class EgoDuel
                         Duel = this,
                         Effect = proc,
                         Handler = card,
-                        TriggerPlayer = TurnPlayer
+                        TriggerPlayer = summoner,
+                        SummonArguments = synchroArguments
                     };
 
                     if (proc.AsyncTarget is not null && !await proc.AsyncTarget(ctx, ct))
@@ -615,19 +565,31 @@ public sealed partial class EgoDuel
                     else
                         proc.Operation?.Invoke(ctx);
 
-                    Chains.RecordEffectUsage(TurnPlayer, proc);
-                    if (!IsEnded)
+                    Chains.RecordEffectUsage(summoner, proc);
+                    if (IsEnded)
+                        return;
+                    if (!CanCardBeSpecialSummoned(card, proc, sumType, summoner, destPlayer, allowedPos, false, false))
                     {
-                        if (!await SpecialSummonAsync(card, destPlayer, allowedPos, sumType, TurnPlayer, 0xFFU, ct, noCheck: false, noLimit: false, sumEffect: proc))
-                            passed = false;
+                        passed = false;
+                        return;
+                    }
+                    EgoCardStatus before = card.Status;
+                    EgoReason reason = card.Reason;
+                    card.Status &= ~EgoCardStatus.EffectEnabled;
+                    card.Reason = EgoReason.SpSummon;
+                    var choice = await ChooseSpecialPlacement(card, summoner, destPlayer, allowedPos, 0xFFU, ct);
+                    if (choice is not { } place || !PlaceSpecialSummon(card, destPlayer, place.Position, sumType,
+                        summoner, 0xFFU, place.Slot, proc, true))
+                    {
+                        card.Status = before;
+                        card.Reason = reason;
+                        passed = false;
                     }
                 },
                 onCompleted: () =>
                 {
                     if (!passed && !IsEnded)
                         PromptIdleCommands();
-                    else if (passed && !IsEnded)
-                        EventBus.TryProcessPendingTriggers(EgoChainContinuation.IdleMainPhase);
                 });
 
             if (suspended is not null)
@@ -642,7 +604,8 @@ public sealed partial class EgoDuel
             Duel = this,
             Effect = syncProc,
             Handler = card,
-            TriggerPlayer = TurnPlayer
+            TriggerPlayer = summoner,
+            SummonArguments = synchroArguments
         };
 
         if (syncProc.Target is not null && !syncProc.Target(syncCtx))
@@ -651,12 +614,12 @@ public sealed partial class EgoDuel
             return;
         }
         syncProc.Operation?.Invoke(syncCtx);
-        Chains.RecordEffectUsage(TurnPlayer, syncProc);
+        Chains.RecordEffectUsage(summoner, syncProc);
         if (!IsEnded)
         {
             CardPosition defaultSyncPos = (syncPos & CardPosition.FaceUpAttack) != 0 ? CardPosition.FaceUpAttack : syncPos;
-            if (SpecialSummon(card, syncDest, defaultSyncPos, syncSumType, TurnPlayer, 0xFFU, null, noCheck: false, noLimit: false, sumEffect: syncProc))
-                EventBus.TryProcessPendingTriggers(EgoChainContinuation.IdleMainPhase);
+            if (CanCardBeSpecialSummoned(card, syncProc, syncSumType, summoner, syncDest, defaultSyncPos, false, false))
+                PlaceSpecialSummon(card, syncDest, defaultSyncPos, syncSumType, summoner, 0xFFU, null, syncProc, true);
         }
     }
 
@@ -666,33 +629,84 @@ public sealed partial class EgoDuel
     {
         if (target is null || (uint)target.Controller > 1U)
             return new EgoGroup();
-        return GetMatchingGroup(target.Controller, CardLocation.MonsterZone, 0,
-            static m => !m.HasActiveEffect(EgoEffectCode.UnreleasableSum) && !m.HasActiveEffect(EgoEffectCode.CannotRelease));
+        return new EgoGroup(TributeCandidates(target, null, target.Controller));
     }
 
     private static int GetMonsterTributeWeight(EgoCard monster) =>
         monster.HasActiveEffect(EgoEffectCode.TripleTribute) ? 3 :
         monster.HasActiveEffect(EgoEffectCode.DoubleTribute) ? 2 : 1;
 
+    // mg 只限制可选范围，不能把手牌或不可解放的怪兽变成祭品。
+    private List<EgoCard> TributeCandidates(EgoCard target, EgoGroup? mg, int destination)
+    {
+        IEnumerable<EgoCard> monsters = Players[target.Controller].EnumerateMonsters();
+        if (destination != target.Controller)
+            monsters = monsters.Concat(Players[destination].EnumerateMonsters());
+        return [.. monsters.Where(m => (mg is null || mg.Contains(m)) &&
+            !m.HasActiveEffect(EgoEffectCode.UnreleasableSum) && !m.HasActiveEffect(EgoEffectCode.CannotRelease))];
+    }
+
+    private bool CanPayTributes(int destination, uint zone, int min, int max, IReadOnlyList<EgoCard> candidates)
+    {
+        if (min < 0 || max < min || (uint)destination > 1U)
+            return false;
+
+        // 每张候选的权重至少为 1，达到 min 最多需 min 张。已有空格时只需检查总权重。
+        if (candidates.Sum(GetMonsterTributeWeight) < min)
+            return false;
+        if (GetMZoneCountWithMask(destination, zone: zone).Count > 0)
+            return true;
+        // 满场时至少有一张候选要能实际腾出指定格。禁用格不能靠解放恢复。
+        return max > 0 && GetMZoneCountWithMask(destination, new EgoGroup(candidates), zone: zone).Count > 0;
+    }
+
     public bool CheckTribute(EgoCard target, int min, int max, EgoGroup? mg = null, int toPlayer = -1, uint zone = 0x1F)
     {
-        _ = (toPlayer, zone, max);
-        if (target is null)
+        if (target is null || (uint)target.Controller > 1U)
             return false;
-        int needed = Math.Max(0, min);
-        if (needed == 0)
-            return true;
-        EgoGroup pool = mg ?? GetTributeGroup(target);
-        int power = 0;
-        foreach (EgoCard m in pool)
+        int dest = toPlayer == -1 ? target.Controller : toPlayer;
+        return (uint)dest <= 1U && CanPayTributes(dest, zone, min, max, TributeCandidates(target, mg, dest));
+    }
+
+    internal EgoTributePrompt? PlanTributeSelection(int player, EgoCard target, int min, int max,
+        EgoGroup? mg, int toPlayer, uint zone, bool cancelable)
+    {
+        int destination = toPlayer == -1 ? player : toPlayer;
+        if ((uint)player > 1U || (uint)destination > 1U || target is null || target.Duel != this || max <= 0)
+            return null;
+        var candidates = TributeCandidates(target, mg, destination);
+        if (candidates.Count == 0 || !CanPayTributes(destination, zone, min, max, candidates))
+            return null;
+        return new(player, target, false, min, candidates)
         {
-            if (m.HasActiveEffect(EgoEffectCode.UnreleasableSum) || m.HasActiveEffect(EgoEffectCode.CannotRelease))
-                continue;
-            power += GetMonsterTributeWeight(m);
-            if (power >= needed)
-                return true;
+            MaximumCount = max, Destination = destination, Zone = zone, Cancelable = cancelable
+        };
+    }
+
+    // 非交互调用也必须返回一组完整可用的祭品。先腾出格位，再补足权重。
+    internal EgoGroup SelectTributesImmediately(EgoTributePrompt prompt)
+    {
+        EgoGroup selected = new();
+        int power = 0;
+        if (GetMZoneCountWithMask(prompt.Destination, zone: prompt.Zone).Count == 0)
+        {
+            var required = prompt.Candidates.FirstOrDefault(c =>
+                GetMZoneCountWithMask(prompt.Destination, c, zone: prompt.Zone).Count > 0);
+            if (required is null)
+                return selected;
+            selected.AddCard(required);
+            power = GetMonsterTributeWeight(required);
         }
-        return false;
+        foreach (var card in prompt.Candidates)
+        {
+            if (power >= prompt.RequiredCount || selected.Count >= prompt.MaximumCount)
+                break;
+            if (selected.Contains(card))
+                continue;
+            selected.AddCard(card);
+            power += GetMonsterTributeWeight(card);
+        }
+        return power >= prompt.RequiredCount ? selected : new EgoGroup();
     }
 
     public void IncreaseSummonedCount(EgoCard? card = null)
@@ -703,375 +717,416 @@ public sealed partial class EgoDuel
         _ = card;
     }
 
-    public bool CheckSummonedCount(EgoCard? card = null)
+    public bool CheckSummonedCount(EgoCard? card = null) =>
+        HasSummonCount(Chains.ActiveContextLink?.TriggerPlayer ?? TurnPlayer, card, false, out _);
+
+    private bool HasSummonCount(int player, EgoCard? card, bool isSet, out bool extra)
     {
-        int p = Chains.ActiveContextLink?.TriggerPlayer ?? TurnPlayer;
-        if ((uint)p > 1U)
+        extra = false;
+        if ((uint)player > 1U)
             return false;
-        if (card is not null && card.HasActiveEffect(EgoEffectCode.ExtraSummonCount))
-            return true;
         int limit = Ruleset.AllowsUnlimitedNormalSummons ? int.MaxValue : 1;
-        foreach (EgoEffect eff in EnumeratePlayerEffects(p, EgoEffectCode.SetSummonCountLimit))
+        foreach (EgoEffect eff in EnumeratePlayerEffects(player, EgoEffectCode.SetSummonCountLimit))
             limit = Math.Max(limit, eff.EvaluateIntValue(card));
-        return Players[p].NormalSummonsUsedThisTurn < limit;
+        if (Players[player].NormalSummonsUsedThisTurn < limit)
+            return true;
+        extra = !Players[player].ExtraNormalSummonUsed &&
+            card?.HasActiveEffect(isSet ? EgoEffectCode.ExtraSetCount : EgoEffectCode.ExtraSummonCount) == true;
+        return extra;
     }
 
-    internal List<EgoEffect> FindUsableNormalSummonProcs(int player, EgoCard card, bool isSet)
-    {
-        List<EgoEffect> procs = [];
-        EgoEffectCode limitCode = isSet ? EgoEffectCode.LimitSetProc : EgoEffectCode.LimitSummonProc;
-        EgoEffectCode optCode = isSet ? EgoEffectCode.SetProc : EgoEffectCode.SummonProc;
-        bool hasLimitProc = card.Effects.Any(e => e.IsActive && e.Code == limitCode);
+    private readonly record struct NormalSummonPlan(
+        int Player, EgoCard Card, bool IsSet, bool IgnoreCount, bool Extra, uint Zone,
+        EgoTributePrompt? Tribute, EgoEffectContext? Procedure);
 
-        for (int i = 0; i < card.Effects.Count; i++)
+    internal bool CanNormalSummonOrSet(int player, EgoCard card, bool isSet,
+        bool ignoreCount = false, EgoEffect? procedure = null, int minTribute = 0, uint zone = 0x1F) =>
+        PlanNormalSummon(player, card, isSet, ignoreCount, procedure, minTribute, zone) is not null;
+
+    // 空闲菜单、Card.IsSummonable 和 Duel.Summon 都在当前场面上计算同一份可行手续。
+    private NormalSummonPlan? PlanNormalSummon(int player, EgoCard card, bool isSet,
+        bool ignoreCount, EgoEffect? procedure, int minTribute, uint zone)
+    {
+        zone &= 0x1F;
+        if (IsEnded || (uint)player > 1U || zone == 0 || minTribute < 0 ||
+            card is null || card.Controller != player || card.Location != CardLocation.Hand ||
+            !Players[player].Hand.Contains(card) || !card.IsMonster || card.IsExtraDeckMonster ||
+            card.IsType(CardType.Ritual) || card.IsType(CardType.SpSummon) || card.ReviveLimitEnabled ||
+            card.IsStatus(EgoCardStatus.Forbidden) || card.HasActiveEffect(EgoEffectCode.UnsummonableCard))
+            return null;
+
+        var forbidden = isSet ? EgoEffectCode.CannotMSet : EgoEffectCode.CannotSummon;
+        bool extra = false;
+        if (card.HasActiveEffect(forbidden) || IsPlayerAffectedByEffect(player, forbidden) ||
+            (!ignoreCount && !HasSummonCount(player, card, isSet, out extra)))
+            return null;
+
+        var limitCode = isSet ? EgoEffectCode.LimitSetProc : EgoEffectCode.LimitSummonProc;
+        var procCode = isSet ? EgoEffectCode.SetProc : EgoEffectCode.SummonProc;
+        bool mandatory = card.Effects.Any(e => e.IsActive && e.Code == limitCode);
+        if (!mandatory && procedure is null)
         {
-            EgoEffect eff = card.Effects[i];
-            if (!eff.IsActive)
-                continue;
-            if (hasLimitProc ? eff.Code != limitCode : eff.Code != optCode)
-                continue;
-            if (eff.Condition is not null)
-            {
-                EgoEffectContext ctx = new()
-                {
-                    Duel = this,
-                    Effect = eff,
-                    Handler = card,
-                    TriggerPlayer = player
-                };
-                if (!eff.Condition(ctx))
-                    continue;
-            }
-            procs.Add(eff);
+            var (min, max) = Ruleset.GetTributeRange(card, isSet);
+            min = Math.Max(min, minTribute);
+            if (min == 0 && GetMZoneCountWithMask(player, zone: zone).Count > 0)
+                return new(player, card, isSet, ignoreCount, extra, zone, null, null);
+            if (max > 0 && min <= max &&
+                PlanTributeSelection(player, card, Math.Max(1, min), max, null, player, zone, false) is { } tribute)
+                return new(player, card, isSet, ignoreCount, extra, zone, tribute, null);
         }
-        return procs;
+
+        // 指定手续或强制手续不成立时，不可退回普通召唤。
+        foreach (var proc in card.Effects)
+        {
+            if (!proc.IsActive || proc.Code != (mandatory ? limitCode : procCode) ||
+                (procedure is not null && proc != procedure) ||
+                (proc.Range != 0 && !proc.IsInRange(card)) || !Chains.CanUseEffectCountLimit(player, proc))
+                continue;
+            // 手续可以解放场上怪兽，但不能使用不存在或已禁用的格位。
+            if (GetMZoneCountWithMask(player, zone: zone).Count == 0 &&
+                ((proc.Operation is null && proc.AsyncOperation is null) ||
+                 GetMZoneCountWithMask(player, new EgoGroup(Players[player].EnumerateMonsters()), zone: zone).Count == 0))
+                continue;
+            EgoEffectContext ctx = new()
+            {
+                Duel = this, Effect = proc, Handler = card, TriggerPlayer = player,
+                // 原生通召手续依次接收最少祭品数、可用格位、可解放区域与额外通召效果。
+                SummonArguments = [(long)minTribute, (long)zone, 0xFF00FFL, null]
+            };
+            if (proc.Condition is null || proc.Condition(ctx))
+                return new(player, card, isSet, ignoreCount, extra, zone, null, ctx);
+        }
+        return null;
     }
 
-    internal bool CanNormalSummonMonster(int player, EgoCard card, int freeMonsterZone, int currentMonsterCount)
+    public bool MSet(int player, EgoCard card, bool ignoreCount = true, EgoEffect? e = null, int minTribute = 0, uint zone = 0x1F) =>
+        RequestNormalSummonOrSet(player, card, true, ignoreCount, e, minTribute, zone);
+
+    internal bool RequestNormalSummonOrSet(int player, EgoCard card, bool isSet,
+        bool ignoreCount, EgoEffect? procedure, int minTribute, uint zone)
     {
-        if (!card.IsMonster || card.IsExtraDeckMonster || card.IsType(CardType.Ritual) || card.IsType(CardType.SpSummon) || card.ReviveLimitEnabled)
+        if (PlanNormalSummon(player, card, isSet, ignoreCount, procedure, minTribute, zone) is not { } initial)
             return false;
-        if (card.HasActiveEffect(EgoEffectCode.UnsummonableCard) ||
-            card.HasActiveEffect(EgoEffectCode.CannotSummon) ||
-            IsPlayerAffectedByEffect(player, EgoEffectCode.CannotSummon))
-            return false;
-
-        if (card.Effects.Any(static e => e.IsActive && e.Code == EgoEffectCode.LimitSummonProc))
-            return FindUsableNormalSummonProcs(player, card, isSet: false).Count > 0;
-
-        if (FindUsableNormalSummonProcs(player, card, isSet: false).Count > 0)
-            return true;
-
-        int tributes = Ruleset.GetRequiredTributes(card);
-        if (tributes == 0)
-            return freeMonsterZone >= 0;
-        return currentMonsterCount > 0 && CheckTribute(card, tributes, tributes);
-    }
-
-    internal bool CanMonsterSet(int player, EgoCard card, int freeMonsterZone, int currentMonsterCount)
-    {
-        if (!card.IsMonster || card.IsExtraDeckMonster || card.IsType(CardType.Ritual) || card.IsType(CardType.SpSummon) || card.ReviveLimitEnabled)
-            return false;
-        if (card.HasActiveEffect(EgoEffectCode.CannotMSet) || IsPlayerAffectedByEffect(player, EgoEffectCode.CannotMSet))
-            return false;
-
-        if (card.Effects.Any(static e => e.IsActive && e.Code == EgoEffectCode.LimitSetProc))
-            return FindUsableNormalSummonProcs(player, card, isSet: true).Count > 0;
-
-        if (FindUsableNormalSummonProcs(player, card, isSet: true).Count > 0)
-            return true;
-
-        int tributes = Ruleset.GetRequiredTributes(card);
-        if (tributes == 0)
-            return freeMonsterZone >= 0;
-        return currentMonsterCount > 0 && CheckTribute(card, tributes, tributes);
-    }
-
-    public bool MSet(int player, EgoCard card, bool ignoreCount = true, EgoEffect? e = null, int minTribute = 0, uint zone = 0x1F)
-    {
-        _ = (e, minTribute, zone);
-        if (card is null || (uint)player > 1U)
-            return false;
-        int slot = Zones.FindFirstFreeMonsterZone(player);
-        if (slot < 0)
-            return false;
-        CardLocation srcLoc = card.Location;
-        Zones.MoveCard(card, player, CardLocation.MonsterZone, slot, CardPosition.FaceDownDefence, EgoReason.Summon);
-        if (!ignoreCount)
-            Players[player].NormalSummonsUsedThisTurn++;
-        card.TurnId = TurnCount;
-        card.SummonLocation = srcLoc;
-        card.SummonPlayer = player;
-        card.Status |= EgoCardStatus.SummonTurn | EgoCardStatus.CannotChangeForm;
-        MarkPhaseActivity();
-        EmitEvent(new EgoCardSetEvent(card));
-        EventBus.BeginActionStep();
-        EventBus.Raise(EgoEffectCode.EventMSet, player, card, EgoReason.Summon);
-        return true;
+        uint generation = card.RelationGeneration;
+        bool deferred = MustReserveAction;
+        bool accepted = true;
+        bool queued = RunOrReserveAction(() =>
+        {
+            // 连锁内只登记请求。结算时卡片可能已离开手牌，祭品、次数及可用格位也可能已经改变。
+            if (generation != card.RelationGeneration)
+                return;
+            var plan = deferred ? PlanNormalSummon(player, card, isSet, ignoreCount, procedure, minTribute, zone) : initial;
+            accepted = plan is { } current && ExecuteNormalSummon(current, fallback: null);
+        });
+        return queued && accepted;
     }
 
     private void BeginNormalSummonOrSet(EgoCard card, bool isSet, EgoPendingPrompt fallback)
     {
-        List<EgoEffect> customProcs = FindUsableNormalSummonProcs(TurnPlayer, card, isSet);
-        bool hasMandatoryProc = card.Effects.Any(e => e.IsActive && e.Code == (isSet ? EgoEffectCode.LimitSetProc : EgoEffectCode.LimitSummonProc));
-        int standardTributes = Ruleset.GetRequiredTributes(card);
-        bool canStandard = !hasMandatoryProc && (standardTributes == 0 ? Zones.FindFirstFreeMonsterZone(TurnPlayer) >= 0 : CheckTribute(card, standardTributes, standardTributes));
-
-        if (customProcs.Count > 0 && !canStandard)
-        {
-            ExecuteNormalSummonProc(card, isSet, customProcs[0], fallback);
-            return;
-        }
-
-        if (standardTributes == 0)
-        {
-            CompleteNormalSummonOrSet(card, isSet, isAdvance: false);
-            return;
-        }
-
-        List<EgoCard> candidates = [.. Players[TurnPlayer].EnumerateMonsters()
-            .Where(static m => !m.HasActiveEffect(EgoEffectCode.UnreleasableSum) && !m.HasActiveEffect(EgoEffectCode.CannotRelease))];
-
-        // 若场上存在可充当 2/3 祭品的怪兽且总怪兽数少于标准祭品数，计算最小所需张数
-        int minMonsterCards = standardTributes;
-        if (candidates.Any(static m => GetMonsterTributeWeight(m) >= 2))
-            minMonsterCards = 1;
-
-        if (!CheckTribute(card, standardTributes, standardTributes))
-        {
+        if (PlanNormalSummon(TurnPlayer, card, isSet, false, null, 0, 0x1F) is { } plan)
+            ExecuteNormalSummon(plan, fallback);
+        else
             RejectAndRetry(fallback);
-            return;
-        }
-
-        IssuePrompt(new EgoTributePrompt(TurnPlayer, card, isSet, Math.Min(standardTributes, Math.Max(minMonsterCards, Math.Min(candidates.Count, standardTributes))), candidates));
     }
 
-    private void ExecuteNormalSummonProc(EgoCard card, bool isSet, EgoEffect proc, EgoPendingPrompt fallback)
+    private bool ExecuteNormalSummon(NormalSummonPlan plan, EgoPendingPrompt? fallback)
     {
-        EgoEffectContext ctx = new()
+        SummonCancelable = fallback is not null;
+        EgoPendingPrompt? suspended = Interactions.StartAndPump(async ct =>
         {
-            Duel = this,
-            Effect = proc,
-            Handler = card,
-            TriggerPlayer = TurnPlayer
-        };
-
-        if (proc.AsyncTarget is not null || proc.AsyncOperation is not null)
-        {
-            bool passed = true;
-            EgoPendingPrompt? suspended = Interactions.StartAndPump(
-                async ct =>
+            var card = plan.Card;
+            int player = plan.Player;
+            EgoSummonType summonType = EgoSummonType.Normal;
+            if (plan.Procedure is { } ctx)
+            {
+                var proc = ctx.Effect;
+                if ((proc.AsyncTarget is not null && !await proc.AsyncTarget(ctx, ct)) ||
+                    (proc.Target is not null && !proc.Target(ctx)))
                 {
-                    if (proc.AsyncTarget is not null && !await proc.AsyncTarget(ctx, ct))
-                    {
-                        passed = false;
-                        return;
-                    }
-                    if (proc.Target is not null && !proc.Target(ctx))
-                    {
-                        passed = false;
-                        return;
-                    }
-                    if (proc.AsyncOperation is not null)
-                        await proc.AsyncOperation(ctx, ct);
-                    else
-                        proc.Operation?.Invoke(ctx);
-                },
-                onCompleted: () =>
+                    if (fallback is not null && !IsEnded)
+                        RejectAndRetry(fallback);
+                    return;
+                }
+                if (proc.AsyncOperation is not null)
+                    await proc.AsyncOperation(ctx, ct);
+                else
+                    proc.Operation?.Invoke(ctx);
+                if (IsEnded || card.Location != CardLocation.Hand || card.Controller != player)
+                    return;
+                summonType |= (EgoSummonType)(proc.EvaluateIntValue(card) & 0x0FFFFFFF);
+            }
+            else if (plan.Tribute is { } tribute)
+            {
+                var prompt = tribute with { IsSet = plan.IsSet, Cancelable = SummonCancelable };
+                if (await Interactions.SuspendAsync(prompt, ct) is not EgoCardsSelectedAnswer { Canceled: false } answer)
+                    return;
+
+                card.SummonMaterials.Clear();
+                card.SummonMaterials.AddRange(answer.Cards);
+                Release(new EgoGroup(answer.Cards), EgoReason.Summon | EgoReason.Material);
+                summonType = EgoSummonType.Advance;
+            }
+            else
+                card.SummonMaterials.Clear();
+
+            if (IsEnded || card.Location != CardLocation.Hand || card.Controller != player)
+                return;
+
+            // 选格时仍在手牌。若交互中断，恢复原来的效果状态。
+            bool wasEnabled = card.IsStatus(EgoCardStatus.EffectEnabled);
+            card.Status &= ~EgoCardStatus.EffectEnabled;
+            try
+            {
+                var pos = plan.IsSet ? CardPosition.FaceDownDefence : CardPosition.FaceUpAttack;
+                if (!plan.IsSet && (Ruleset.AllowsNormalSummonFaceupDefense ||
+                    card.HasActiveEffect(EgoEffectCode.NormalSummonFaceupDefense) ||
+                    IsPlayerAffectedByEffect(player, EgoEffectCode.NormalSummonFaceupDefense)))
+                    pos = await SelectPositionAsync(player, card, CardPosition.FaceUpAttack | CardPosition.FaceUpDefence, ct);
+
+                uint disabled = BuildMonsterPlaceDisabledMask(player, player, card, player, plan.Zone);
+                if (~disabled == 0U)
+                    return;
+                int slot = System.Numerics.BitOperations.TrailingZeroCount(~disabled);
+                if (ShouldPromptZoneSelection)
                 {
-                    if (!passed || IsEnded)
-                    {
-                        if (!IsEnded) RejectAndRetry(fallback);
+                    var place = await SelectPlaceAsync(player, 1, disabled, false, card.Data.Code, ct);
+                    if (place.Canceled || place.Zones.Count == 0)
                         return;
-                    }
-                    EgoSummonType procVal = (EgoSummonType)proc.EvaluateIntValue(card);
-                    CompleteNormalSummonOrSet(card, isSet, isAdvance: (procVal & EgoSummonType.Advance) == EgoSummonType.Advance, explicitSummonType: procVal);
-                });
-
-            if (suspended is not null)
-                IssuePrompt(suspended);
-            return;
-        }
-
-        if (proc.Target is not null && !proc.Target(ctx))
-        {
-            RejectAndRetry(fallback);
-            return;
-        }
-        proc.Operation?.Invoke(ctx);
-        EgoSummonType val = (EgoSummonType)proc.EvaluateIntValue(card);
-        CompleteNormalSummonOrSet(card, isSet, isAdvance: (val & EgoSummonType.Advance) == EgoSummonType.Advance, explicitSummonType: val);
+                    slot = place.Zones[0].Sequence;
+                }
+                if (!IsEnded)
+                    FinalizeNormalSummonOrSet(plan, pos, slot, summonType);
+            }
+            finally
+            {
+                if (wasEnabled && card.Location == CardLocation.Hand)
+                    card.Status |= EgoCardStatus.EffectEnabled;
+            }
+        });
+        if (suspended is not null)
+            IssuePrompt(suspended);
+        return suspended is not null || _summonCard == plan.Card;
     }
 
     private void HandleTributePromptResponse(EgoTributePrompt prompt)
     {
-        if (_responseInt == -1)
+        if (_responseInt == -1 && prompt.Cancelable)
+        {
+            ResumeCoroutine(new EgoCardsSelectedAnswer([], Canceled: true));
             return;
+        }
 
-        int minPick = prompt.Candidates.Any(m => GetMonsterTributeWeight(m) >= prompt.RequiredCount) ? 1 : prompt.RequiredCount;
-        if (!EgoResponseDecoder.TrySelectCards(_responseBytes, _responseInt, prompt.Candidates, minPick, prompt.RequiredCount, out List<EgoCard> selected))
+        // 祭品权重不等于选择的张数。先验证整个选择能腾出合法格位，再允许协程移动任何卡片。
+        if (!EgoResponseDecoder.TrySelectCards(_responseBytes, _responseInt, prompt.Candidates,
+                prompt.RequiredCount == 0 ? 0 : 1, prompt.MaximumCount, out var selected, Options.Profile != EgoApiProfile.Classic) ||
+            selected.Any(c => c.Location != CardLocation.MonsterZone || c.HasActiveEffect(EgoEffectCode.UnreleasableSum) ||
+                c.HasActiveEffect(EgoEffectCode.CannotRelease)) ||
+            selected.Sum(GetMonsterTributeWeight) < prompt.RequiredCount ||
+            GetMZoneCountWithMask(prompt.Destination, new EgoGroup(selected), zone: prompt.Zone).Count == 0)
         {
             RejectAndRetry(prompt);
             return;
         }
-
-        int totalWeight = selected.Sum(GetMonsterTributeWeight);
-        if (totalWeight < Ruleset.GetRequiredTributes(prompt.TargetCard))
-        {
-            RejectAndRetry(prompt);
-            return;
-        }
-
-        prompt.TargetCard.SummonMaterials.Clear();
-        prompt.TargetCard.SummonMaterials.AddRange(selected);
-
-        Release(new EgoGroup(selected), EgoReason.Summon | EgoReason.Material);
-        CompleteNormalSummonOrSet(prompt.TargetCard, prompt.IsSet, isAdvance: true);
+        ResumeCoroutine(new EgoCardsSelectedAnswer(selected));
     }
 
-    private bool CanNormalSummonFaceUpDefense(EgoCard card) =>
-        Ruleset.AllowsNormalSummonFaceupDefense ||
-        card.HasActiveEffect(EgoEffectCode.NormalSummonFaceupDefense) ||
-        IsPlayerAffectedByEffect(TurnPlayer, EgoEffectCode.NormalSummonFaceupDefense);
-
-    private void CompleteNormalSummonOrSet(EgoCard card, bool isSet, bool isAdvance, EgoSummonType explicitSummonType = EgoSummonType.None)
+    private void FinalizeNormalSummonOrSet(NormalSummonPlan plan, CardPosition pos, int slot, EgoSummonType summonType)
     {
-        bool askPos = !isSet && CanNormalSummonFaceUpDefense(card);
-        if (askPos || ShouldPromptZoneSelection)
+        EgoCard card = plan.Card;
+        int player = plan.Player;
+        if (card.Location != CardLocation.Hand || card.Controller != player ||
+            (BuildMonsterPlaceDisabledMask(player, player, card, player, plan.Zone) & (1U << slot)) != 0)
+            return;
+
+        // MSG_MOVE 使用移动前的原因，随后 MSG_SUMMONING 才改为 REASON_SUMMON。
+        Array.Clear(_hintTiming);
+        Zones.MoveCard(card, player, CardLocation.MonsterZone, slot, pos, card.Reason);
+        if (!plan.IgnoreCount)
         {
-            CardPosition chosenPos = isSet ? CardPosition.FaceDownDefence : CardPosition.FaceUpAttack;
-            int? chosenSlot = null;
-            bool aborted = false;
-
-            EgoPendingPrompt? suspended = Interactions.StartAndPump(
-                async ct =>
-                {
-                    if (askPos)
-                        chosenPos = await SelectPositionAsync(TurnPlayer, card, CardPosition.FaceUpAttack | CardPosition.FaceUpDefence, ct);
-
-                    if (ShouldPromptZoneSelection)
-                    {
-                        uint disabledMask = BuildMonsterPlaceDisabledMask(TurnPlayer, TurnPlayer, card, TurnPlayer);
-                        EgoPlaceSelectedAnswer placeAns = await SelectPlaceAsync(TurnPlayer, 1, disabledMask, isDisableField: false, card.Data.Code, ct);
-                        if (placeAns.Canceled || placeAns.Zones.Count == 0)
-                        {
-                            aborted = true;
-                            return;
-                        }
-                        chosenSlot = placeAns.Zones[0].Sequence;
-                    }
-                },
-                onCompleted: () =>
-                {
-                    if (!IsEnded && !aborted)
-                        FinalizeNormalSummonOrSet(card, isSet, isAdvance, chosenPos, chosenSlot, explicitSummonType);
-                });
-
-            if (suspended is not null)
-                IssuePrompt(suspended);
-            return;
+            if (plan.Extra)
+                Players[player].ExtraNormalSummonUsed = true;
+            else
+                Players[player].NormalSummonsUsedThisTurn++;
         }
-
-        FinalizeNormalSummonOrSet(card, isSet, isAdvance, isSet ? CardPosition.FaceDownDefence : CardPosition.FaceUpAttack, null, explicitSummonType);
-    }
-
-    private void FinalizeNormalSummonOrSet(
-        EgoCard card,
-        bool isSet,
-        bool isAdvance,
-        CardPosition pos,
-        int? forcedSlot = null,
-        EgoSummonType explicitSummonType = EgoSummonType.None)
-    {
-        int slot = forcedSlot is { } explicitSlot && explicitSlot >= 0 && Zones.GetCardAt(TurnPlayer, CardLocation.MonsterZone, explicitSlot) is null
-            ? explicitSlot
-            : Zones.FindFirstFreeMonsterZone(TurnPlayer);
-        if (slot < 0)
-            return;
-
-        CardLocation srcLoc = card.Location;
-        Zones.MoveCard(card, TurnPlayer, CardLocation.MonsterZone, slot, pos, EgoReason.Summon);
-        Players[TurnPlayer].NormalSummonsUsedThisTurn++;
+        if (plan.Procedure is { } ctx)
+            Chains.RecordEffectUsage(player, ctx.Effect);
         MarkPhaseActivity();
         card.TurnId = TurnCount;
-        card.SummonLocation = srcLoc;
-        card.SummonPlayer = TurnPlayer;
+        card.SummonLocation = CardLocation.Hand;
+        card.SummonPlayer = player;
+        card.SummonType = summonType;
 
-        // 注意：此处 BeginActionStep 推进步戳，确保上级召唤解放的选发「时（When）」怪兽（如黑小丑彼得）按 OCG 规则错过时点！
+        // 祭品离场与召唤成功属于不同事件步，选发「时」效果可能错过时点。
         EventBus.BeginActionStep();
+        BeginSummonWindow(card, plan.IsSet ? SummonStage.Set : SummonStage.Announce);
+    }
 
-        if (isSet)
+    private enum SummonStage { None, Set, SpellSet, Announce, BeforeSuccess, Confirm, AfterSuccess, Response, Finish }
+    private SummonStage _summonStage;
+    private EgoCard? _summonCard;
+    private uint _summonGeneration;
+
+    private void BeginSummonWindow(EgoCard card, SummonStage stage)
+    {
+        _summonCard = card;
+        _summonGeneration = card.RelationGeneration;
+        _summonStage = stage;
+    }
+
+    // 召唤宣言、无效窗口和成功事件分步处理。连锁期间卡片可能已被移走。
+    private void AdvanceSummon()
+    {
+        if (_summonStage == SummonStage.Response)
         {
-            card.Status |= EgoCardStatus.SummonTurn | EgoCardStatus.CannotChangeForm;
-            EmitEvent(new EgoCardSetEvent(card));
-            EventBus.Raise(EgoEffectCode.EventMSet, TurnPlayer, card, EgoReason.Summon);
-            EventBus.TryProcessPendingTriggers(EgoChainContinuation.IdleMainPhase);
+            _summonStage = SummonStage.Finish;
+            if (!EventBus.TryProcessPendingTriggers(EgoChainContinuation.AfterSummon) && PromptEmptyChains)
+                OfferPhaseResponse(TurnPlayer, EgoChainContinuation.AfterSummon);
+            return;
         }
-        else
+        if (_summonStage == SummonStage.Finish || _summonCard is not { } card ||
+            card.Location != (_summonStage == SummonStage.SpellSet ? CardLocation.SpellZone : CardLocation.MonsterZone) ||
+            card.RelationGeneration != _summonGeneration)
         {
-            card.SummonType = explicitSummonType != EgoSummonType.None
-                ? (explicitSummonType | EgoSummonType.Normal)
-                : (isAdvance ? (EgoSummonType.Normal | EgoSummonType.Advance) : EgoSummonType.Normal);
-            card.Status |= EgoCardStatus.SummonTurn | EgoCardStatus.CannotChangeForm | EgoCardStatus.EffectEnabled;
-            RecordCardActivity(TurnPlayer, (int)EgoActivityType.Summon, card);
-            RecordCardActivity(TurnPlayer, (int)EgoActivityType.NormalSummon, card);
-            LastOperatedGroup = new EgoGroup([card]);
-            EmitEvent(new EgoCardSummonedEvent(card, GameMessage.Summoning));
+            if (_summonCard is not null)
+                _summonCard.Status &= ~EgoCardStatus.Summoning;
+            _summonStage = SummonStage.None;
+            _summonCard = null;
+            Array.Clear(_hintTiming);
+            return;
+        }
 
-            EventBus.EnterCompoundAction();
-            try
-            {
-                if (card.SummonMaterials.Count > 0)
-                    EventBus.RaiseGroup(EgoEffectCode.EventBeMaterial, TurnPlayer, new EgoGroup(card.SummonMaterials), EgoReason.Summon | EgoReason.Material);
-                EventBus.Raise(EgoEffectCode.EventSummonSuccess, TurnPlayer, card, EgoReason.Summon);
-            }
-            finally
-            {
-                EventBus.ExitCompoundAction();
-            }
-
-            EventBus.TryProcessPendingTriggers(EgoChainContinuation.IdleMainPhase);
+        bool flip = card.SummonType == EgoSummonType.Flip;
+        bool special = (card.SummonType & EgoSummonType.Special) != 0;
+        int player = card.SummonPlayer;
+        GameMessage announcement = special ? GameMessage.SpSummoning : flip ? GameMessage.FlipSummoning : GameMessage.Summoning;
+        switch (_summonStage)
+        {
+            case SummonStage.SpellSet:
+                card.Status |= EgoCardStatus.SetTurn;
+                EmitEvent(new EgoCardSetEvent(card));
+                EventBus.BeginActionStep();
+                EventBus.Raise(EgoEffectCode.EventSSet, TurnPlayer, card, EgoReason.None);
+                _summonStage = SummonStage.Response;
+                break;
+            case SummonStage.Set:
+                card.Status |= EgoCardStatus.SummonTurn;
+                Players[player].MonsterSetActivity++;
+                RecordCardActivity(player, (int)EgoActivityType.NormalSummon, card);
+                EmitEvent(new EgoCardSetEvent(card));
+                EventBus.Raise(EgoEffectCode.EventMSet, player, card, EgoReason.None);
+                _summonStage = SummonStage.Response;
+                break;
+            case SummonStage.Announce:
+                if (!flip && !special)
+                {
+                    card.Reason = EgoReason.Summon;
+                    card.ReasonEffect = null;
+                    card.ReasonPlayer = player;
+                }
+                card.Status &= ~EgoCardStatus.SummonDisabled;
+                _summonStage = SummonStage.BeforeSuccess;
+                EmitEvent(new EgoSummonAnnouncedEvent(card, announcement));
+                if (!flip && card.SummonMaterials.Count > 0)
+                    EventBus.RaiseGroup(EgoEffectCode.EventBePreMaterial, player, new EgoGroup(card.SummonMaterials),
+                        special ? MaterialReason(card.SummonType) : EgoReason.Summon, card.ReasonEffect);
+                break;
+            case SummonStage.BeforeSuccess:
+                _summonStage = SummonStage.Confirm;
+                var protection = special ? EgoEffectCode.CannotDisableSpSummon :
+                    flip ? EgoEffectCode.CannotDisableFlipSummon : EgoEffectCode.CannotDisableSummon;
+                if (card.HasActiveEffect(protection) || CurrentChain.Count != 0)
+                    break;
+                card.Status |= EgoCardStatus.Summoning;
+                var summonEvent = special ? EgoEffectCode.EventSpSummon : flip ? EgoEffectCode.EventFlipSummon : EgoEffectCode.EventSummon;
+                EventBus.Raise(summonEvent, player, card, EgoReason.None, card.ReasonEffect);
+                if (!EventBus.TryProcessPendingTriggers(EgoChainContinuation.NormalSummoning) && PromptEmptyChains)
+                    OfferPhaseResponse(TurnPlayer, EgoChainContinuation.NormalSummoning);
+                break;
+            case SummonStage.Confirm:
+                card.Status &= ~EgoCardStatus.Summoning;
+                if (card.IsStatus(EgoCardStatus.SummonDisabled))
+                {
+                    _summonStage = SummonStage.Finish;
+                    SendToGrave(card, EgoReason.Rule);
+                    break;
+                }
+                card.Status |= special ? EgoCardStatus.SpSummonTurn | EgoCardStatus.ProcComplete
+                    : flip ? EgoCardStatus.FlipSummonTurn : EgoCardStatus.SummonTurn;
+                if (card.IsFaceUp)
+                    card.Status |= EgoCardStatus.EffectEnabled;
+                _summonStage = SummonStage.AfterSuccess;
+                EmitEvent(new EgoCardSummonedEvent(card, announcement) { AlreadyAnnounced = true });
+                break;
+            case SummonStage.AfterSuccess:
+                _summonStage = SummonStage.Response;
+                LastOperatedGroup = new EgoGroup([card]);
+                EventBus.EnterCompoundAction();
+                try
+                {
+                    if (special)
+                    {
+                        Players[player].SpecialSummonsUsedThisTurn++;
+                        MarkSpSummonOnceUsed(player, card.SpSummonOnceCode);
+                        RecordCardActivity(player, (int)EgoActivityType.Summon, card);
+                        RecordCardActivity(player, (int)EgoActivityType.SpSummon, card);
+                        if (card.SummonMaterials.Count > 0)
+                        {
+                            EgoReason material = MaterialReason(card.SummonType);
+                            foreach (var used in card.SummonMaterials)
+                                used.Reason |= material | EgoReason.Material;
+                            EventBus.RaiseGroup(EgoEffectCode.EventBeMaterial, player, new EgoGroup(card.SummonMaterials),
+                                material, card.ReasonEffect);
+                        }
+                        EventBus.Raise(EgoEffectCode.EventSpSummonSuccess, player, card, EgoReason.None, card.ReasonEffect);
+                    }
+                    else if (flip)
+                    {
+                        Players[TurnPlayer].FlipSummonsUsedThisTurn++;
+                        RecordCardActivity(TurnPlayer, (int)EgoActivityType.FlipSummon, card);
+                        EventBus.Raise(EgoEffectCode.EventFlip, TurnPlayer, card, EgoReason.None);
+                        EventBus.Raise(EgoEffectCode.EventFlipSummonSuccess, TurnPlayer, card, EgoReason.None);
+                        EventBus.Raise(EgoEffectCode.EventChangePos, TurnPlayer, card, EgoReason.None);
+                        _hintTiming[TurnPlayer] = EgoTiming.FlipSummon;
+                    }
+                    else
+                    {
+                        Players[player].NormalSummonActivity++;
+                        RecordCardActivity(player, (int)EgoActivityType.Summon, card);
+                        RecordCardActivity(player, (int)EgoActivityType.NormalSummon, card);
+                        if (card.SummonMaterials.Count > 0)
+                            EventBus.RaiseGroup(EgoEffectCode.EventBeMaterial, player, new EgoGroup(card.SummonMaterials), EgoReason.Summon | EgoReason.Material);
+                        EventBus.Raise(EgoEffectCode.EventSummonSuccess, player, card, EgoReason.None);
+                    }
+                }
+                finally
+                {
+                    EventBus.ExitCompoundAction();
+                }
+                break;
         }
     }
 
     private void ExecuteReposition(EgoCard card)
     {
         CardPosition prev = card.Position;
+        card.PreviousPosition = prev;
         card.PositionChangedThisTurn = true;
         MarkPhaseActivity();
-
+        Array.Clear(_hintTiming);
+        EventBus.BeginActionStep();
         if (card.IsFaceDown)
         {
             card.Position = CardPosition.FaceUpAttack;
             card.SummonType = EgoSummonType.Flip;
             card.SummonPlayer = TurnPlayer;
-            card.Status |= EgoCardStatus.FlipSummonTurn | EgoCardStatus.EffectEnabled;
-            if ((uint)TurnPlayer <= 1U)
-                Players[TurnPlayer].FlipSummonsUsedThisTurn++;
-            RecordCardActivity(TurnPlayer, (int)EgoActivityType.Summon, card);
-            RecordCardActivity(TurnPlayer, (int)EgoActivityType.FlipSummon, card);
-            LastOperatedGroup = new EgoGroup([card]);
-            EmitEvent(new EgoCardSummonedEvent(card, GameMessage.FlipSummoning));
-            EventBus.BeginActionStep();
-            EventBus.EnterCompoundAction();
-            try
-            {
-                EventBus.Raise(EgoEffectCode.EventFlip, TurnPlayer, card, EgoReason.Flip);
-                EventBus.Raise(EgoEffectCode.EventFlipSummonSuccess, TurnPlayer, card, EgoReason.Flip);
-            }
-            finally
-            {
-                EventBus.ExitCompoundAction();
-            }
-            EventBus.TryProcessPendingTriggers(EgoChainContinuation.IdleMainPhase);
+            BeginSummonWindow(card, SummonStage.Announce);
         }
         else
         {
             card.Position = card.IsAttackPosition ? CardPosition.FaceUpDefence : CardPosition.FaceUpAttack;
             EmitEvent(new EgoPositionChangedEvent(card, prev, card.Position));
-            EventBus.BeginActionStep();
             EventBus.Raise(EgoEffectCode.EventChangePos, TurnPlayer, card, EgoReason.Rule);
-            EventBus.TryProcessPendingTriggers(EgoChainContinuation.IdleMainPhase);
+            _summonStage = SummonStage.Response;
         }
     }
 
@@ -1086,10 +1141,14 @@ public sealed partial class EgoDuel
 
             int? chosenSlot = null;
             bool canceled = false;
+            bool wasEnabled = card.IsStatus(EgoCardStatus.EffectEnabled);
+            card.Status &= ~EgoCardStatus.EffectEnabled;
             EgoPendingPrompt? suspended = Interactions.StartAndPump(
                 async ct =>
                 {
-                    EgoPlaceSelectedAnswer placeAns = await SelectPlaceAsync(TurnPlayer, 0, disabledMask, isDisableField: false, card.Data.Code, ct);
+                    // 经典直接交互保留可取消的盖放，现代原生宿主要求选一个格位。
+                    byte count = Options.Profile == EgoApiProfile.Classic ? (byte)0 : (byte)1;
+                    EgoPlaceSelectedAnswer placeAns = await SelectPlaceAsync(TurnPlayer, count, disabledMask, isDisableField: false, card.Data.Code, ct);
                     if (placeAns.Canceled || placeAns.Zones.Count == 0)
                     {
                         canceled = true;
@@ -1101,6 +1160,8 @@ public sealed partial class EgoDuel
                 {
                     if (!IsEnded && !canceled && chosenSlot is { } s)
                         FinalizeSpellTrapSet(card, isField: false, s);
+                    else if (wasEnabled)
+                        card.Status |= EgoCardStatus.EffectEnabled;
                 });
 
             if (suspended is not null)
@@ -1120,12 +1181,10 @@ public sealed partial class EgoDuel
         if (isField && Players[TurnPlayer].SpellZones[slot] is { } existingField)
             SendToGrave(existingField, EgoReason.Rule);
 
-        Zones.MoveCard(card, TurnPlayer, CardLocation.SpellZone, slot, CardPosition.FaceDown, EgoReason.Rule);
+        card.Status &= ~EgoCardStatus.EffectEnabled;
+        Zones.MoveCard(card, TurnPlayer, CardLocation.SpellZone, slot, CardPosition.FaceDown, card.Reason, reasonPlayer: 2);
         MarkPhaseActivity();
         card.TurnId = TurnCount;
-        card.Status |= EgoCardStatus.SetTurn;
-        EmitEvent(new EgoCardSetEvent(card));
-        EventBus.BeginActionStep();
-        EventBus.Raise(EgoEffectCode.EventSSet, TurnPlayer, card, EgoReason.Rule);
+        BeginSummonWindow(card, SummonStage.SpellSet);
     }
 }

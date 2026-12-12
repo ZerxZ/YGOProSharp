@@ -38,6 +38,15 @@ public sealed record EgoDuelRuleset
     public bool HasExtraDeckRitual => (Flags & EgoDuelFlags.ExtraDeckRitual) != 0;
     public bool CanRepositionIfNonSummonPlayer => (Flags & EgoDuelFlags.CanReposIfNonSumPlayer) != 0;
 
+    public static int InferMasterRule(EgoDuelFlags flags)
+    {
+        if ((flags & EgoDuelFlags.EmZone) != 0)
+            return (flags & EgoDuelFlags.FsxMmZone) != 0 ? 5 : 4;
+        if ((flags & EgoDuelFlags.PZone) != 0)
+            return 3;
+        return (flags & EgoDuelFlags.OcgObsoleteIgnition) != 0 ? 1 : 2;
+    }
+
     public static EgoDuelRuleset From(EgoDuelFlags flags, int masterRule)
     {
         int normalizedRule = Math.Clamp(masterRule, 1, 5);
@@ -59,23 +68,10 @@ public sealed record EgoDuelRuleset
         };
     }
 
-    public int GetRequiredTributes(EgoCard monster)
-    {
-        uint level = monster.GetLevel();
-        int tributes = 0;
-        if (level >= TwoTributesMinLevel)
-            tributes = 2;
-        else if (level >= OneTributeMinLevel)
-            tributes = 1;
+    public int GetRequiredTributes(EgoCard monster) => GetTributeRange(monster, false).Min;
 
-        if (tributes > 0 && monster.HasActiveEffect(EgoEffectCode.DecreaseTribute))
-        {
-            int dec = monster.GetEffectSum(EgoEffectCode.DecreaseTribute);
-            tributes = Math.Max(0, tributes - Math.Max(1, dec));
-        }
-
-        return tributes;
-    }
+    internal (int Min, int Max) GetTributeRange(EgoCard monster, bool isSet) =>
+        monster.GetTributeRequirement(OneTributeMinLevel, TwoTributesMinLevel, isSet);
 
     public bool CanNormalSummonOrSet(EgoCard card, int freeMonsterZone, int currentMonsterCount)
     {

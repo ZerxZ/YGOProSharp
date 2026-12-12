@@ -228,12 +228,17 @@ jobs:
       - name: Pack NuGet and stage flat DLL/SO/DYLIB bundle
         shell: bash
         run: |
+          dotnet pack YGOProSharp.Abstractions/YGOProSharp.Abstractions.csproj \
+            -c "${CONFIGURATION}" \
+            -o artifacts/nuget-kcg
           dotnet pack "${NATIVE_DIR}/YGOProSharp.Native.Kcg.csproj" \
             -c "${CONFIGURATION}" \
             -o artifacts/nuget-kcg
           dotnet pack "${NATIVE_API_PROJECT}" \
             -c "${CONFIGURATION}" \
             -o artifacts/nuget-kcg
+
+          node .github/scripts/check-native-packages.mjs kcg artifacts/nuget-kcg
 
           mkdir -p artifacts/binaries-kcg-stage/native artifacts/binaries-kcg-stage/managed/net10.0 artifacts/binaries-kcg
           cp -R "${NATIVE_DIR}/lib"/* artifacts/binaries-kcg-stage/native/

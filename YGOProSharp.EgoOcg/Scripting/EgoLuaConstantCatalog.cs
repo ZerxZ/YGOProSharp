@@ -34,6 +34,7 @@ public static partial class EgoLuaConstantCatalog
         {
             EgoLuaApiTarget.YgoCompat => All.Where(static c => (c.Compat & EgoLuaApiCompat.Ygo) != 0),
             EgoLuaApiTarget.EdoCompat => All.Where(static c => (c.Compat & EgoLuaApiCompat.Edo) != 0),
+            EgoLuaApiTarget.KcgCompat => All.Where(static c => (c.Compat & EgoLuaApiGenerator.KcgMask) != 0),
             _ => All
         };
     }

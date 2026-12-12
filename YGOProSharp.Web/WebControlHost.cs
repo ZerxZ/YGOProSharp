@@ -110,6 +110,14 @@ public sealed partial class WebControlHost : IAsyncDisposable, IDisposable
         if (_app is not null)
             return;
 
+        if (await _diyManager.RecoverEditsAsync(async id =>
+                (await _store.GetDiyProposalByIdAsync(id, cancellationToken).ConfigureAwait(false))?.Status == "approved",
+                WindBotLuaDirectory).ConfigureAwait(false))
+        {
+            _serverHost.Server.ReloadAssets();
+            await _store.Cache.FlushNamespaceAsync("cards", cancellationToken).ConfigureAwait(false);
+        }
+
         WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
 

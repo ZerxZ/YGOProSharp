@@ -40,7 +40,13 @@ YGOProSharp/
 
 ## 快速开始
 
+本地使用 .NET 10 和 Node.js 22。准备实卡对局时，把 `cards.cdb` 和 `script/` 放到服务端配置的 `RootPath` 下。目录脚本会在启动或资源重载时读入，修改文件后需要重载。卡库、脚本、禁限表或预设卡组任一加载失败，宿主会继续使用上一版资源。
+
 ```bash
+# 先生成大厅和管理面板的静态文件
+npm --prefix web ci
+npm --prefix web run build
+
 # 编译全仓
 dotnet build YGOProSharp.slnx -c Release
 
@@ -60,6 +66,21 @@ Docker Compose 部署（复制 `.env.example` 为 `.env`）：
 docker compose up -d                   # 单机 SQLite WAL + 内存缓存
 docker compose --profile prod up -d    # PostgreSQL 17 + Redis 7
 ```
+
+## 原生库与回归验证
+
+每套 NuGet 产物包含同版本的 `YGOProSharp.Abstractions`、托管 API 和原生运行库。把三个包放在同一个包源，应用直接引用后两个包，契约包随 API 自动还原。以 EDO 为例，Classic 去掉两个包名的 `.Edo`，KCG 将两个后缀都改为 `.Kcg`。
+
+```xml
+<ItemGroup>
+  <PackageReference Include="YGOProSharp.NativeApi.Edo" Version="0.1.0" />
+  <PackageReference Include="YGOProSharp.Native.Edo" Version="0.1.0" />
+</ItemGroup>
+```
+
+- 执行 `node .github/scripts/check-native-packages.mjs` 可分别打包三套产物，用独立的空缓存还原、发布并创建一次对局。
+- EDO 和 KCG 旧版运行库无法直接查询单张超量素材时，托管层可从宿主恢复卡密与素材序号。其他字段会抛出 `NotSupportedException`，需要用本仓库修正后的 xmake 配置重编运行库。
+- 本地缺少参考源码、EraScript 编译器或实卡资产时，相关测试会说明跳过原因。可用 `YGO_TEST_ASSETS` 指向含 `cards.cdb`、`script/`、`Decks/AI_BlueEyes.ydk` 和 `Decks/AI_Burn.ydk` 的目录。[CI 原生对照任务](.github/workflows/verify.yml) 使用固定源码版本，对所选用例禁止跳过。
 
 ## 文档索引
 

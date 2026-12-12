@@ -1,11 +1,13 @@
 using YGOProSharp.Abstractions.Ocg.Enums;
 using YGOProSharp.EgoOcg.Core;
+using YGOProSharp.EgoOcg.Engine;
 
 namespace YGOProSharp.EgoOcg.Scripting;
 
 public sealed partial class EgoLuaBridge
 {
     // ==================== Duel 库 ====================
+    private readonly ulong[] _lastSelectHints = new ulong[2];
 
     [EgoLuaMethod("Duel", "GetLP", Summary = "获取指定玩家当前生命值", Compat = EgoLuaApiCompat.All)]
     public int DuelGetLP(int player) => _duel.GetPlayerField(player).LifePoints;
@@ -20,8 +22,10 @@ public sealed partial class EgoLuaBridge
     public bool DuelIsTurnPlayer(int player) => _duel.TurnPlayer == player;
 
     [EgoLuaMethod("Duel", "GetTurnCount", Summary = "获取当前总回合数", Compat = EgoLuaApiCompat.All)]
-    public int DuelGetTurnCount(int player = -1) =>
-        player is 0 or 1 ? (_duel.TurnCount + (player == 0 ? 1 : 0)) / 2 : _duel.TurnCount;
+    public int DuelGetTurnCount(int player = -1) => _duel.GetTurnCount(player);
+
+    [EgoLuaMethod("Duel", "MoveTurnCount", Summary = "增加总回合数和当前玩家的回合数，保持当前行动方", Compat = EgoLuaApiCompat.Kcg | EgoLuaApiCompat.Ego)]
+    public void DuelMoveTurnCount() => _duel.MoveTurnCount();
 
     [EgoLuaMethod("Duel", "GetCurrentPhase", Summary = "获取当前对局阶段（PHASE_*）", Compat = EgoLuaApiCompat.All)]
     public int DuelGetCurrentPhase() => (int)_duel.CurrentPhase;
@@ -43,7 +47,7 @@ public sealed partial class EgoLuaBridge
     public bool DuelIsAbleToEnterBP() => _duel.CanPlayerEnterBattlePhase(_duel.TurnPlayer);
 
     [EgoLuaMethod("Duel", "CheckTiming", Summary = "检查当前是否命中指定提示时点", Compat = EgoLuaApiCompat.All)]
-    public bool DuelCheckTiming(uint timing1, uint timing2 = 0) => true;
+    public bool DuelCheckTiming(uint timing1, uint timing2 = 0) => _duel.CheckTiming(timing1 | timing2);
 
     [EgoLuaMethod("Duel", "CheckPhaseActivity", Summary = "检查当前阶段是否尚未执行过任何召唤/发动/盖放等行动（如强欲而金满之壶）", Compat = EgoLuaApiCompat.All)]
     public bool DuelCheckPhaseActivity() => !_duel.HasPhaseActivity;
@@ -55,13 +59,13 @@ public sealed partial class EgoLuaBridge
     public int DuelDraw(int player, int count, EgoReason reason = EgoReason.Effect) => _duel.Draw(player, count, reason);
 
     [EgoLuaMethod("Duel", "Damage", Summary = "对指定玩家造成生命值伤害", Compat = EgoLuaApiCompat.All)]
-    public int DuelDamage(int player, int value, EgoReason reason = EgoReason.Effect, bool isStep = false) => _duel.Damage(player, value, reason);
+    public int DuelDamage(int player, int value, EgoReason reason = EgoReason.Effect, bool isStep = false, int reasonPlayer = -1) => _duel.Damage(player, value, reason, isStep, reasonPlayer);
 
     [EgoLuaMethod("Duel", "Recover", Summary = "回复指定玩家生命值", Compat = EgoLuaApiCompat.All)]
-    public int DuelRecover(int player, int value, EgoReason reason = EgoReason.Effect, bool isStep = false) => _duel.Recover(player, value, reason);
+    public int DuelRecover(int player, int value, EgoReason reason = EgoReason.Effect, bool isStep = false, int reasonPlayer = -1) => _duel.Recover(player, value, reason, isStep, reasonPlayer);
 
     [EgoLuaMethod("Duel", "RDComplete", Summary = "完成分步生命值伤害/回复结算", Compat = EgoLuaApiCompat.All)]
-    public void DuelRDComplete() { }
+    public void DuelRDComplete() => _duel.CompleteDamageAndRecovery();
 
     [EgoLuaMethod("Duel", "BreakEffect", Summary = "标记顺序处理断点（推进动作步戳，令此前发生的非延迟选发『时』诱发错过时点）", Compat = EgoLuaApiCompat.All)]
     public void DuelBreakEffect()
@@ -96,7 +100,7 @@ public sealed partial class EgoLuaBridge
     public int DuelSendToGrave(object? target, EgoReason reason = EgoReason.Effect) => target switch
     {
         EgoCard card => _duel.SendToGrave(card, reason),
-        EgoGroup group => group.ToList().Sum(c => _duel.SendToGrave(c, reason)),
+        EgoGroup group => _duel.MoveGroup(group, c => _duel.SendToGrave(c, reason)),
         _ => 0
     };
 
@@ -131,7 +135,7 @@ public sealed partial class EgoLuaBridge
         return target switch
         {
             EgoCard card => _duel.SendToHand(card, effReason, destPlayer),
-            EgoGroup group => group.ToList().Sum(c => _duel.SendToHand(c, effReason, destPlayer)),
+            EgoGroup group => _duel.MoveGroup(group, c => _duel.SendToHand(c, effReason, destPlayer)),
             _ => 0
         };
     }
@@ -143,7 +147,7 @@ public sealed partial class EgoLuaBridge
         return target switch
         {
             EgoCard card => _duel.SendToDeck(card, destPlayer, seq, reason),
-            EgoGroup group => group.ToList().Sum(c => _duel.SendToDeck(c, destPlayer, seq, reason)),
+            EgoGroup group => _duel.MoveGroup(group, c => _duel.SendToDeck(c, destPlayer, seq, reason)),
             _ => 0
         };
     }
@@ -152,14 +156,14 @@ public sealed partial class EgoLuaBridge
     public int DuelRemove(object? target, CardPosition pos = CardPosition.FaceUp, EgoReason reason = EgoReason.Effect) => target switch
     {
         EgoCard card => _duel.Remove(card, pos == 0 ? CardPosition.FaceUp : pos, reason),
-        EgoGroup group => group.ToList().Sum(c => _duel.Remove(c, pos == 0 ? CardPosition.FaceUp : pos, reason)),
+        EgoGroup group => _duel.MoveGroup(group, c => _duel.Remove(c, pos == 0 ? CardPosition.FaceUp : pos, reason)),
         _ => 0
     };
 
     [EgoLuaMethod("Duel", "DiscardDeck", Summary = "将指定玩家卡组顶若干张卡送去墓地", Compat = EgoLuaApiCompat.All)]
     public int DuelDiscardDeck(int player, int count, EgoReason reason = EgoReason.Effect) => _duel.DiscardDeck(player, count, reason);
 
-    [EgoLuaMethod("Duel", "SpecialSummon", Summary = "特殊召唤怪兽至指定玩家场上（兼容 Ego 3 参与官方 7 参签名）", Compat = EgoLuaApiCompat.All)]
+    [EgoLuaMethod("Duel", "SpecialSummon", Summary = "特殊召唤怪兽至指定玩家场上，支持可选的格位掩码及 Ego 的 3 参签名", Compat = EgoLuaApiCompat.All)]
     public int DuelSpecialSummon(
         object? target,
         int arg1 = 0,
@@ -167,7 +171,8 @@ public sealed partial class EgoLuaBridge
         int targetPlayer = -1,
         bool nocheck = false,
         bool nolimit = false,
-        CardPosition pos = CardPosition.FaceUp)
+        CardPosition pos = CardPosition.FaceUp,
+        uint zone = 0xFFU)
     {
         // 自动识别：若 targetPlayer >= 0 为官方 7 参 (targets, sumtype, sumplayer, targetplayer, nocheck, nolimit, pos)；否则为精简 3 参 (card, targetPlayer, pos)
         EgoSummonType sumType;
@@ -191,11 +196,11 @@ public sealed partial class EgoLuaBridge
         }
 
         if (target is EgoCard single)
-            return _duel.SpecialSummon(single, destPlayer, finalPos, sumType, sumPlayer, 0xFFU, null, nocheck, nolimit) ? 1 : 0;
+            return _duel.SpecialSummon(single, destPlayer, finalPos, sumType, sumPlayer, zone, null, nocheck, nolimit) ? 1 : 0;
         if (target is EgoGroup grp)
         {
             foreach (EgoCard c in grp.ToList())
-                _ = _duel.SpecialSummonStep(c, destPlayer, finalPos, sumType, sumPlayer, 0xFFU, null, nocheck, nolimit);
+                _ = _duel.SpecialSummonStep(c, destPlayer, finalPos, sumType, sumPlayer, zone, null, nocheck, nolimit);
             return _duel.SpecialSummonComplete();
         }
         return 0;
@@ -209,14 +214,15 @@ public sealed partial class EgoLuaBridge
         int targetPlayer = 0,
         bool nocheck = false,
         bool nolimit = false,
-        CardPosition pos = CardPosition.FaceUp) =>
+        CardPosition pos = CardPosition.FaceUp,
+        uint zone = 0xFFU) =>
         _duel.SpecialSummonStep(
             card,
             targetPlayer,
             pos == 0 ? CardPosition.FaceUpAttack : pos,
             sumType == 0 ? EgoSummonType.Special : (EgoSummonType)sumType,
             sumPlayer,
-            0xFFU,
+            zone,
             null,
             nocheck,
             nolimit);
@@ -355,7 +361,16 @@ public sealed partial class EgoLuaBridge
     }
 
     [EgoLuaMethod("Duel", "Hint", Summary = "向客户端发送提示信息（MSG_HINT）", Compat = EgoLuaApiCompat.All)]
-    public void DuelHint(int hintType, int player, uint desc) => _duel.Hint((byte)hintType, player, desc);
+    public void DuelHint(int hintType, int player, ulong desc)
+    {
+        if ((uint)player > 1)
+            return;
+        if (hintType == 3) // HINT_SELECTMSG
+            _lastSelectHints[player] = desc;
+        if (hintType == 4) // HINT_OPSELECTED 的脚本入参与传输方向相反。
+            player = 1 - player;
+        _duel.Hint((byte)hintType, player, desc);
+    }
 
     // 区域与检索查询（纯 C# 入口，EraScriptEgoRuntime 同时叠加完整 Lua 过滤回调与变参重载）
 
@@ -721,16 +736,22 @@ public sealed partial class EgoLuaBridge
     public int DuelGetDrawCount(int player) => _duel.GetPlayerField(player).DrawCountPerTurn;
 
     [EgoLuaMethod("Duel", "IsSummonCancelable", Summary = "查询当前特殊召唤步骤是否允许取消", Compat = EgoLuaApiCompat.All)]
-    public bool DuelIsSummonCancelable() => false;
+    public bool DuelIsSummonCancelable() => _duel.SummonCancelable;
 
     [EgoLuaMethod("Duel", "GetLastSelectHint", Summary = "查询指定玩家最近一次选择提示编号", Compat = EgoLuaApiCompat.All)]
-    public uint DuelGetLastSelectHint(int player) => 0U;
+    public ulong DuelGetLastSelectHint(int player = -1)
+    {
+        if (player == -1)
+            player = _duel.Chains.ActiveContextLink?.TriggerPlayer ?? _duel.TurnPlayer;
+        return (uint)player < 2 ? _lastSelectHints[player] : 0;
+    }
 
     [EgoLuaMethod("Duel", "HintSelection", Summary = "向双方高亮展示已选中的卡片集合", Compat = EgoLuaApiCompat.All)]
     public void DuelHintSelection(object? targets) { _ = targets; }
 
     [EgoLuaMethod("Duel", "SortDecktop", Summary = "调整指定玩家卡组顶若干张卡的排列顺序", Compat = EgoLuaApiCompat.All)]
-    public void DuelSortDecktop(int sortPlayer, int targetPlayer, int count) { _ = (sortPlayer, targetPlayer, count); }
+    public void DuelSortDecktop(int sortPlayer, int targetPlayer, int count) =>
+        _duel.RequestCardChoice(ct => _duel.SortDeckAsync(sortPlayer, targetPlayer, count, false, ct).AsTask());
 
     [EgoLuaMethod("Duel", "AdjustInstantly", Summary = "立即重算持续效果（等同 AdjustAll）", Compat = EgoLuaApiCompat.All)]
     public void DuelAdjustInstantly(EgoCard? card = null) { _ = card; _duel.AdjustSelfDestroy(); }
@@ -814,7 +835,7 @@ public sealed partial class EgoLuaBridge
     public bool DuelReturnToField(EgoCard card, CardPosition pos = CardPosition.FaceUpAttack, uint zone = 0xFF) =>
         _duel.ReturnToField(card, pos, zone);
 
-    [EgoLuaMethod("Duel", "NegateSummon", Summary = "无效召唤并将目标怪兽标记为召唤无效送去墓地", Compat = EgoLuaApiCompat.All)]
+    [EgoLuaMethod("Duel", "NegateSummon", Summary = "在召唤响应窗口标记无效，后续由连锁操作或规则处理目标", Compat = EgoLuaApiCompat.All)]
     public void DuelNegateSummon(object? target)
     {
         if (target is EgoCard c)
@@ -886,7 +907,7 @@ public sealed partial class EgoLuaBridge
     [EgoLuaMethod("Duel", "GetSynchroMaterial", Summary = "获取指定玩家场上可作为同调素材的怪兽集合", Compat = EgoLuaApiCompat.All)]
     public EgoGroup DuelGetSynchroMaterial(int player) =>
         _duel.GetMatchingGroup(player, CardLocation.MonsterZone, 0,
-            static c => c.IsMonster && c.IsFaceUp && !c.IsType(CardType.Xyz) && !c.IsType(CardType.Link) && !c.HasActiveEffect(EgoEffectCode.CannotBeMaterial));
+            c => CardIsCanBeSynchroMaterial(c));
 
     [EgoLuaMethod("Duel", "GetRitualMaterial", Summary = "获取指定玩家手牌与怪兽区可作为仪式解放素材的怪兽集合", Compat = EgoLuaApiCompat.All)]
     public EgoGroup DuelGetRitualMaterial(int player) =>
@@ -898,11 +919,8 @@ public sealed partial class EgoLuaBridge
         g is not null ? _duel.Release(g, EgoReason.Effect | EgoReason.Material | EgoReason.Ritual) : 0;
 
     [EgoLuaMethod("Duel", "Summon", Summary = "令指定玩家立即执行通常召唤", Compat = EgoLuaApiCompat.All)]
-    public bool DuelSummon(int player, EgoCard card, bool ignoreCount = true, EgoEffect? e = null, int minc = 0, uint zone = 0x1F)
-    {
-        _ = (ignoreCount, e, minc, zone);
-        return _duel.SpecialSummon(card, player, CardPosition.FaceUpAttack, EgoSummonType.Normal, player);
-    }
+    public bool DuelSummon(int player, EgoCard card, bool ignoreCount = true, EgoEffect? e = null, int minc = 0, uint zone = 0x1F) =>
+        _duel.RequestNormalSummonOrSet(player, card, false, ignoreCount, e, minc, zone);
 
     [EgoLuaMethod("Duel", "LinkSummon", Summary = "令指定玩家执行连接召唤", Compat = EgoLuaApiCompat.All)]
     public bool DuelLinkSummon(int player, EgoCard lc, EgoGroup? mg = null, EgoCard? lmat = null, int minc = 0, int maxc = 0)
@@ -912,11 +930,8 @@ public sealed partial class EgoLuaBridge
     }
 
     [EgoLuaMethod("Duel", "SynchroSummon", Summary = "令指定玩家执行同调召唤", Compat = EgoLuaApiCompat.All)]
-    public bool DuelSynchroSummon(int player, EgoCard sc, EgoCard? tuner = null, EgoGroup? mg = null, int minc = 0, int maxc = 0)
-    {
-        _ = (tuner, mg, minc, maxc);
-        return _duel.SpecialSummon(sc, player, CardPosition.FaceUpAttack, EgoSummonType.Synchro, player);
-    }
+    public bool DuelSynchroSummon(int player, EgoCard sc, object? tuner = null, object? mg = null, int minc = 0, int maxc = 0) =>
+        _duel.TrySynchroSummon(player, sc, tuner, mg, minc, maxc, execute: true);
 
     [EgoLuaMethod("Duel", "XyzSummon", Summary = "令指定玩家执行超量召唤", Compat = EgoLuaApiCompat.All)]
     public bool DuelXyzSummon(int player, EgoCard xyzc, EgoGroup? mg = null, int minc = 0, int maxc = 0)
@@ -1282,15 +1297,10 @@ public sealed partial class EgoLuaBridge
         _duel.CheckTribute(target, min, max < 0 ? min : max, mg, toPlayer, zone);
 
     [EgoLuaMethod("Duel", "SelectTribute", Summary = "令玩家为上级召唤选择指定数量的祭品怪兽", Compat = EgoLuaApiCompat.All)]
-    public EgoGroup DuelSelectTribute(int player, EgoCard target, int min, int max, EgoGroup? mg = null, int toPlayer = -1)
-    {
-        _ = (player, max, toPlayer);
-        EgoGroup pool = mg ?? _duel.GetTributeGroup(target);
-        EgoGroup res = new();
-        for (int i = 0; i < Math.Min(pool.Count, Math.Max(0, min)); i++)
-            res.AddCard(pool[i]);
-        return res;
-    }
+    public EgoGroup DuelSelectTribute(int player, EgoCard target, int min, int max,
+        EgoGroup? mg = null, int toPlayer = -1, uint zone = 0x1F, bool cancelable = false) =>
+        _duel.PlanTributeSelection(player, target, min, max, mg, toPlayer, zone, cancelable) is { } prompt
+            ? _duel.SelectTributesImmediately(prompt) : new EgoGroup();
 
     [EgoLuaMethod("Duel", "GetTargetCount", Summary = "统计符合条件且可成为效果对象的卡片数量", Compat = EgoLuaApiCompat.All)]
     public int DuelGetTargetCount(object? filter, int player, CardLocation selfLoc, CardLocation oppLoc, object? ex = null)
@@ -1332,47 +1342,37 @@ public sealed partial class EgoLuaBridge
         return res;
     }
 
-    [EgoLuaMethod("Duel", "SelectSynchroMaterial", Summary = "令玩家为同调召唤选择同调素材集合", Compat = EgoLuaApiCompat.All)]
-    public EgoGroup DuelSelectSynchroMaterial(int player, EgoCard sc, object? f1 = null, object? f2 = null, int minc = 1, int maxc = 99, EgoCard? smat = null, EgoGroup? mg = null)
+    // 经典 Check/Select*Material 的 minc、maxc 统计非调整，外层同调召唤 API 统计总数。
+    internal List<EgoGroup> SynchroMaterialChoices(int player, EgoCard sc, EgoCard? tuner, object? f1, object? f2,
+        int minc, int maxc, EgoCard? smat, EgoGroup? mg)
     {
-        _ = (sc, f1, f2, maxc, smat);
-        EgoGroup pool = mg ?? DuelGetSynchroMaterial(player);
-        EgoGroup res = new();
-        for (int i = 0; i < Math.Min(pool.Count, minc + 1); i++)
-            res.AddCard(pool[i]);
-        return res;
+        if (minc < 0 || maxc < Math.Max(1, minc) || minc >= 7)
+            return [];
+        bool Matches(object? predicate, EgoCard card) => predicate switch
+        {
+            null => true,
+            Func<EgoCard, bool> filter => filter(card),
+            _ => EvaluateScriptPredicate(predicate, [card])
+        };
+        return _duel.FindSynchroMaterials(player, sc, tuner, smat is null ? null : new EgoGroup([smat]), mg,
+            minc + 1, Math.Min(maxc, 6) + 1, c => Matches(f1, c), c => Matches(f2, c));
     }
+
+    [EgoLuaMethod("Duel", "SelectSynchroMaterial", Summary = "令玩家为同调召唤选择同调素材集合", Compat = EgoLuaApiCompat.All)]
+    public EgoGroup DuelSelectSynchroMaterial(int player, EgoCard sc, object? f1 = null, object? f2 = null, int minc = 1, int maxc = 99, EgoCard? smat = null, EgoGroup? mg = null) =>
+        SynchroMaterialChoices(player, sc, null, f1, f2, minc, maxc, smat, mg).FirstOrDefault() ?? new EgoGroup();
 
     [EgoLuaMethod("Duel", "CheckSynchroMaterial", Summary = "检查当前是否存在满足同调召唤等级和的素材组合", Compat = EgoLuaApiCompat.All)]
-    public bool DuelCheckSynchroMaterial(EgoCard sc, object? f1 = null, object? f2 = null, int minc = 1, int maxc = 99, EgoCard? smat = null, EgoGroup? mg = null)
-    {
-        _ = (f1, f2, maxc, smat);
-        EgoGroup pool = mg ?? DuelGetSynchroMaterial(sc.Controller);
-        return pool.Count >= minc + 1 && pool.Any(static c => c.IsType(CardType.Tuner));
-    }
+    public bool DuelCheckSynchroMaterial(EgoCard sc, object? f1 = null, object? f2 = null, int minc = 1, int maxc = 99, EgoCard? smat = null, EgoGroup? mg = null) =>
+        SynchroMaterialChoices(sc.Controller, sc, null, f1, f2, minc, maxc, smat, mg).Count != 0;
 
     [EgoLuaMethod("Duel", "SelectTunerMaterial", Summary = "指定调整怪兽后令玩家选择其余同调素材", Compat = EgoLuaApiCompat.All)]
-    public EgoGroup DuelSelectTunerMaterial(int player, EgoCard sc, EgoCard tuner, object? f1 = null, object? f2 = null, int minc = 1, int maxc = 99, EgoGroup? mg = null)
-    {
-        _ = (sc, f1, f2, maxc);
-        EgoGroup pool = mg ?? DuelGetSynchroMaterial(player);
-        EgoGroup res = new([tuner]);
-        foreach (EgoCard c in pool)
-        {
-            if (ReferenceEquals(c, tuner)) continue;
-            res.AddCard(c);
-            if (res.Count >= minc + 1) break;
-        }
-        return res;
-    }
+    public EgoGroup DuelSelectTunerMaterial(int player, EgoCard sc, EgoCard tuner, object? f1 = null, object? f2 = null, int minc = 1, int maxc = 99, EgoGroup? mg = null) =>
+        SynchroMaterialChoices(player, sc, tuner, f1, f2, minc, maxc, null, mg).FirstOrDefault() ?? new EgoGroup();
 
     [EgoLuaMethod("Duel", "CheckTunerMaterial", Summary = "指定调整怪兽后检查是否存在满足条件的其余同调素材", Compat = EgoLuaApiCompat.All)]
-    public bool DuelCheckTunerMaterial(EgoCard sc, EgoCard tuner, object? f1 = null, object? f2 = null, int minc = 1, int maxc = 99, EgoGroup? mg = null)
-    {
-        _ = (f1, f2, maxc);
-        EgoGroup pool = mg ?? DuelGetSynchroMaterial(sc.Controller);
-        return pool.Count(c => !ReferenceEquals(c, tuner)) >= minc;
-    }
+    public bool DuelCheckTunerMaterial(EgoCard sc, EgoCard tuner, object? f1 = null, object? f2 = null, int minc = 1, int maxc = 99, EgoGroup? mg = null) =>
+        SynchroMaterialChoices(sc.Controller, sc, tuner, f1, f2, minc, maxc, null, mg).Count != 0;
 
     [EgoLuaMethod("Duel", "GetRitualMaterialEx", Summary = "获取包含额外扩展来源（如无等级卡）的仪式召唤可用素材集合", Compat = EgoLuaApiCompat.All)]
     public EgoGroup DuelGetRitualMaterialEx(int player) =>
@@ -1443,21 +1443,21 @@ public sealed partial class EgoLuaBridge
         _duel.RemoveOverlayCards(player, selfLoc, oppLoc, min, max, reason);
 
     [EgoLuaMethod("Duel", "SelectEffectYesNo", Summary = "询问玩家是否发动指定卡片的效果", Compat = EgoLuaApiCompat.All)]
-    public bool DuelSelectEffectYesNo(int player, EgoCard? card = null, uint desc = 0)
+    public bool DuelSelectEffectYesNo(int player, EgoCard? card = null, ulong desc = 95)
     {
         _ = (player, card, desc);
         return true;
     }
 
     [EgoLuaMethod("Duel", "SelectYesNo", Summary = "询问玩家是/否确认选项", Compat = EgoLuaApiCompat.All)]
-    public bool DuelSelectYesNo(int player, uint desc = 0)
+    public bool DuelSelectYesNo(int player, ulong desc = 0)
     {
         _ = (player, desc);
         return true;
     }
 
     [EgoLuaMethod("Duel", "SelectOption", Summary = "令玩家从多个描述项中选择一项并返回 0 基索引", Compat = EgoLuaApiCompat.All)]
-    public int DuelSelectOption(int player, uint opt1 = 0, uint opt2 = 0)
+    public int DuelSelectOption(int player, ulong opt1 = 0, ulong opt2 = 0)
     {
         _ = (player, opt1, opt2);
         return 0;
@@ -1571,13 +1571,11 @@ public sealed partial class EgoLuaBridge
     }
 
     [EgoLuaMethod("Duel", "AnnounceCard", Summary = "令玩家宣告一个卡密", Compat = EgoLuaApiCompat.All)]
-    public uint DuelAnnounceCard(int player, uint filter = 0)
+    public uint DuelAnnounceCard(int player, uint filter = EgoDeclaration.DefaultTypes)
     {
-        _ = filter;
-        EgoPlayerField opp = _duel.GetPlayerField(1 - player);
-        return opp.MainDeck.FirstOrDefault()?.OriginalCode
-            ?? _duel.GetPlayerField(player).MainDeck.FirstOrDefault()?.OriginalCode
-            ?? 0U;
+        // 同步调用时直接发起询问，等引擎收到响应才有实际卡密。Lua 经异步回调获得响应值。
+        _duel.RequestCardChoice(ct => _duel.AnnounceCardAsync(player, [filter, (ulong)EgoDeclareOpcode.Istype], ct).AsTask());
+        return 0;
     }
 
     [EgoLuaMethod("Duel", "AnnounceType", Summary = "令玩家宣告卡片种类（0=怪兽，1=魔法，2=陷阱）", Compat = EgoLuaApiCompat.All)]
@@ -1727,7 +1725,10 @@ public sealed partial class EgoLuaBridge
             : _duel.Rng.NextRange(Math.Min(minOrMax, max), Math.Max(minOrMax, max));
 
     [EgoLuaMethod("Duel", "GetReasonEffect", Summary = "获取当前规则处理上下文的原因效果对象", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)]
-    public EgoEffect? DuelGetReasonEffect() => _duel.Chains.ActiveContextLink?.Effect;
+    public EgoEffect? DuelGetReasonEffect() => _duel.Chains.ReasonEffect;
+
+    [EgoLuaMethod("Duel", "SetReasonEffect", Summary = "指定本次处理的原因效果，不改写连锁环本身", Compat = EgoLuaApiCompat.Kcg | EgoLuaApiCompat.Ego)]
+    public void DuelSetReasonEffect(EgoEffect effect) => _duel.Chains.ReasonEffect = effect;
 
     [EgoLuaMethod("Duel", "GetReasonPlayer", Summary = "获取当前规则处理上下文的原因玩家编号", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)]
     public int DuelGetReasonPlayer() => _duel.Chains.ActiveContextLink?.TriggerPlayer ?? _duel.TurnPlayer;
@@ -1737,35 +1738,31 @@ public sealed partial class EgoLuaBridge
 
     [EgoLuaMethod("Duel", "IsPlayerCanPendulumSummon", Summary = "判断指定玩家当前是否可执行灵摆召唤", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)]
     public bool DuelIsPlayerCanPendulumSummon(int player) =>
-        (uint)player <= 1U &&
-        (_duel.Flags & EgoDuelFlags.PZone) != 0 &&
-        !_duel.IsPlayerAffectedByEffect(player, EgoEffectCode.CannotSpecialSummon) &&
-        _duel.GetLocationCount(player, CardLocation.MonsterZone) > 0;
+        DuelIsPlayerCanProcedureSummonGroup(player, (uint)EgoSummonType.Pendulum);
 
     [EgoLuaMethod("Duel", "IsPlayerCanProcedureSummonGroup", Summary = "判断指定玩家是否可执行成组规则特殊召唤（如灵摆召唤）", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)]
-    public bool DuelIsPlayerCanProcedureSummonGroup(int player, uint sumType)
-    {
-        _ = sumType;
-        return (uint)player <= 1U &&
-               !_duel.IsPlayerAffectedByEffect(player, EgoEffectCode.CannotSpecialSummon) &&
-               _duel.GetLocationCount(player, CardLocation.MonsterZone) > 0;
-    }
+    public bool DuelIsPlayerCanProcedureSummonGroup(int player, uint sumType) =>
+        _duel.CanProcedureSummonGroup(player, (EgoSummonType)sumType);
 
     [EgoLuaMethod("Duel", "PendulumSummon", Summary = "令指定玩家执行灵摆召唤", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)]
     public void DuelPendulumSummon(int player) => DuelProcedureSummonGroup(player, (uint)EgoSummonType.Pendulum);
 
     [EgoLuaMethod("Duel", "ProcedureSummon", Summary = "令指定玩家按指定召唤类型执行规则特殊召唤", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)]
-    public bool DuelProcedureSummon(int player, EgoCard card, uint sumType, object? materials = null, int minc = 0, int maxc = 0)
+    public bool DuelProcedureSummon(int player, EgoCard card, uint sumType, object? must = null, object? materials = null, int minc = 0, int maxc = 0)
     {
-        _ = (materials, minc, maxc);
+        if (EgoDuel.IsSynchroProcedure(card, sumType))
+            return _duel.TrySynchroSummon(player, card, must, materials, minc, maxc, execute: true, procedure: true);
         return _duel.SpecialSummon(card, player, CardPosition.FaceUpAttack, sumType == 0 ? EgoSummonType.Special : (EgoSummonType)sumType, player);
     }
 
+    // 托管调用省略数量时，第 4 个参数仍是候选池。Lua 绑定始终传入完整的 7 个参数。
+    [System.Runtime.CompilerServices.OverloadResolutionPriority(1)]
+    public bool DuelProcedureSummon(int player, EgoCard card, uint sumType, object? materials = null, int minc = 0, int maxc = 0) =>
+        DuelProcedureSummon(player, card, sumType, null, materials, minc, maxc);
+
     [EgoLuaMethod("Duel", "ProcedureSummonGroup", Summary = "令指定玩家按指定召唤类型执行成组规则特殊召唤", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)]
-    public void DuelProcedureSummonGroup(int player, uint sumType)
-    {
-        _ = (player, sumType);
-    }
+    public void DuelProcedureSummonGroup(int player, uint sumType) =>
+        _duel.RequestProcedureSummonGroup(player, (EgoSummonType)sumType);
 
     [EgoLuaMethod("Duel", "RemoveCards", Summary = "将指定卡片或集合直接从对局中消去（不触发离场/除外事件）", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)]
     public void DuelRemoveCards(object? target)
@@ -1830,8 +1827,6 @@ public sealed partial class EgoLuaBridge
     }
 
     [EgoLuaMethod("Duel", "SortDeckbottom", Summary = "调整指定玩家卡组底若干张卡的排列顺序", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego)]
-    public void DuelSortDeckbottom(int sortPlayer, int targetPlayer, int count)
-    {
-        _ = (sortPlayer, targetPlayer, count);
-    }
+    public void DuelSortDeckbottom(int sortPlayer, int targetPlayer, int count) =>
+        _duel.RequestCardChoice(ct => _duel.SortDeckAsync(sortPlayer, targetPlayer, count, true, ct).AsTask());
 }

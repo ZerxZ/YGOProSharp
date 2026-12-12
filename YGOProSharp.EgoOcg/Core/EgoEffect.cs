@@ -3,6 +3,14 @@ using YGOProSharp.EgoOcg.Engine;
 
 namespace YGOProSharp.EgoOcg.Core;
 
+/// <summary>临时实体的前态。单字段变更仅捕获已转换的值，重放时不调用脚本。</summary>
+internal sealed record EgoEntityChange(
+    EgoCard Subject,
+    EgoCardData Before,
+    EgoCard? BeforeRealCard,
+    Action<EgoCardData>? ApplyField,
+    bool ReplaceEffects);
+
 /// <summary>
 /// 效果回调上下文，贯穿 Condition / Cost / Target / Operation 全生命周期。
 /// </summary>
@@ -12,6 +20,7 @@ public sealed class EgoEffectContext
     public required EgoEffect Effect { get; init; }
     public required EgoCard Handler { get; init; }
     public required int TriggerPlayer { get; init; }
+    internal object?[]? SummonArguments { get; init; }
     public EgoEffect? ReasonEffect { get; init; }
     public EgoReason Reason { get; init; }
     public EgoGroup? EventGroup { get; init; }
@@ -73,6 +82,7 @@ public sealed class EgoEffect
     public List<long> Labels { get; } = [];
     public object? LabelObject { get; set; }
     public bool IsActive { get; set; } = true;
+    internal EgoEntityChange? EntityChange { get; set; }
     /// <summary>官方 <c>Effect.IsCostChecked()</c> 状态位（默认为 true）。</summary>
     public bool IsCostChecked { get; set; } = true;
     /// <summary>持续效果条件/目标过滤器重入保护标记，防止自指场地光环（如无限泡影）递归栈溢出。</summary>
@@ -416,7 +426,10 @@ public sealed class EgoEffect
     public void ResetEffect()
     {
         IsActive = false;
-        Handler.Effects.Remove(this);
-        Handler.Duel?.RemoveFieldEffect(this);
+        EgoCard registration = EntityChange?.Subject ?? Handler;
+        int index = registration.Effects.IndexOf(this);
+        if (index >= 0)
+            registration.RemoveEffectAt(index);
+        registration.Duel?.RemoveFieldEffect(this);
     }
 }

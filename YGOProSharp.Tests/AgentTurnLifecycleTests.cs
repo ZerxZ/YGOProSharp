@@ -1,0 +1,155 @@
+using YGOProSharp.Mcp.Tools;
+
+namespace YGOProSharp.Tests;
+
+public sealed class AgentTurnLifecycleTests
+{
+    private static readonly byte[] Join = [(byte)StocMessage.JoinGame, 0, 0, 0, 0, 0, 0, 5];
+
+    [Fact]
+    public async Task CancelDuringAgentHandshakeReleasesTheOnlySlot()
+    {
+        var first = InMemoryNetworkTransport.CreatePair();
+        var second = InMemoryNetworkTransport.CreatePair();
+        int attempts = 0;
+        using AgentSessionManager manager = new(() => ++attempts == 1 ? first.Client : second.Client,
+            () => EmptyNamedCardRepository.Instance);
+        using var cts = new CancellationTokenSource();
+        var owner = Guid.NewGuid();
+        var join = manager.CreateAndJoinSessionAsync(owner, [], 1, "test", "room", cancellationToken: cts.Token);
+        Assert.Single(manager.ListOwnedSessions(owner));
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => join);
+        Assert.Empty(manager.ListOwnedSessions(owner));
+        Assert.False(first.Client.IsConnected);
+        second.Server.BeginSend(Join);
+        Assert.True((await manager.CreateAndJoinSessionAsync(owner, [], 1, "test", "room")).Ok);
+    }
+
+    [Fact]
+    public async Task CancellationWhilePreparingFirstObservationClosesTheJoinedSession()
+    {
+        string root = Directory.CreateTempSubdirectory("agent-join-").FullName;
+        try
+        {
+            var (client, peer) = InMemoryNetworkTransport.CreatePair();
+            using var cts = new CancellationTokenSource();
+            var owner = Guid.NewGuid();
+            using var scope = McpCallerScope.Push(new ValidatedMcpToken(owner, Guid.NewGuid(), "test", "test",
+                "player", [], 1, false, "Tester"), null);
+            await using var host = new YGOProSharpServerHost(null, TestRepository(), new ServerOptions
+            {
+                RootPath = root, EnableNetworkListener = false
+            });
+            await using OperationalStore store = new(new PersistenceOptions
+            {
+                DbProvider = OperationalDbProvider.Sqlite,
+                ConnectionString = $"Data Source={Path.Combine(root, "ops.db")};Pooling=False",
+                ReplayDirectory = Path.Combine(root, "replays"),
+                Argon2MemoryKb = 1024, Argon2Iterations = 1, Argon2Parallelism = 1
+            });
+            await store.InitializeAsync();
+            using AgentSessionManager manager = new(() => client, () =>
+            {
+                cts.Cancel();
+                return EmptyNamedCardRepository.Instance;
+            });
+            var tools = new DuelLobbyAndTurnTools(new McpRuntimeDependencies
+            {
+                ServerHost = host, Store = store, SessionManager = manager,
+                NamedCardRepositoryProvider = () => EmptyNamedCardRepository.Instance,
+                DiyManager = new(Path.Combine(root, "diy"), new SqliteCardDatabaseManager(), root)
+            }, null!);
+            peer.BeginSend(Join);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => tools.DuelJoinRoomAsync("room", ct: cts.Token));
+            Assert.Empty(manager.ListOwnedSessions(owner));
+            Assert.False(client.IsConnected);
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public async Task MultipleStepsReturnBothEffectsAndAdvanceObservationOnlyOnce()
+    {
+        var (client, server) = InMemoryNetworkTransport.CreatePair();
+        using AgentDuelSession session = new("id", Guid.NewGuid(), "test", "room", "room", client,
+            () => EmptyNamedCardRepository.Instance);
+        server.BeginSend(Join);
+        server.BeginSend([(byte)StocMessage.GameMsg, (byte)GameMessage.LpUpdate, 0, 0x40, 0x1f, 0, 0]);
+        server.BeginSend([(byte)StocMessage.SelectTp]);
+        long first = session.GetObservation().PendingPrompt!.PromptId;
+        int answered = 0;
+        server.BeginReceive();
+        server.DataReceived += data =>
+        {
+            if (data[0] != (byte)CtosMessage.TpResult) return;
+            server.BeginSend([(byte)StocMessage.GameMsg, (byte)GameMessage.Damage, 0, 100, 0, 0, 0]);
+            if (++answered < 2)
+                server.BeginSend([(byte)StocMessage.SelectTp]);
+        };
+        var result = await session.ExecuteBatchStepsAsync([new(ActionIndex: 0), new(ActionIndex: 1)], expectedPromptId: first);
+        Assert.Equal(2, result.AppliedSteps);
+        Assert.Equal(2, result.NewEvents!.Count(e => e.Contains("LP -100")));
+        Assert.Contains(result.BoardChanges!, e => e.Contains("8000->7800"));
+        var next = session.GetObservation();
+        Assert.Null(next.NewEvents);
+        Assert.Null(next.BoardChanges);
+    }
+
+    [Fact]
+    public async Task McpStaleBatchDoesNotSendActionOrChatToNextIdenticalQuestion()
+    {
+        var (client, server) = InMemoryNetworkTransport.CreatePair();
+        using AgentSessionManager manager = new(() => client, () => EmptyNamedCardRepository.Instance);
+        var owner = Guid.NewGuid();
+        using var scope = McpCallerScope.Push(new ValidatedMcpToken(owner, Guid.NewGuid(), "test", "test",
+            "player", [], 1, false), null);
+        var tools = new DuelActionAndStrategyTools(new McpRuntimeDependencies
+        {
+            SessionManager = manager, NamedCardRepositoryProvider = () => EmptyNamedCardRepository.Instance,
+            ServerHost = null!, Store = null!, DiyManager = null!
+        });
+        server.BeginSend(Join);
+        var session = (await manager.CreateAndJoinSessionAsync(owner, [], 1, "test", "room")).Session!;
+        server.BeginSend([(byte)StocMessage.SelectTp]);
+        long old = session.GetObservation().PendingPrompt!.PromptId;
+        server.BeginSend([(byte)StocMessage.SelectTp]);
+        long current = session.GetObservation().PendingPrompt!.PromptId;
+        Assert.NotEqual(old, current);
+        var sent = new List<CtosMessage>();
+        server.BeginReceive();
+        server.DataReceived += data => sent.Add((CtosMessage)data[0]);
+        var outcome = await tools.DuelSubmitActionAsync(session.SessionId, expectedPromptId: old,
+            steps: [new(Kind: "turn_order")], chatMessage: "test");
+        var result = Assert.IsType<AgentActionResult>(outcome.Payload);
+        Assert.False(result.Success);
+        Assert.Equal("stale_prompt", result.StopReason);
+        Assert.Equal(current, result.NextPrompt!.PromptId);
+        Assert.Empty(sent);
+        var accepted = await tools.DuelSubmitActionAsync(session.SessionId, promptId: current, steps: [new(ActionIndex: 1)]);
+        Assert.False(accepted.IsError);
+        Assert.Equal([CtosMessage.TpResult], sent);
+        Assert.Contains(Assert.IsType<AgentActionResult>(accepted.Payload).NewEvents!, s => s.Contains("我方决策"));
+        Assert.Null(session.GetObservation().NewEvents);
+    }
+
+    [Theory]
+    [InlineData("pass_chains")]
+    [InlineData("simple_beatdown")]
+    public async Task AutoPlayDoesNotConfirmSideDeck(string strategy)
+    {
+        var (client, server) = InMemoryNetworkTransport.CreatePair();
+        using AgentDuelSession session = new("id", Guid.NewGuid(), "test", "room", "room", client,
+            () => EmptyNamedCardRepository.Instance);
+        server.BeginSend(Join);
+        server.BeginSend([(byte)StocMessage.ChangeSide]);
+        long id = session.GetObservation().PendingPrompt!.PromptId;
+        var result = await session.AutoPlayStepsAsync(1, strategy);
+        Assert.Equal(0, result.AppliedSteps);
+        Assert.Equal("decision_required:change_side", result.StopReason);
+        Assert.Equal(id, result.NextPrompt!.PromptId);
+    }
+}

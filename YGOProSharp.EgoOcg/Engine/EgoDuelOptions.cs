@@ -10,16 +10,26 @@ namespace YGOProSharp.EgoOcg.Engine;
 /// </summary>
 public sealed record EgoPlayerStartConfig(int StartLp = 8000, int StartHand = 5, int DrawCount = 1);
 
+/// <summary>选择宿主的消息、响应和卡片数据语义，和决斗规则版本互相独立。</summary>
+public enum EgoApiProfile { Classic, Edo, Kcg }
+
 /// <summary>
 /// 单局 EgoOcg 配置：
 /// 1) 新一代内容入口（<see cref="ContentCatalog"/>、<see cref="ContentLayout"/> 与独立隔离的 <see cref="EraScriptReader"/>，仅读 <c>ego/</c> 目录）；
 /// 2) 旧生态兼容入口（<see cref="CardReader"/>、<see cref="ScriptReader"/>，仅读 <c>script/</c> 下的 <c>.lua</c>）。
 /// </summary>
-public sealed class EgoDuelOptions
+public sealed record EgoDuelOptions
 {
+    public EgoApiProfile Profile { get; init; }
     public EgoDuelFlags Flags { get; init; } = EgoDuelFlags.ModeMr5;
     public int MasterRule { get; init; } = 5;
     public IEgoRng? Rng { get; init; }
+
+    /// <summary>仅在宿主没有排好牌序且明确请求时洗起始牌组。</summary>
+    public bool ShuffleOnStart { get; init; }
+
+    /// <summary>按原生消息流程要求客户端对空连锁窗口也显式回复 -1。现代会话默认开启。</summary>
+    public bool? PromptEmptyChains { get; init; }
 
     public int Team0StartLp { get; init; } = 8000;
     public int Team0StartHand { get; init; } = 5;
@@ -40,6 +50,12 @@ public sealed class EgoDuelOptions
 
     /// <summary>旧生态卡片数据读取器（兼容 <c>cards.cdb</c> / <see cref="ICardDataProvider"/>）。</summary>
     public Func<uint, EgoCardData?>? CardReader { get; init; }
+
+    /// <summary>读取数据后立即复制，在此回调中可回收原始卡片数据。</summary>
+    public Action<EgoCardData>? CardReaderDone { get; init; }
+
+    /// <summary>KCG 整库筛选的候选卡密。只读卡库，由宿主提供。</summary>
+    public Func<IEnumerable<uint>>? CardCodes { get; init; }
 
     /// <summary>旧生态 Lua 脚本读取器（仅加载传统 <c>script/*.lua</c>，不混入 <c>.ers</c>）。</summary>
     public Func<string, byte[]?>? ScriptReader { get; init; }
@@ -71,7 +87,7 @@ public sealed class EgoDuelOptions
     {
         int duelRule = (int)(classicOptions >> 16);
         if (duelRule is < 1 or > 5)
-            duelRule = 5;
+            duelRule = (classicOptions & (uint)EgoClassicStartFlags.ObsoleteRuling) != 0 ? 1 : 5;
 
         EgoDuelFlags flags = duelRule switch
         {
@@ -91,6 +107,8 @@ public sealed class EgoDuelOptions
             flags |= EgoDuelFlags.PseudoShuffle;
         if ((classicLow & EgoClassicStartFlags.TagMode) != 0)
             flags |= EgoDuelFlags.ClassicTagMode;
+        if ((classicLow & EgoClassicStartFlags.SimpleAi) != 0)
+            flags |= EgoDuelFlags.SimpleAi;
 
         return (flags, duelRule);
     }

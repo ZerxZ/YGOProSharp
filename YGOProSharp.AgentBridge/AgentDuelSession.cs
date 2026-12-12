@@ -691,7 +691,8 @@ public sealed partial class AgentDuelSession : IDisposable
         string? chatMessage = null,
         AgentObservationDetail detail = AgentObservationDetail.Standard,
         int waitSettleMs = 850,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool advanceCursor = true)
     {
         AgentThoughtNotification? thoughtToPublish = null;
         long handledId;
@@ -721,7 +722,7 @@ public sealed partial class AgentDuelSession : IDisposable
                     $"动作询问编号已过期（期望 {expectedPromptId.Value}，当前最新为 {current.PublicPrompt.PromptId}），未消耗当前询问，请按最新 choices 重新选择。",
                     null,
                     detail,
-                    advanceCursor: true,
+                    advanceCursor: advanceCursor,
                     appliedSteps: 0,
                     stopReason: "stale_prompt");
             }
@@ -828,7 +829,7 @@ public sealed partial class AgentDuelSession : IDisposable
                     _lastError,
                     handledId,
                     detail,
-                    advanceCursor: true,
+                    advanceCursor: advanceCursor,
                     appliedSteps: 0,
                     stopReason: "engine_retry");
             }
@@ -838,7 +839,7 @@ public sealed partial class AgentDuelSession : IDisposable
                 $"已提交动作：{actionDesc}",
                 handledId,
                 detail,
-                advanceCursor: true,
+                advanceCursor: advanceCursor,
                 appliedSteps: 1,
                 stopReason: null);
         }

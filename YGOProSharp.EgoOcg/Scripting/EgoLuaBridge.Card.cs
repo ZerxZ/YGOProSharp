@@ -1,5 +1,6 @@
 using YGOProSharp.Abstractions.Ocg.Enums;
 using YGOProSharp.EgoOcg.Core;
+using YGOProSharp.EgoOcg.Engine;
 
 namespace YGOProSharp.EgoOcg.Scripting;
 
@@ -12,6 +13,33 @@ public sealed partial class EgoLuaBridge
 
     [EgoLuaMethod("Card", "GetOriginalCode", Summary = "获取卡片原始卡密（异画返回 Alias）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public uint CardGetOriginalCode(EgoCard c) => c.OriginalCode;
+
+    [EgoLuaMethod("Card", "GetOriginalAlias", Summary = "返回印刷别名，无别名时返回自身卡密", Compat = EgoLuaApiCompat.Kcg | EgoLuaApiCompat.Ego, IsInstanceMethod = true)]
+    public uint CardGetOriginalAlias(EgoCard c) => c.Data.Alias != 0 ? c.Data.Alias : c.Data.Code;
+
+    [EgoLuaMethod("Card", "GetCodeAlias", Summary = "查询按发行范围和不限发行范围解析的两个卡密", Compat = EgoLuaApiCompat.Kcg | EgoLuaApiCompat.Ego, IsInstanceMethod = true)]
+    public uint CardGetCodeAlias(EgoCard c) => GetCodeAliases(c).Scoped;
+
+    internal (uint Scoped, uint Unrestricted) GetCodeAliases(EgoCard c)
+    {
+        if (c.Data.RealCode != 0 && !c.Data.NReal)
+            return (c.Data.RealAlias, c.Data.RealAlias);
+        if (c.TryGetAssumeProperty(EgoAssumeProperty.Code, out _) || c.HasActiveEffect(EgoEffectCode.ChangeCode))
+        {
+            uint effective = c.GetCode();
+            return (effective, effective);
+        }
+        EgoCardData data = ResolveCardData(c.Data.Code) ?? c.Data;
+        const uint officialOrRush = (uint)(EgoCardScope.Official | EgoCardScope.Rush);
+        uint alias = data.Alias != 0 ? data.Alias : data.Code;
+        return ((data.Ot & officialOrRush) != 0 ? alias : data.Code, alias);
+    }
+
+    [EgoLuaMethod("Card", "GetOriginalLinkMarker", Summary = "获取印刷连接箭头位掩码", Compat = EgoLuaApiCompat.Kcg | EgoLuaApiCompat.Ego, IsInstanceMethod = true)]
+    public uint CardGetOriginalLinkMarker(EgoCard c) => c.Data.LinkMarker;
+
+    [EgoLuaMethod("Card", "IsOType", Summary = "检查卡片所属的发行范围（OT）", Compat = EgoLuaApiCompat.Kcg | EgoLuaApiCompat.Ego, IsInstanceMethod = true)]
+    public bool CardIsOType(EgoCard c, uint scope) => (c.Data.Ot & scope) != 0;
 
     [EgoLuaMethod("Card", "GetOriginalCodeRule", Summary = "获取规则上的原始卡密（双卡名时 Lua 返回双值）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public uint CardGetOriginalCodeRule(EgoCard c) => c.GetOriginalCodeRule().Code1;
@@ -69,10 +97,10 @@ public sealed partial class EgoLuaBridge
     public bool CardIsLevel(EgoCard c, uint level) => c.GetLevel() == level;
 
     [EgoLuaMethod("Card", "IsLevelAbove", Summary = "判断怪兽等级是否大于等于指定值", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public bool CardIsLevelAbove(EgoCard c, uint level) => c.GetLevel() >= level && c.GetLevel() > 0;
+    public bool CardIsLevelAbove(EgoCard c, uint level) => IsNonzeroAtLeast(c.GetLevel(), level);
 
     [EgoLuaMethod("Card", "IsLevelBelow", Summary = "判断怪兽等级是否小于等于指定值", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public bool CardIsLevelBelow(EgoCard c, uint level) => c.GetLevel() > 0 && c.GetLevel() <= level;
+    public bool CardIsLevelBelow(EgoCard c, uint level) => IsNonzeroAtMost(c.GetLevel(), level);
 
     [EgoLuaMethod("Card", "GetRank", Summary = "获取超量怪兽阶级", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public uint CardGetRank(EgoCard c) => c.GetRank();
@@ -84,10 +112,16 @@ public sealed partial class EgoLuaBridge
     public bool CardIsRank(EgoCard c, uint rank) => c.GetRank() == rank;
 
     [EgoLuaMethod("Card", "IsRankAbove", Summary = "判断超量怪兽阶级是否大于等于指定值", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public bool CardIsRankAbove(EgoCard c, uint rank) => c.GetRank() >= rank && c.GetRank() > 0;
+    public bool CardIsRankAbove(EgoCard c, uint rank) => IsNonzeroAtLeast(c.GetRank(), rank);
 
     [EgoLuaMethod("Card", "IsRankBelow", Summary = "判断超量怪兽阶级是否小于等于指定值", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public bool CardIsRankBelow(EgoCard c, uint rank) => c.GetRank() > 0 && c.GetRank() <= rank;
+    public bool CardIsRankBelow(EgoCard c, uint rank) => IsNonzeroAtMost(c.GetRank(), rank);
+
+    private static bool IsNonzeroAtLeast(uint value, uint threshold) =>
+        value != 0 && unchecked((int)value) >= unchecked((int)threshold);
+
+    private static bool IsNonzeroAtMost(uint value, uint threshold) =>
+        value != 0 && unchecked((int)value) <= unchecked((int)threshold);
 
     [EgoLuaMethod("Card", "GetLink", Summary = "获取连接怪兽连接数", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public uint CardGetLink(EgoCard c) => c.GetLink();
@@ -378,7 +412,7 @@ public sealed partial class EgoLuaBridge
 
     [EgoLuaMethod("Card", "CreateEffectRelation", Summary = "建立卡片与效果的显式关联", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public void CardCreateEffectRelation(EgoCard c, EgoEffect? e) =>
-        c.CreateEffectRelation(e ?? _duel.Chains.ActiveContextLink?.Effect);
+        c.CreateEffectRelation(e ?? _duel.Chains.ReasonEffect);
 
     [EgoLuaMethod("Card", "IsRelateToBattle", Summary = "判断怪兽是否仍在当前战斗中", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool CardIsRelateToBattle(EgoCard c) =>
@@ -467,7 +501,8 @@ public sealed partial class EgoLuaBridge
 
     [EgoLuaMethod("Card", "IsCanBeSynchroMaterial", Summary = "判断怪兽是否可作为同调素材", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool CardIsCanBeSynchroMaterial(EgoCard c, EgoCard? sc = null, EgoCard? tuner = null) =>
-        c.IsMonster && c.IsFaceUp && !c.IsType(CardType.Xyz) && !c.IsType(CardType.Link);
+        c != sc && c.IsMonster && c.IsFaceUp && !c.IsType(CardType.Xyz) && !c.IsType(CardType.Link) &&
+        !c.HasActiveEffect(EgoEffectCode.CannotBeMaterial) && !c.HasActiveEffect(EgoEffectCode.CannotBeSynchroMaterial);
 
     [EgoLuaMethod("Card", "IsCanBeXyzMaterial", Summary = "判断怪兽是否可作为超量素材", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool CardIsCanBeXyzMaterial(EgoCard c, EgoCard? xyzc = null) =>
@@ -528,16 +563,22 @@ public sealed partial class EgoLuaBridge
         bool nocheck = false,
         bool nolimit = false,
         CardPosition pos = CardPosition.FaceUp,
-        int toPlayer = -1)
+        int toPlayer = -1,
+        uint zone = 0xFFU)
     {
-        int destPlayer = toPlayer is 0 or 1 ? toPlayer : sumPlayer;
+        int destPlayer = toPlayer == -1 ? sumPlayer : toPlayer;
+        if (c.Location == CardLocation.MonsterZone || c.IsStatus(EgoCardStatus.Forbidden))
+            return false;
+        // 原生内核只在明确指定格位时预检空位，未指定时允许通过解放、素材等步骤腾出空间。
+        if (zone != 0xFFU && _duel.Zones.FindFirstFreeMonsterZoneForSummon(destPlayer, c, sumPlayer, zone) < 0)
+            return false;
         EgoSummonType st = sumType == 0 ? EgoSummonType.Special : ((EgoSummonType)sumType | EgoSummonType.Special);
         return _duel.CanCardBeSpecialSummoned(c, e, st, sumPlayer, destPlayer, pos == 0 ? CardPosition.FaceUp : pos, nocheck, nolimit);
     }
 
     [EgoLuaMethod("Card", "IsCanBeEffectTarget", Summary = "判断卡片是否可成为指定效果的对象", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool CardIsCanBeEffectTarget(EgoCard c, EgoEffect? e = null) =>
-        c.CanBeTargetedByEffect(e ?? _duel.Chains.ActiveContextLink?.Effect);
+        c.CanBeTargetedByEffect(e ?? _duel.Chains.ReasonEffect);
 
     [EgoLuaMethod("Card", "IsDestructable", Summary = "判断卡片是否可被效果破坏", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool CardIsDestructable(EgoCard c, EgoEffect? e = null) =>
@@ -819,14 +860,8 @@ public sealed partial class EgoLuaBridge
     public void CardAddMonsterAttributeComplete(EgoCard c) { _ = c; }
 
     [EgoLuaMethod("Card", "IsSummonable", Summary = "判断怪兽当前是否可执行通常召唤", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public bool CardIsSummonable(EgoCard c, bool ignoreCount = false, EgoEffect? e = null, int minc = 0, uint zone = 0x1F)
-    {
-        _ = (ignoreCount, e, minc, zone);
-        return CardIsSummonableCard(c) &&
-               c.Location == CardLocation.Hand &&
-               _duel.GetLocationCount(c.Controller, CardLocation.MonsterZone) > 0 &&
-               !c.HasActiveEffect(EgoEffectCode.CannotSummon);
-    }
+    public bool CardIsSummonable(EgoCard c, bool ignoreCount = false, EgoEffect? e = null, int minc = 0, uint zone = 0x1F) =>
+        _duel.CanNormalSummonOrSet(c.Controller, c, false, ignoreCount, e, minc, zone);
 
     [EgoLuaMethod("Card", "IsLinkSummonable", Summary = "判断连接怪兽当前是否满足连接召唤条件", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool CardIsLinkSummonable(EgoCard c, EgoGroup? mg = null, EgoCard? lmat = null, int minc = 0, int maxc = 0)
@@ -838,13 +873,8 @@ public sealed partial class EgoLuaBridge
     }
 
     [EgoLuaMethod("Card", "IsSynchroSummonable", Summary = "判断同调怪兽当前是否满足同调召唤条件", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public bool CardIsSynchroSummonable(EgoCard c, EgoCard? tuner = null, EgoGroup? mg = null, int minc = 0, int maxc = 0)
-    {
-        _ = (tuner, mg, minc, maxc);
-        return c.IsType(CardType.Synchro) && c.Location == CardLocation.Extra &&
-               _duel.Zones.CountFreeExtraDeckZones(c.Controller, c) > 0 &&
-               !_duel.HasUsedSpSummonOnce(c.Controller, c.SpSummonOnceCode);
-    }
+    public bool CardIsSynchroSummonable(EgoCard c, object? tuner = null, object? mg = null, int minc = 0, int maxc = 0) =>
+        c is not null && _duel.TrySynchroSummon(c.Controller, c, tuner, mg, minc, maxc, execute: false);
 
     [EgoLuaMethod("Card", "IsXyzSummonable", Summary = "判断超量怪兽当前是否满足超量召唤条件", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool CardIsXyzSummonable(EgoCard c, EgoGroup? mg = null, int minc = 0, int maxc = 0)
@@ -858,7 +888,8 @@ public sealed partial class EgoLuaBridge
     [EgoLuaMethod("Card", "IsSpecialSummonable", Summary = "判断卡片当前是否可通过自身手续特殊召唤", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool CardIsSpecialSummonable(EgoCard c, uint sumType = 0)
     {
-        _ = sumType;
+        if (EgoDuel.IsSynchroProcedure(c, sumType))
+            return CardIsSynchroSummonable(c);
         return c.IsMonster && !c.HasActiveEffect(EgoEffectCode.CannotSpecialSummon) &&
                !_duel.HasUsedSpSummonOnce(c.Controller, c.SpSummonOnceCode);
     }
@@ -1162,14 +1193,8 @@ public sealed partial class EgoLuaBridge
     }
 
     [EgoLuaMethod("Card", "IsMSetable", Summary = "判断怪兽当前是否可里侧守备通常召唤（盖放）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public bool CardIsMSetable(EgoCard c, bool ignoreCount = false, EgoEffect? e = null, int minc = 0, uint zone = 0x1F)
-    {
-        _ = (ignoreCount, e, minc, zone);
-        return CardIsSummonableCard(c) &&
-               c.Location == CardLocation.Hand &&
-               _duel.GetLocationCount(c.Controller, CardLocation.MonsterZone) > 0 &&
-               !c.HasActiveEffect(EgoEffectCode.CannotMSet);
-    }
+    public bool CardIsMSetable(EgoCard c, bool ignoreCount = false, EgoEffect? e = null, int minc = 0, uint zone = 0x1F) =>
+        _duel.CanNormalSummonOrSet(c.Controller, c, true, ignoreCount, e, minc, zone);
 
     [EgoLuaMethod("Card", "IsCanBePlacedOnField", Summary = "判断卡片是否可放置到指定玩家场上（校验禁用与场上唯一限制）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool CardIsCanBePlacedOnField(EgoCard c, int toPlayer = -1, CardLocation toLocation = CardLocation.SpellZone)
@@ -1233,16 +1258,11 @@ public sealed partial class EgoLuaBridge
     public EgoGroup CardGetAttackableTarget(EgoCard c) => new(_duel.Battle.GetAttackableTargets(c, out _));
 
     [EgoLuaMethod("Card", "SetHint", Summary = "向客户端发送单卡提示消息（MSG_CARD_HINT）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public void CardSetHint(EgoCard c, int hintType, uint value)
+    public void CardSetHint(EgoCard c, int hintType, ulong value)
     {
         if (hintType >= 6) // CHINT_DESC_ADD
             return;
-        _duel.Messages.WriteMessage(GameMessage.CardHint, w =>
-        {
-            w.WriteUInt32(c.GetInfoLocation());
-            w.WriteByte((byte)hintType);
-            w.WriteUInt32(value);
-        });
+        _duel.Messages.WriteCardHint(c, (byte)hintType, value);
     }
 
     [EgoLuaMethod("Card", "ReverseInDeck", Summary = "将卡组中的该卡片翻转为表侧朝上状态", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
@@ -1302,6 +1322,48 @@ public sealed partial class EgoLuaBridge
     [EgoLuaMethod("Card", "GetOwnEffects", Summary = "获取注册在该卡自身上的全部效果（Lua 多返回值，EDOPro Card.GetOwnEffects）", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego, IsInstanceMethod = true)]
     public EgoEffect? CardGetOwnEffects(EgoCard c) =>
         c.Effects.FirstOrDefault(static e => e.IsActive);
+
+    [EgoLuaMethod("Card", "GetTriggerEffect", Summary = "返回注册的发动、起动、诱发和快速效果（Lua 多返回）", Compat = EgoLuaApiCompat.Kcg | EgoLuaApiCompat.Ego, IsInstanceMethod = true)]
+    public EgoEffect? CardGetTriggerEffect(EgoCard c, bool ownEffect = false) =>
+        EnumerateRegisteredEffects(c, EgoEffectType.Actions, ownEffect).FirstOrDefault();
+
+    [EgoLuaMethod("Card", "GetFieldEffect", Summary = "返回不发动的场地及单体效果（Lua 多返回）", Compat = EgoLuaApiCompat.Kcg | EgoLuaApiCompat.Ego, IsInstanceMethod = true)]
+    public EgoEffect? CardGetFieldEffect(EgoCard c) =>
+        EnumerateRegisteredEffects(c, EgoEffectType.Field).FirstOrDefault();
+
+    [EgoLuaMethod("Card", "GetEquipEffect", Summary = "返回注册的装备效果（Lua 多返回）", Compat = EgoLuaApiCompat.Kcg | EgoLuaApiCompat.Ego, IsInstanceMethod = true)]
+    public EgoEffect? CardGetEquipEffect(EgoCard c, bool ownEffect = false) =>
+        EnumerateRegisteredEffects(c, EgoEffectType.Equip, ownEffect).FirstOrDefault();
+
+    [EgoLuaMethod("Card", "GetTargetEffect", Summary = "返回注册的对象效果（Lua 多返回）", Compat = EgoLuaApiCompat.Kcg | EgoLuaApiCompat.Ego, IsInstanceMethod = true)]
+    public EgoEffect? CardGetTargetEffect(EgoCard c, bool ownEffect = false) =>
+        EnumerateRegisteredEffects(c, EgoEffectType.Target, ownEffect).FirstOrDefault();
+
+    [EgoLuaMethod("Card", "GetXMaterialEffect", Summary = "返回注册的超量素材效果（Lua 多返回）", Compat = EgoLuaApiCompat.Kcg | EgoLuaApiCompat.Ego, IsInstanceMethod = true)]
+    public EgoEffect? CardGetXMaterialEffect(EgoCard c, bool ownEffect = false) =>
+        EnumerateRegisteredEffects(c, EgoEffectType.XMaterial, ownEffect).FirstOrDefault();
+
+    internal static IEnumerable<EgoEffect> EnumerateRegisteredEffects(EgoCard card, EgoEffectType category, bool ownEffect = false)
+    {
+        // KCG 按注册时的容器查询，范围外的效果仍然可见。先列场地类，再列单体类，各自按代码稳定排序。
+        static EgoEffectType Classify(EgoEffectType type)
+        {
+            const EgoEffectType trigger = EgoEffectType.TriggerOptional | EgoEffectType.TriggerForced;
+            const EgoEffectType actions = trigger | EgoEffectType.Ignition | EgoEffectType.Activate |
+                                          EgoEffectType.QuickOptional | EgoEffectType.QuickForced;
+            if ((type & EgoEffectType.Single) != 0)
+                return (type & trigger) != 0 ? EgoEffectType.Actions : EgoEffectType.Field;
+            if ((type & EgoEffectType.Equip) != 0) return EgoEffectType.Equip;
+            if ((type & EgoEffectType.Target) != 0) return EgoEffectType.Target;
+            if ((type & EgoEffectType.XMaterial) != 0) return EgoEffectType.XMaterial;
+            if ((type & EgoEffectType.Field) == 0) return EgoEffectType.None;
+            return (type & actions) != 0 ? EgoEffectType.Actions : EgoEffectType.Field;
+        }
+
+        return card.Effects.Where(e => e.IsActive && (!ownEffect || e.Handler == card) && Classify(e.Type) == category)
+            .OrderBy(static e => (e.Type & EgoEffectType.Single) != 0)
+            .ThenBy(static e => (uint)e.Code);
+    }
 
     [EgoLuaMethod("Card", "GetSetCard", Summary = "获取卡片当前生效的字段列表（无字段返回 nil，多字段 Lua 多返回，EDOPro Card.GetSetCard）", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego, IsInstanceMethod = true)]
     public uint? CardGetSetCard(EgoCard c)
@@ -1376,9 +1438,10 @@ public sealed partial class EgoLuaBridge
     [EgoLuaMethod("Card", "IsProcedureSummonable", Summary = "按指定卡片类型与召唤方式判断额外/手续怪兽是否可正规出场（EDOPro Card.IsProcedureSummonable）", Compat = EgoLuaApiCompat.Edo | EgoLuaApiCompat.Ego, IsInstanceMethod = true)]
     public bool CardIsProcedureSummonable(EgoCard c, uint cardType, uint sumType, object? must = null, object? materials = null, int minc = 0, int maxc = 0)
     {
-        _ = (must, materials, minc, maxc);
         if ((c.Data.Type & cardType) == 0)
             return false;
+        if (EgoDuel.IsSynchroProcedure(c, sumType))
+            return _duel.TrySynchroSummon(c.Controller, c, must, materials, minc, maxc, execute: false, procedure: true);
         return CardIsSpecialSummonable(c, sumType);
     }
 

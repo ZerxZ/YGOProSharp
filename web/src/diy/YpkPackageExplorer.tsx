@@ -27,11 +27,11 @@ import { CodeMirrorEditor, CodeMirrorLang } from '../components/CodeMirrorEditor
 import {
   CARD_BITS,
   countLinkArrows,
-  EditableDiyCard,
   formatStatDisplay,
   resolveCardFrameTheme
 } from './ygoCardTaxonomy';
 import { YgoCardVisualPreview } from './YgoCardVisualPreview';
+import { readEditableCard } from './diyCardEditor';
 
 export interface YpkInspectionReport {
   archiveName: string;
@@ -188,26 +188,6 @@ const CATEGORY_META: Record<string, { label: string; barCls: string; badgeCls: s
   }
 };
 
-function mapRawCardToEditable(raw: any): EditableDiyCard {
-  return {
-    id: Number(raw.id ?? raw.Id ?? 0),
-    ot: Number(raw.ot ?? raw.Ot ?? 4),
-    alias: Number(raw.alias ?? raw.Alias ?? 0),
-    setcodeHex: '0x' + BigInt(raw.setcode ?? raw.Setcode ?? 0).toString(16),
-    type: Number(raw.type ?? raw.Type ?? 0x21),
-    level: Number(raw.level ?? raw.Level ?? 4),
-    lScale: Number(raw.lScale ?? raw.LScale ?? 0),
-    rScale: Number(raw.rScale ?? raw.RScale ?? 0),
-    race: Number(raw.race ?? raw.Race ?? 1),
-    attribute: Number(raw.attribute ?? raw.Attribute ?? 0x20),
-    attack: Number(raw.attack ?? raw.Attack ?? 0),
-    defense: Number(raw.defense ?? raw.Defense ?? 0),
-    linkMarker: Number(raw.linkMarker ?? raw.LinkMarker ?? 0),
-    name: String(raw.name ?? raw.Name ?? ''),
-    desc: String(raw.desc ?? raw.Desc ?? ''),
-    strings: Array.isArray(raw.strings ?? raw.Strings) ? (raw.strings ?? raw.Strings) : []
-  };
-}
 
 export function YpkPackageExplorer({
   report,
@@ -314,7 +294,7 @@ export function YpkPackageExplorer({
 
   const activeCardSummary = filteredCards[selectedCardIdx] || filteredCards[0] || null;
   const activeEditableCard = useMemo(
-    () => (activeCardSummary ? mapRawCardToEditable(activeCardSummary.card) : null),
+    () => (activeCardSummary ? readEditableCard(activeCardSummary.card) : null),
     [activeCardSummary]
   );
 
@@ -555,7 +535,7 @@ export function YpkPackageExplorer({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[520px] overflow-y-auto pr-0.5">
               {filteredCards.map((item, idx) => {
-                const c = mapRawCardToEditable(item.card);
+                const c = readEditableCard(item.card);
                 const ft = resolveCardFrameTheme(c.type);
                 const selected = activeEditableCard?.id === c.id;
                 const isLink = (c.type & CARD_BITS.LINK) !== 0;

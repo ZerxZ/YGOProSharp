@@ -10,7 +10,17 @@ public enum EgoChainContinuation
     BattlePhase,
     AttackDeclaration,
     DamagePreCalculate,
-    DamageStepEnd
+    DamageStepEnd,
+    MainEnd,
+    AfterDraw,
+    BeforeDamageStep,
+    DamageStepStart,
+    BattleConfirm,
+    AfterDamageCalculation,
+    NormalSummoning,
+    AfterSummon,
+    BattleStepEnd,
+    AfterChain
 }
 
 public readonly record struct EgoAttackCandidate(EgoCard Card, bool CanDirectAttack);
@@ -19,6 +29,11 @@ public readonly record struct EgoAttackCandidate(EgoCard Card, bool CanDirectAtt
 /// 强类型判别联合待决策提示：涵盖常规阶段提示与脚本协程挂起产生的交互请求。
 /// </summary>
 public abstract record EgoPendingPrompt(int Player);
+
+public sealed record EgoAnnounceCardPrompt(int Player, IReadOnlyList<ulong> Opcodes) : EgoPendingPrompt(Player);
+
+public sealed record EgoSortCardPrompt(int Player, int TargetPlayer, bool Bottom,
+    IReadOnlyList<EgoCard> Candidates) : EgoPendingPrompt(Player);
 
 public sealed record EgoIdlePrompt(
     int Player,
@@ -30,7 +45,8 @@ public sealed record EgoIdlePrompt(
     IReadOnlyList<EgoEffect> Activatable,
     bool CanEnterBattle,
     bool CanEnterEnd,
-    IReadOnlyList<EgoSkillInstance>? ActivatableSkills = null) : EgoPendingPrompt(Player);
+    IReadOnlyList<EgoSkillInstance>? ActivatableSkills = null,
+    bool CanShuffle = false) : EgoPendingPrompt(Player);
 
 public sealed record EgoBattlePrompt(
     int Player,
@@ -53,14 +69,23 @@ public sealed record EgoChainPrompt(
     EgoChainContinuation Continuation,
     IReadOnlyList<EgoTriggerEventContext>? TriggerContexts = null,
     bool IsSegocPrompt = false,
-    bool IsForcedSegoc = false) : EgoPendingPrompt(Player);
+    bool IsForcedSegoc = false,
+    uint HintTimingSelf = 0,
+    uint HintTimingOpponent = 0,
+    byte? SpecialCount = null) : EgoPendingPrompt(Player);
 
 public sealed record EgoTributePrompt(
     int Player,
     EgoCard TargetCard,
     bool IsSet,
     int RequiredCount,
-    IReadOnlyList<EgoCard> Candidates) : EgoPendingPrompt(Player);
+    IReadOnlyList<EgoCard> Candidates) : EgoPendingPrompt(Player)
+{
+    public bool Cancelable { get; init; } = true;
+    public int MaximumCount { get; init; } = RequiredCount;
+    internal int Destination { get; init; } = Player;
+    internal uint Zone { get; init; } = 0x1F;
+}
 
 public sealed record EgoAttackTargetPrompt(
     int Player,
@@ -76,13 +101,17 @@ public sealed record EgoCardSelectPrompt(
     string? Message = null,
     IReadOnlyList<EgoCard>? UnselectCandidates = null,
     bool Finishable = false,
-    byte DisplayMin = 0,
-    byte DisplayMax = 0) : EgoPendingPrompt(Player);
+    int DisplayMin = 0,
+    int DisplayMax = 0) : EgoPendingPrompt(Player)
+{
+    internal Func<IReadOnlyList<EgoCard>, bool>? ValidateSelection { get; init; }
+}
 
 public sealed record EgoYesNoPrompt(
     int Player,
     string Message,
-    uint Description = 0) : EgoPendingPrompt(Player);
+    ulong Description = 0,
+    EgoCard? EffectCard = null) : EgoPendingPrompt(Player);
 
 public sealed record EgoOptionPrompt(
     int Player,
@@ -332,15 +361,44 @@ public static class EgoResponseDecoder
         }
     }
 
+    /// <summary>SELECT_UNSELECT_CARD 使用两个 32 位整数，不使用普通多选的自适应数组。</summary>
+    public static byte[] EncodeUnselect(int index)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(index);
+        byte[] response = new byte[8];
+        BinaryPrimitives.WriteInt32LittleEndian(response, 1);
+        BinaryPrimitives.WriteInt32LittleEndian(response.AsSpan(4), index);
+        return response;
+    }
+
     public static bool TrySelectCards(
         ReadOnlySpan<byte> responseBytes,
         int responseInt,
         IReadOnlyList<EgoCard> candidates,
         int min,
         int max,
-        out List<EgoCard> selected)
+        out List<EgoCard> selected,
+        bool modern = false,
+        bool unselect = false)
     {
         selected = [];
+        if (modern && !responseBytes.IsEmpty)
+        {
+            if (unselect)
+            {
+                if (responseBytes.Length != 8 || BinaryPrimitives.ReadInt32LittleEndian(responseBytes) != 1)
+                    return false;
+                int index = BinaryPrimitives.ReadInt32LittleEndian(responseBytes[4..]);
+                if ((uint)index >= (uint)candidates.Count)
+                    return false;
+                selected.Add(candidates[index]);
+                return true;
+            }
+            if (responseBytes.Length >= 4 && TryReadTypedSelection(responseBytes, candidates, min, max, selected))
+                return true;
+            selected.Clear();
+            return false;
+        }
 
         // 1. 优先识别经典 YGOPro 紧凑格式：[u8 count][u8 idx0...]（恰好满足长度匹配时）
         if (!responseBytes.IsEmpty &&
@@ -433,7 +491,7 @@ public static class EgoResponseDecoder
                 if (responseBytes.Length < 8)
                     return false;
                 uint count = BinaryPrimitives.ReadUInt32LittleEndian(responseBytes.Slice(4, 4));
-                if (count < (uint)min || count > (uint)max || responseBytes.Length < 8 + (int)count)
+                if (count < (uint)min || count > (uint)max || responseBytes.Length < 8L + count)
                     return false;
                 for (int i = 0; i < (int)count; i++)
                 {

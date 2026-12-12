@@ -33,42 +33,48 @@ public sealed class EgoMt19937Rng : IEgoRng
         Seed(seed);
     }
 
+    private readonly bool _version2;
+
     public EgoMt19937Rng(ReadOnlySpan<uint> seedSequence)
     {
-        if (seedSequence.IsEmpty)
+        _version2 = true;
+        // create_duel_v2 用 std::seed_seq 展开到 MT 的 624 个状态字。
+        // 此处 n 固定为 624，按标准算法得 t = 11、p = 306、q = 317。
+        const int p = 306, q = 317;
+        Array.Fill(_mt, 0x8b8b8b8bU);
+        int rounds = Math.Max(N, seedSequence.Length + 1);
+        unchecked
         {
-            Seed(5489U);
-            return;
-        }
-
-        Seed(19650218U);
-        int i = 1;
-        int j = 0;
-        int k = Math.Max(N, seedSequence.Length);
-        for (; k > 0; k--)
-        {
-            _mt[i] = (_mt[i] ^ ((_mt[i - 1] ^ (_mt[i - 1] >> 30)) * 1664525U)) + seedSequence[j] + (uint)j;
-            i++;
-            j++;
-            if (i >= N)
+            for (int k = 0; k < rounds + N; k++)
             {
-                _mt[0] = _mt[N - 1];
-                i = 1;
+                int i = k % N;
+                int left = (i + p) % N, right = (i + q) % N;
+                uint prev = _mt[(i + N - 1) % N];
+                if (k < rounds)
+                {
+                    uint x = prev ^ _mt[i] ^ _mt[left];
+                    uint a = 1664525U * (x ^ (x >> 27));
+                    uint extra = k == 0 ? (uint)seedSequence.Length :
+                        k <= seedSequence.Length ? seedSequence[k - 1] : 0U;
+                    uint b = a + (uint)i + extra;
+                    _mt[left] += a;
+                    _mt[right] += b;
+                    _mt[i] = b;
+                }
+                else
+                {
+                    uint x = prev + _mt[i] + _mt[left];
+                    uint a = 1566083941U * (x ^ (x >> 27));
+                    uint b = a - (uint)i;
+                    _mt[left] ^= a;
+                    _mt[right] ^= b;
+                    _mt[i] = b;
+                }
             }
-            if (j >= seedSequence.Length)
-                j = 0;
         }
-        for (k = N - 1; k > 0; k--)
-        {
-            _mt[i] = (_mt[i] ^ ((_mt[i - 1] ^ (_mt[i - 1] >> 30)) * 1566083941U)) - (uint)i;
-            i++;
-            if (i >= N)
-            {
-                _mt[0] = _mt[N - 1];
-                i = 1;
-            }
-        }
-        _mt[0] = 0x80000000U;
+        if ((_mt[0] & UpperMask) == 0 && !_mt.AsSpan(1).ContainsAnyExcept(0U))
+            _mt[0] = UpperMask;
+        _index = N;
     }
 
     private void Seed(uint seed)
@@ -104,27 +110,32 @@ public sealed class EgoMt19937Rng : IEgoRng
 
     public int NextRange(int minInclusive, int maxInclusive)
     {
-        if (minInclusive >= maxInclusive)
-            return minInclusive;
-
-        uint range = (uint)((long)maxInclusive - minInclusive + 1);
-        uint limit = uint.MaxValue - (uint.MaxValue % range);
-        uint val;
-        do
+        if (minInclusive > maxInclusive)
+            throw new ArgumentOutOfRangeException(nameof(maxInclusive));
+        uint width = unchecked((uint)((long)maxInclusive - minInclusive + 1));
+        uint value = NextUInt32();
+        if (width == 0)
+            return unchecked((int)value);
+        if (_version2)
         {
-            val = NextUInt32();
-        } while (val >= limit);
-
-        return (int)(val % range) + minInclusive;
+            uint rejectBelow = unchecked(0U - width) % width;
+            while (value < rejectBelow)
+                value = NextUInt32();
+        }
+        else
+        {
+            uint rejectFrom = uint.MaxValue - uint.MaxValue % width;
+            while (value >= rejectFrom)
+                value = NextUInt32();
+        }
+        return unchecked(minInclusive + (int)(value % width));
     }
 
     public void Shuffle<T>(IList<T> items)
     {
-        if (items.Count <= 1)
-            return;
-        for (int i = items.Count - 1; i > 0; i--)
+        for (int i = 0; i < items.Count - 1; i++)
         {
-            int j = NextRange(0, i);
+            int j = NextRange(i, items.Count - 1);
             (items[i], items[j]) = (items[j], items[i]);
         }
     }
@@ -187,27 +198,20 @@ public sealed class EgoXoshiro256Rng : IEgoRng
 
     public int NextRange(int minInclusive, int maxInclusive)
     {
-        if (minInclusive >= maxInclusive)
-            return minInclusive;
-
-        ulong range = (ulong)((long)maxInclusive - minInclusive + 1);
-        ulong limit = ulong.MaxValue - (ulong.MaxValue % range);
-        ulong val;
-        do
-        {
-            val = NextUInt64();
-        } while (val >= limit);
-
-        return (int)(val % range) + minInclusive;
+        if (minInclusive > maxInclusive)
+            throw new ArgumentOutOfRangeException(nameof(maxInclusive));
+        ulong width = (ulong)((long)maxInclusive - minInclusive + 1);
+        ulong limit = ulong.MaxValue % width;
+        ulong value;
+        do { value = NextUInt64(); } while (value <= limit);
+        return unchecked(minInclusive + (int)(value % width));
     }
 
     public void Shuffle<T>(IList<T> items)
     {
-        if (items.Count <= 1)
-            return;
-        for (int i = items.Count - 1; i > 0; i--)
+        for (int i = 0; i < items.Count - 1; i++)
         {
-            int j = NextRange(0, i);
+            int j = NextRange(i, items.Count - 1);
             (items[i], items[j]) = (items[j], items[i]);
         }
     }

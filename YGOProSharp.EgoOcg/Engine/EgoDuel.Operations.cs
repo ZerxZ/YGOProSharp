@@ -16,17 +16,14 @@ public sealed partial class EgoDuel
             return 0;
 
         EgoPlayerField field = GetPlayerField(player);
-        List<EgoCard> drawn = new(count);
+        List<EgoCard> drawn = new(Math.Min(count, field.MainDeck.Count));
+        bool exhausted = false;
         for (int i = 0; i < count; i++)
         {
             if (field.MainDeck.Count == 0)
             {
-                if (IsPlayerAffectedByEffect(player, EgoEffectCode.CannotLoseDeck))
-                    return drawn.Count;
-                if (TryPerformRelayAdvance(player))
-                    return drawn.Count;
-                DeclareWin(1 - player, EgoWinReason.DeckOut);
-                return drawn.Count;
+                exhausted = true;
+                break;
             }
 
             EgoCard top = field.MainDeck[^1];
@@ -40,8 +37,10 @@ public sealed partial class EgoDuel
             top.Controller = player;
             top.Location = CardLocation.Hand;
             top.Sequence = field.Hand.Count;
-            top.Position = CardPosition.FaceDown;
+            top.Position = top.HasActiveEffect(EgoEffectCode.Public) ? CardPosition.FaceUp : CardPosition.FaceDown;
             top.Reason = reason | EgoReason.Draw;
+            top.ReasonEffect = Chains.ReasonEffect;
+            top.ReasonPlayer = Chains.ActiveContextLink?.TriggerPlayer ?? player;
             field.Hand.Add(top);
             drawn.Add(top);
         }
@@ -50,56 +49,104 @@ public sealed partial class EgoDuel
         LastOperatedGroup = new EgoGroup(drawn);
         if (drawn.Count > 0)
         {
+            RecordTiming(EgoEffectCode.EventDraw, player);
             EmitEvent(new EgoCardsDrawnEvent(player, drawn));
-            if (reason != EgoReason.Rule)
+            if (reason != EgoReason.Rule || TurnCount > 0)
             {
+                var group = LastOperatedGroup;
                 EventBus.BeginActionStep();
-                EventBus.RaiseGroup(EgoEffectCode.EventDraw, player, LastOperatedGroup, reason | EgoReason.Draw, eventValue: drawn.Count);
+                EventBus.RaiseGroup(EgoEffectCode.EventDraw, player, group, reason | EgoReason.Draw, eventValue: drawn.Count);
+                EventBus.RaiseGroup(EgoEffectCode.EventToHand, player, group, reason | EgoReason.Draw, eventValue: drawn.Count);
             }
         }
+        if (exhausted && !IsEnded && !IsPlayerAffectedByEffect(player, EgoEffectCode.CannotLoseDeck) && !TryPerformRelayAdvance(player))
+            DeclareWin(1 - player, EgoWinReason.DeckOut);
         return drawn.Count;
     }
 
-    public int Damage(int player, int amount, EgoReason reason)
+    private readonly record struct LpStep(int Player, int Amount, EgoReason Reason, bool Recover,
+        EgoEffect? ReasonEffect, int ReasonPlayer);
+
+    private readonly List<LpStep> _pendingLpChanges = [];
+    private bool _resolvingLpBatch;
+
+    public int Damage(int player, int amount, EgoReason reason, bool isStep = false, int reasonPlayer = -1) =>
+        PrepareLpChange(player, amount, reason, false, isStep, reasonPlayer);
+
+    public int Recover(int player, int amount, EgoReason reason, bool isStep = false, int reasonPlayer = -1) =>
+        PrepareLpChange(player, amount, reason, true, isStep, reasonPlayer);
+
+    private int PrepareLpChange(int player, int amount, EgoReason reason, bool recover, bool isStep, int reasonPlayer)
     {
         if (IsEnded || amount <= 0 || (uint)player > 1U)
             return 0;
+        if (reasonPlayer is < 0 or > 2)
+            reasonPlayer = Chains.ActiveContextLink?.TriggerPlayer ?? TurnPlayer;
 
-        if ((reason & EgoReason.Effect) != 0)
+        // 两种反转可同时存在，同一改写只能参与一次。
+        if (!recover && (reason & EgoReason.RDamage) == 0 && IsPlayerAffectedByEffect(player, EgoEffectCode.ReverseDamage))
+            return Recover(player, amount, (reason & EgoReason.RRecover) | EgoReason.RDamage | EgoReason.Effect, isStep, reasonPlayer);
+        if (recover && (reason & EgoReason.RRecover) == 0 && IsPlayerAffectedByEffect(player, EgoEffectCode.ReverseRecover))
+            return Damage(player, amount, (reason & EgoReason.RDamage) | EgoReason.RRecover | EgoReason.Effect, isStep, reasonPlayer);
+        if (!recover && (reason & EgoReason.Effect) != 0)
         {
             if (IsPlayerAffectedByEffect(player, EgoEffectCode.ReflectDamage))
                 player = 1 - player;
-            if (IsPlayerAffectedByEffect(player, EgoEffectCode.ReverseDamage))
-                return Recover(player, amount, reason | EgoReason.RDamage);
             foreach (EgoEffect mod in EnumeratePlayerEffects(player, EgoEffectCode.ChangeDamage))
                 amount = Math.Max(0, mod.EvaluateIntValue());
             if (amount <= 0)
                 return 0;
         }
 
-        EgoPlayerField field = GetPlayerField(player);
-        field.LifePoints = Math.Max(0, field.LifePoints - amount);
-        EmitEvent(new EgoLifePointsChangedEvent(player, amount, field.LifePoints, EgoLpChangeKind.Damage));
-        EventBus.BeginActionStep();
-        EventBus.Raise(EgoEffectCode.EventDamage, player, null, reason, eventValue: amount);
-        CheckLpWin();
+        LpStep step = new(player, amount, reason, recover, Chains.ReasonEffect, reasonPlayer);
+        if (isStep)
+            _pendingLpChanges.Add(step);
+        else
+        {
+            EventBus.BeginActionStep();
+            ApplyLpChange(step);
+            if (!_resolvingLpBatch)
+                CheckLpWin();
+        }
         return amount;
     }
 
-    public int Recover(int player, int amount, EgoReason reason)
+    private void ApplyLpChange(LpStep change)
     {
-        if (IsEnded || amount <= 0 || (uint)player > 1U)
-            return 0;
+        EgoPlayerField field = Players[change.Player];
+        field.LifePoints = change.Recover
+            ? (int)Math.Min(int.MaxValue, (long)field.LifePoints + change.Amount)
+            : Math.Max(0, field.LifePoints - change.Amount);
+        EmitEvent(new EgoLifePointsChangedEvent(change.Player, change.Amount, field.LifePoints,
+            change.Recover ? EgoLpChangeKind.Recover : EgoLpChangeKind.Damage, change.Reason));
+        EventBus.Raise(change.Recover ? EgoEffectCode.EventRecover : EgoEffectCode.EventDamage,
+            change.Player, null, change.Reason, change.ReasonEffect, change.ReasonPlayer, change.Amount);
+    }
 
-        if ((reason & EgoReason.RDamage) == 0 && IsPlayerAffectedByEffect(player, EgoEffectCode.ReverseRecover))
-            return Damage(player, amount, reason | EgoReason.RRecover);
-
-        EgoPlayerField field = GetPlayerField(player);
-        field.LifePoints += amount;
-        EmitEvent(new EgoLifePointsChangedEvent(player, amount, field.LifePoints, EgoLpChangeKind.Recover));
-        EventBus.BeginActionStep();
-        EventBus.Raise(EgoEffectCode.EventRecover, player, null, reason, eventValue: amount);
-        return amount;
+    /// <summary>先完成本批所有数值与事件，再统一判断胜负，防止同时归零时首个效果提前结束决斗。</summary>
+    public void CompleteDamageAndRecovery()
+    {
+        ThrowIfDisposed();
+        if (IsEnded || _resolvingLpBatch || _pendingLpChanges.Count == 0)
+            return;
+        var batch = _pendingLpChanges.ToArray();
+        _pendingLpChanges.Clear();
+        _resolvingLpBatch = true;
+        EventBus.EnterCompoundAction();
+        try
+        {
+            foreach (var change in batch)
+            {
+                if (IsEnded) break;
+                ApplyLpChange(change);
+            }
+        }
+        finally
+        {
+            EventBus.ExitCompoundAction();
+            _resolvingLpBatch = false;
+        }
+        CheckLpWin();
     }
 
     public bool PayLpCost(int player, int cost)
@@ -135,7 +182,7 @@ public sealed partial class EgoDuel
         if (target is null || (reason & EgoReason.Rule) != 0)
             return false;
 
-        EgoEffect? reasonEff = Chains.ActiveContextLink?.Effect;
+        EgoEffect? reasonEff = Chains.ReasonEffect;
         int reasonPlayer = Chains.ActiveContextLink?.TriggerPlayer ?? TurnPlayer;
 
         bool TryExecuteReplace(EgoEffect repEff, int repPlayer)
@@ -293,6 +340,7 @@ public sealed partial class EgoDuel
 
     public int Destroy(EgoGroup group, EgoReason reason, CardLocation dest = CardLocation.Grave)
     {
+        using var moveBatch = BeginMoveBatch();
         List<EgoCard> operated = [];
         EventBus.EnterCompoundAction();
         try
@@ -334,6 +382,7 @@ public sealed partial class EgoDuel
 
     public int Release(EgoGroup group, EgoReason reason)
     {
+        using var moveBatch = BeginMoveBatch();
         List<EgoCard> operated = [];
         EventBus.EnterCompoundAction();
         try
@@ -362,7 +411,9 @@ public sealed partial class EgoDuel
         _ => 0
     };
 
-    public int SendToGrave(EgoCard card, EgoReason reason)
+    public int SendToGrave(EgoCard card, EgoReason reason) => SendToGrave(card, reason, null);
+
+    internal int SendToGrave(EgoCard card, EgoReason reason, int? reasonPlayer)
     {
         if (card is null || card.Location == CardLocation.Grave)
             return 0;
@@ -395,7 +446,7 @@ public sealed partial class EgoDuel
                 return 1;
             }
 
-            Zones.MoveCard(card, card.Owner, CardLocation.Grave, Players[card.Owner].Grave.Count, CardPosition.FaceUp, reason);
+            Zones.MoveCard(card, card.Owner, CardLocation.Grave, Players[card.Owner].Grave.Count, CardPosition.FaceUp, reason, reasonPlayer: reasonPlayer);
             LastOperatedGroup = new EgoGroup([card]);
             if (wasOnField)
                 EventBus.Raise(EgoEffectCode.EventLeaveField, card.Owner, card, reason);
@@ -485,7 +536,8 @@ public sealed partial class EgoDuel
                 return 1;
             }
 
-            bool toBottom = seq == 1;
+            bool toBottom = seq == 1 || (seq == 2 && Options.Profile == EgoApiProfile.Classic &&
+                (ClassicOptions & EgoClassicStartFlags.ReturnDeckTop) == 0);
             Zones.MoveCard(card, destPlayer, CardLocation.Deck, Players[destPlayer].MainDeck.Count, CardPosition.FaceDownDefence, reason, toDeckBottom: toBottom);
             if (seq == 2)
                 ShuffleDeck(destPlayer);
@@ -571,6 +623,7 @@ public sealed partial class EgoDuel
     {
         if (count <= 0)
             return 0;
+        using var moveBatch = BeginMoveBatch();
         EgoPlayerField field = GetPlayerField(player);
         List<EgoCard> moved = [];
         EventBus.EnterCompoundAction();
@@ -856,6 +909,7 @@ public sealed partial class EgoDuel
         if (xyzMonster is null)
             return;
 
+        using var moveBatch = BeginMoveBatch();
         List<EgoCard> detachedEquips = [];
         foreach (EgoCard mat in materials.ToList())
         {
@@ -1035,21 +1089,17 @@ public sealed partial class EgoDuel
 
     public int NegateSummon(IEnumerable<EgoCard> cards)
     {
-        int count = 0;
-        EventBus.EnterCompoundAction();
-        try
-        {
-            foreach (EgoCard c in cards.ToList())
-            {
-                c.Status |= EgoCardStatus.SummonDisabled;
-                count += SendToGrave(c, EgoReason.Effect | EgoReason.DisSummon);
-            }
-        }
-        finally
-        {
-            EventBus.ExitCompoundAction();
-        }
-        return count;
+        // 无效先标记，连锁中的破坏、除外等操作仍可处理该怪兽。窗口结束后再按规则送墓。
+        if (_summonStage != SummonStage.Confirm || _summonCard is not { } card ||
+            !card.IsStatus(EgoCardStatus.Summoning) || !cards.Contains(card))
+            return 0;
+        card.Status &= ~(EgoCardStatus.Summoning | EgoCardStatus.ProcComplete);
+        card.Status |= EgoCardStatus.SummonDisabled;
+        EgoEffectCode code = (card.SummonType & EgoSummonType.Special) != 0
+            ? EgoEffectCode.EventSpSummonNegated : card.SummonType == EgoSummonType.Flip
+                ? EgoEffectCode.EventFlipSummonNegated : EgoEffectCode.EventSummonNegated;
+        EventBus.Raise(code, card.SummonPlayer, card, EgoReason.Effect);
+        return 1;
     }
 
     public bool CanRemoveCounter(int player, CardLocation selfLoc, CardLocation oppLoc, ushort counterType, int count)
@@ -1099,11 +1149,10 @@ public sealed partial class EgoDuel
     public void ShuffleHand(int player)
     {
         EgoPlayerField field = GetPlayerField(player);
-        if (!Ruleset.IsPseudoShuffle)
-        {
-            Rng.Shuffle(field.Hand);
-            field.ReindexList(CardLocation.Hand);
-        }
+        if (field.Hand.Count < 2 || field.Hand.All(static c => c.IsPublic))
+            return;
+        Rng.Shuffle(field.Hand);
+        field.ReindexList(CardLocation.Hand);
         EmitEvent(new EgoHandShuffledEvent(player, [.. field.Hand]));
     }
 
@@ -1112,13 +1161,19 @@ public sealed partial class EgoDuel
         EgoPlayerField field = GetPlayerField(player);
         if (!Ruleset.IsPseudoShuffle)
         {
-            Rng.Shuffle(field.Extra);
+            // 表侧额外卡（如灵摆怪兽）保持原位，仅洗里侧部分。
+            var hidden = field.Extra.Where(static c => !c.IsFaceUp).ToList();
+            Rng.Shuffle(hidden);
+            int next = 0;
+            for (int i = 0; i < field.Extra.Count; i++)
+                if (!field.Extra[i].IsFaceUp)
+                    field.Extra[i] = hidden[next++];
             field.ReindexList(CardLocation.Extra);
         }
         EmitEvent(new EgoExtraShuffledEvent(player, [.. field.Extra]));
     }
 
-    public void Hint(byte hintType, int player, uint data) =>
+    public void Hint(byte hintType, int player, ulong data) =>
         EmitEvent(new EgoHintEvent(hintType, player, data));
 
     public void ConfirmCards(int player, IReadOnlyList<EgoCard> cards, bool skipPanel = false)
@@ -1180,7 +1235,11 @@ public sealed partial class EgoDuel
         if (effect is null || !effect.IsActive)
             return;
         int tp = effect.IsFieldGlobal ? effect.FieldPlayer : effect.Handler.Controller;
-        Chains.BeginActivateEffect(effect, tp, EgoChainContinuation.IdleMainPhase, fallbackPrompt: null);
+        RunOrReserveAction(() =>
+        {
+            if (effect.IsActive)
+                Chains.BeginActivateEffect(effect, tp, EgoChainContinuation.IdleMainPhase, fallbackPrompt: null);
+        });
     }
 
     public void ShuffleSetCard(EgoGroup group)
@@ -1356,6 +1415,7 @@ public sealed partial class EgoDuel
         if (mats.Count < Math.Max(1, min))
             return 0;
         int take = Math.Clamp(min, 0, Math.Min(mats.Count, Math.Max(min, max)));
+        using var moveBatch = BeginMoveBatch();
         int removed = 0;
         EventBus.EnterCompoundAction();
         try
@@ -1702,6 +1762,9 @@ public sealed partial class EgoDuel
         _fieldEffects.Clear();
         _assumedCards.Clear();
         _stepSummoningBuffer.Clear();
+        _pendingLpChanges.Clear();
+        Array.Clear(_hintTiming);
+        ClassicQueryCache.Clear();
         Chains.Clear();
         Battle.ClearPendingAttack();
         EventBus.Clear();
@@ -1715,17 +1778,10 @@ public sealed partial class EgoDuel
             pf.Extra.Clear();
             Array.Clear(pf.MonsterZones);
             Array.Clear(pf.SpellZones);
-            pf.EffectUsageThisTurn.Clear();
+            pf.ClearTurnCounters();
             pf.EffectUsageThisDuel.Clear();
             pf.EffectUsageThisChain.Clear();
             pf.PlayerFlagEffects.Clear();
-            pf.NormalSummonsUsedThisTurn = 0;
-            pf.SpecialSummonsUsedThisTurn = 0;
-            pf.FlipSummonsUsedThisTurn = 0;
-            pf.AttacksDeclaredThisTurn = 0;
-            pf.BattlePhasesEnteredThisTurn = 0;
-            pf.ChainsActivatedThisTurn = 0;
-            pf.BattledCountThisTurn = 0;
         }
     }
 
@@ -1733,6 +1789,11 @@ public sealed partial class EgoDuel
     {
         if (!Options.AllowDebugApi)
             throw new InvalidOperationException("Debug.ReloadFieldEnd is disabled unless EgoDuelOptions.AllowDebugApi is enabled.");
+        if (Messages.Profile != EgoApiProfile.Classic)
+        {
+            Messages.WriteReloadField(this);
+            return;
+        }
         byte[] buf = new byte[512];
         int len = QueryFieldInfo(buf);
         if (len > 1)

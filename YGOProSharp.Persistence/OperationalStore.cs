@@ -41,6 +41,7 @@ public sealed partial class OperationalStore : IAsyncDisposable, IDisposable
     {
         Directory.CreateDirectory(Path.GetFullPath(_options.ReplayDirectory));
         BootstrapAdminResult result = await _dbManager.InitializeAndSeedAsync(_passwordHasher, cancellationToken).ConfigureAwait(false);
+        await RecoverReplayPublicationsAsync(cancellationToken).ConfigureAwait(false);
         LastBootstrapResult = result;
         return result;
     }

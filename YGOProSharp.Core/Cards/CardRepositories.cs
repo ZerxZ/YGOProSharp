@@ -1,5 +1,7 @@
 using System.Collections.Frozen;
 using System.Runtime.CompilerServices;
+using Microsoft.Extensions.Logging;
+using YGOProSharp.Abstractions.Logging;
 
 namespace YGOProSharp.Core.Cards;
 
@@ -52,6 +54,9 @@ public sealed record DiyCardEntry
     public int Defense { get; init; }
     public int LinkMarker { get; init; }
     public long Category { get; init; }
+    // 保留原有 long 字段，同时为无法精确表示 64 位整数的客户端提供完整位模式。
+    public string SetcodeHex => $"0x{Setcode:x}";
+    public string CategoryHex => $"0x{Category:x}";
     public string Name { get; init; } = string.Empty;
     public string Desc { get; init; } = string.Empty;
     public IReadOnlyList<string> Strings { get; init; } = [];
@@ -289,42 +294,71 @@ public sealed class CompositeCardRepository : ICardRepository
 /// 支持运行时原子热重载的卡片仓库包装器；每次 <see cref="Reload"/> 自动递增 <see cref="CatalogVersion"/>，
 /// 供上层缓存键空间与随机卡组池无锁切换。
 /// </summary>
-public sealed class ReloadableCardRepository : ICardRepository
+public class ReloadableCardRepository : ICardRepository
 {
-    private volatile ICardRepository _current;
-    private long _catalogVersion = 1;
-
-    public ReloadableCardRepository(ICardRepository initialRepository)
+    // 扩展者可把与卡库相关的只读资源一并放在快照中。版本和资源共用一次引用发布。
+    protected record Catalog(ICardRepository Cards)
     {
-        ArgumentNullException.ThrowIfNull(initialRepository);
-        _current = initialRepository;
+        public long Version { get; init; } = 1;
     }
 
-    public ICardRepository Current => _current;
+    protected object PublicationGate { get; } = new();
+    private volatile Catalog _catalog;
+    protected Catalog CurrentCatalog => _catalog;
 
-    public long CatalogVersion => Volatile.Read(ref _catalogVersion);
+    public ReloadableCardRepository(ICardRepository initialRepository)
+        : this(new Catalog(initialRepository))
+    {
+    }
+
+    protected ReloadableCardRepository(Catalog initial)
+    {
+        ArgumentNullException.ThrowIfNull(initial.Cards);
+        _catalog = initial;
+    }
+
+    public ICardRepository Current => _catalog.Cards;
+
+    public long CatalogVersion => _catalog.Version;
 
     public event Action<long>? Reloaded;
 
     public long Reload(ICardRepository nextRepository)
     {
         ArgumentNullException.ThrowIfNull(nextRepository);
-        _current = nextRepository;
-        long nextVersion = Interlocked.Increment(ref _catalogVersion);
-        Reloaded?.Invoke(nextVersion);
+        return Publish(previous => previous with { Cards = nextRepository });
+    }
+
+    protected long Publish(Func<Catalog, Catalog> build)
+    {
+        long nextVersion;
+        lock (PublicationGate)
+        {
+            nextVersion = _catalog.Version + 1;
+            _catalog = build(_catalog) with { Version = nextVersion };
+        }
+        // 已发布后不能把某个观察者的失败当成重载失败，也不能遗漏后续观察者。
+        foreach (Action<long> subscriber in Delegate.EnumerateInvocationList(Reloaded))
+        {
+            try { subscriber(nextVersion); }
+            catch (Exception ex)
+            {
+                AppLog.CreateLogger<ReloadableCardRepository>().LogWarning(ex, "卡库版本 {Version} 的重载通知失败。", nextVersion);
+            }
+        }
         return nextVersion;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetCard(int id, out Card card)
     {
-        return _current.TryGetCard(id, out card);
+        return _catalog.Cards.TryGetCard(id, out card);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public IReadOnlyCollection<Card> GetAllCards()
     {
-        return _current.GetAllCards();
+        return _catalog.Cards.GetAllCards();
     }
 }
 

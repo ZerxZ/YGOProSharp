@@ -15,7 +15,7 @@ namespace YGOProSharp.EgoOcg.Engine;
 /// - 阶段与回合推进见 <c>EgoDuel.PhasesAndTurns.cs</c>；
 /// - 区域移动、LP、替代破坏与控制权操作见 <c>EgoDuel.Operations.cs</c>；
 /// - 通常/上级/反转/特殊/灵摆召唤见 <c>EgoDuel.Summoning.cs</c>；
-/// - 技能与肉鸽圣遗物扩展见 <c>EgoDuel.SkillAndRogue.cs</c>。
+/// - 专属技能见 <c>EgoDuel.Skills.cs</c>。
 /// </summary>
 public sealed partial class EgoDuel : IDisposable
 {
@@ -61,7 +61,7 @@ public sealed partial class EgoDuel : IDisposable
     private bool _forceTurnEndAfterRelay;
     private bool _phaseEventRaised;
     private bool _handLimitCheckedThisEndPhase;
-    private bool _pendulumSummonedThisTurn;
+    private readonly bool[] _pendulumSummonedThisTurn = new bool[2];
     private int _tagSwapTurnCounter;
     private byte[] _lastCoinResults = [];
     private readonly byte[] _lastDiceResults = new byte[5];
@@ -71,6 +71,7 @@ public sealed partial class EgoDuel : IDisposable
     private readonly HashSet<(int Player, uint Code)> _spSummonedOnceThisTurn = [];
 
     private EgoPendingPrompt? _pendingPrompt;
+    private EgoPendingPrompt? _promptAfterHint;
     private bool _hasResponse;
     private int _responseInt;
     // null 表示通过整数重载响应，长度为零的字节帧则是无效输入。
@@ -86,6 +87,8 @@ public sealed partial class EgoDuel : IDisposable
 
     public EgoDuelOptions Options { get; }
     public bool ShouldPromptZoneSelection => Options.PromptZoneSelection ?? false;
+    internal bool UsesClassicProcessor { get; set; }
+    internal bool PromptEmptyChains => Options.PromptEmptyChains ?? (UsesClassicProcessor || Options.Profile != EgoApiProfile.Classic);
     public EgoDuelRuleset Ruleset { get; private set; }
     public EgoDuelFlags Flags => Ruleset.Flags;
     public uint GlobalFlags { get; private set; }
@@ -128,6 +131,7 @@ public sealed partial class EgoDuel : IDisposable
         _luaRuntime = options.LuaRuntime;
         _logHandler = options.LogHandler;
 
+        Messages.Profile = options.Profile;
         _wireProjector = new EgoWireEventProjector(Messages);
 
         EgoPlayerStartConfig p0 = options.GetPlayerConfig(0);
@@ -142,7 +146,6 @@ public sealed partial class EgoDuel : IDisposable
         Chains = new EgoChainResolver(this);
         Battle = new EgoBattleResolver(this);
         EventBus = new EgoEventBus(this);
-        EventBus.EventRaised += ev => NotifyRelicEvent(ev.Code, ev.TriggerPlayer, ev.SubjectCard, ev.Reason);
         LuaBridge = new EgoLuaBridge(this);
         _luaRuntime?.Attach(this, LuaBridge);
     }
@@ -526,7 +529,24 @@ public sealed partial class EgoDuel : IDisposable
         }
     }
 
-    public EgoCardData? TryReadCardData(uint code) => _cardReader(code)?.Clone();
+    public IEnumerable<uint> EnumerateCardCodes()
+    {
+        ThrowIfDisposed();
+        IEnumerable<uint> local = _contentCatalog?.Cards.Values.Select(static c => c.EffectiveWireCode) ?? [];
+        return local.Concat(Options.CardCodes?.Invoke() ?? []).Where(static c => c != 0).Distinct().Order();
+    }
+
+    public EgoCardData? TryReadCardData(uint code)
+    {
+        ThrowIfDisposed();
+        if (_contentCatalog is not null && _contentCatalog.TryGetCardByWireCode(code, out var def) && def is not null)
+            return EgoLegacyFormatAdapter.ToEgoCardData(def, _contentCatalog);
+        EgoCardData? data = _cardReader(code);
+        if (data is null)
+            return null;
+        try { return data.Clone(); }
+        finally { Options.CardReaderDone?.Invoke(data); }
+    }
 
     public EgoEffect RegisterPlayerFlagEffect(int player, uint code, EgoResetFlags reset, EgoEffectFlag property, int resetCount, long label = 0)
     {
@@ -630,8 +650,8 @@ public sealed partial class EgoDuel : IDisposable
         EgoPlayerField pf = Players[player];
         return (EgoActivityType)activityType switch
         {
-            EgoActivityType.Summon => pf.NormalSummonsUsedThisTurn + pf.SpecialSummonsUsedThisTurn + pf.FlipSummonsUsedThisTurn,
-            EgoActivityType.NormalSummon => pf.NormalSummonsUsedThisTurn,
+            EgoActivityType.Summon => pf.NormalSummonActivity + pf.SpecialSummonsUsedThisTurn + pf.FlipSummonsUsedThisTurn,
+            EgoActivityType.NormalSummon => pf.NormalSummonActivity + pf.MonsterSetActivity,
             EgoActivityType.SpSummon => pf.SpecialSummonsUsedThisTurn,
             EgoActivityType.FlipSummon => pf.FlipSummonsUsedThisTurn,
             EgoActivityType.Attack => pf.AttacksDeclaredThisTurn,
@@ -755,8 +775,13 @@ public sealed partial class EgoDuel : IDisposable
         return false;
     }
 
-    public void Log(string message, EgoLogType type = EgoLogType.Info) =>
+    public string LastLogMessage { get; private set; } = string.Empty;
+
+    public void Log(string message, EgoLogType type = EgoLogType.Info)
+    {
+        LastLogMessage = message;
         _logHandler?.Invoke(message, type);
+    }
 
     // ==================== 严格隔离的双轨脚本加载 ====================
 
@@ -889,7 +914,7 @@ public sealed partial class EgoDuel : IDisposable
         }
         else if (cardKey.TryGetLegacyCode(out uint legacyCode))
         {
-            data = _cardReader(legacyCode)?.Clone() ?? EgoCardData.CreateFallback(legacyCode);
+            data = TryReadCardData(legacyCode) ?? EgoCardData.CreateFallback(legacyCode);
         }
         else
         {
@@ -904,7 +929,7 @@ public sealed partial class EgoDuel : IDisposable
             Position = position
         };
 
-        Zones.PlaceCardInternal(card, controller, location, sequence, position);
+        PlaceInitialCard(card, controller, location, sequence, position);
         _allCards.Add(card);
         InitializeCardScript(card);
         return card;
@@ -923,7 +948,7 @@ public sealed partial class EgoDuel : IDisposable
         if (_contentCatalog is not null && _contentCatalog.TryGetCardByWireCode(code, out EgoCardDefinition? def) && def is not null)
             return AddCard(def.Key, owner, controller, location, sequence, position);
 
-        EgoCardData data = _cardReader(code)?.Clone() ?? EgoCardData.CreateFallback(code);
+        EgoCardData data = TryReadCardData(code) ?? EgoCardData.CreateFallback(code);
         EgoCard card = new(_nextCardId++, data, owner, EgoCardKey.FromLegacyCode(code), duel: this)
         {
             Controller = controller,
@@ -932,16 +957,24 @@ public sealed partial class EgoDuel : IDisposable
             Position = position
         };
 
-        Zones.PlaceCardInternal(card, controller, location, sequence, position);
+        PlaceInitialCard(card, controller, location, sequence, position);
         _allCards.Add(card);
         InitializeCardScript(card);
         return card;
     }
 
+    private void PlaceInitialCard(EgoCard card, int controller, CardLocation location, int sequence, CardPosition position)
+    {
+        if (location is CardLocation.Deck or CardLocation.Hand && card.IsExtraDeckMonster)
+            location = CardLocation.Extra;
+        Zones.PlaceCardInternal(card, controller, location, sequence, position,
+            toDeckBottom: location == CardLocation.Deck && sequence == 1);
+    }
+
     public EgoCard CreateToken(int owner, uint code)
     {
         ThrowIfDisposed();
-        EgoCardData data = _cardReader(code)?.Clone() ?? EgoCardData.CreateSimpleMonster(code, 0, 0, 1, CardAttribute.Earth, EgoRace.Warrior);
+        EgoCardData data = TryReadCardData(code) ?? EgoCardData.CreateSimpleMonster(code, 0, 0, 1, CardAttribute.Earth, EgoRace.Warrior);
         data.Type |= (uint)(CardType.Monster | CardType.Token);
         EgoCard token = new(_nextCardId++, data, owner, EgoCardKey.FromLegacyCode(code), duel: this)
         {
@@ -956,7 +989,7 @@ public sealed partial class EgoDuel : IDisposable
     public EgoCard CreateDetachedCard(uint code, int owner)
     {
         ThrowIfDisposed();
-        EgoCardData data = _cardReader(code)?.Clone() ?? EgoCardData.CreateFallback(code);
+        EgoCardData data = TryReadCardData(code) ?? EgoCardData.CreateFallback(code);
         EgoCard card = new(_nextCardId++, data, owner, EgoCardKey.FromLegacyCode(code), duel: this)
         {
             Controller = owner,
@@ -986,7 +1019,7 @@ public sealed partial class EgoDuel : IDisposable
         if (duelistIndex <= 0)
             return AddCard(code, team, team, location);
 
-        EgoCardData data = _cardReader(code)?.Clone() ?? EgoCardData.CreateFallback(code);
+        EgoCardData data = TryReadCardData(code) ?? EgoCardData.CreateFallback(code);
         EgoCard card = new(_nextCardId++, data, team, EgoCardKey.FromLegacyCode(code), duel: this)
         {
             Controller = team,
@@ -1002,12 +1035,14 @@ public sealed partial class EgoDuel : IDisposable
         EgoTeamMemberDeck reserve = field.ReserveTeammates[reserveIdx];
         if (location == CardLocation.Extra)
         {
+            card.Sequence = reserve.ExtraDeck.Count;
             reserve.ExtraDeck.Add(card);
             if (reserveIdx == 0)
                 field.TagExtraDeck.Add(card);
         }
         else
         {
+            card.Sequence = reserve.MainDeck.Count;
             reserve.MainDeck.Add(card);
             if (reserveIdx == 0)
                 field.TagMainDeck.Add(card);
@@ -1018,7 +1053,17 @@ public sealed partial class EgoDuel : IDisposable
         return card;
     }
 
+    private enum StartupStage { None, FirstHand, SecondHand, FirstTurn }
+    private StartupStage _startup;
+
     public void Start(EgoDuelFlags? overrideFlags = null, int? overrideMasterRule = null)
+    {
+        QueueStart(overrideFlags, overrideMasterRule);
+        while (_startup != StartupStage.None && !IsEnded)
+            AdvanceStartup();
+    }
+
+    internal void QueueStart(EgoDuelFlags? overrideFlags = null, int? overrideMasterRule = null)
     {
         ThrowIfDisposed();
         if (_started)
@@ -1029,7 +1074,7 @@ public sealed partial class EgoDuel : IDisposable
         Ruleset = EgoDuelRuleset.From(finalFlags, finalRule);
         _started = true;
 
-        if (!Ruleset.IsPseudoShuffle)
+        if (Options.ShuffleOnStart && !Ruleset.IsPseudoShuffle)
         {
             Rng.Shuffle(Players[0].MainDeck);
             Rng.Shuffle(Players[1].MainDeck);
@@ -1062,24 +1107,45 @@ public sealed partial class EgoDuel : IDisposable
             InitTagPartnerStartingHand(1);
         }
 
-        Draw(0, Players[0].StartHandCount, EgoReason.Rule);
-        Draw(1, Players[1].StartHandCount, EgoReason.Rule);
+        _startup = StartupStage.FirstHand;
+    }
 
-        if (!IsEnded)
-            EventBus.Raise(EgoEffectCode.EventStartup, 0, continuousOnly: true);
-
-        if (!IsEnded)
-            ExecuteOpeningSkills();
-
-        if (!IsEnded)
-            BeginNewTurn(0);
+    private void AdvanceStartup()
+    {
+        switch (_startup)
+        {
+            case StartupStage.FirstHand:
+                _startup = StartupStage.SecondHand;
+                if (Options.Profile != EgoApiProfile.Classic)
+                    EventBus.Raise(EgoEffectCode.EventStartup, 0, continuousOnly: true);
+                if (!IsEnded)
+                    Draw(0, Players[0].StartHandCount, EgoReason.Rule);
+                break;
+            case StartupStage.SecondHand:
+                _startup = StartupStage.FirstTurn;
+                Draw(1, Players[1].StartHandCount, EgoReason.Rule);
+                break;
+            case StartupStage.FirstTurn:
+                _startup = StartupStage.None;
+                if (Options.Profile == EgoApiProfile.Classic)
+                    EventBus.Raise(EgoEffectCode.EventStartup, 0, continuousOnly: true);
+                if (!IsEnded)
+                    ExecuteOpeningSkills();
+                if (!IsEnded)
+                    BeginNewTurn(0);
+                break;
+        }
     }
 
     public void StartClassic(uint classicOptions)
     {
+        if (_started) return;
+        ClassicOptions = (EgoClassicStartFlags)(classicOptions & 0xFFFF);
         (EgoDuelFlags flags, int masterRule) = EgoDuelOptions.ConvertClassicOptions(classicOptions);
         Start(flags, masterRule);
     }
+
+    public EgoClassicStartFlags ClassicOptions { get; private set; }
 
     public void SetResponse(int response)
     {
@@ -1097,32 +1163,42 @@ public sealed partial class EgoDuel : IDisposable
         _hasResponse = true;
     }
 
-    public EgoDuelStatus Step()
+    public EgoDuelStatus Step() => StepCore(stopOnOutput: false);
+
+    // 原生宿主可在每个输出批次后立即查询场面。直接调用 Step 的宿主则推进至交互点。
+    internal EgoDuelStatus StepCore(bool stopOnOutput)
     {
         ThrowIfDisposed();
         if (IsEnded)
             return EgoDuelStatus.End;
-
         if (!_started)
-            Start();
+            QueueStart();
 
-        if (_pendingPrompt is not null)
+        for (int guard = 0; guard < 64 && !IsEnded; guard++)
         {
-            if (!_hasResponse)
-                return EgoDuelStatus.Awaiting;
-
-            _hasResponse = false;
-            HandlePendingResponse();
-
-            if (IsEnded)
-                return EgoDuelStatus.End;
+            if (_promptAfterHint is { } nextPrompt)
+            {
+                _promptAfterHint = null;
+                _pendingPrompt = nextPrompt;
+                EmitEvent(new EgoPromptIssuedEvent(nextPrompt));
+                break;
+            }
             if (_pendingPrompt is not null)
-                return EgoDuelStatus.Awaiting;
-        }
+            {
+                if (!_hasResponse)
+                    return EgoDuelStatus.Awaiting;
 
-        int stepGuard = 0;
-        while (!IsEnded && _pendingPrompt is null && ++stepGuard <= 64)
-            AdvanceStateMachine();
+                _hasResponse = false;
+                HandlePendingResponse();
+            }
+            else if (_startup != StartupStage.None)
+                AdvanceStartup();
+            else
+                AdvanceStateMachine();
+
+            if (_pendingPrompt is not null || (stopOnOutput && Messages.HasMessages))
+                break;
+        }
         return IsEnded ? EgoDuelStatus.End : (_pendingPrompt is not null ? EgoDuelStatus.Awaiting : EgoDuelStatus.Continue);
     }
 
@@ -1181,15 +1257,16 @@ public sealed partial class EgoDuel : IDisposable
         Winner = winnerPlayer;
         WinReason = reason;
         _pendingPrompt = null;
+        _promptAfterHint = null;
         Interactions.CancelAll();
         EmitEvent(new EgoDuelEndedEvent(winnerPlayer, reason));
     }
 
     public int QueryFieldCount(int player, CardLocation location) => Zones.QueryFieldCount(player, location);
     public int QueryCard(int player, CardLocation location, int sequence, Span<byte> destination, uint queryFlag) =>
-        Zones.QueryCard(player, location, sequence, destination, queryFlag);
+        QueryCard(player, location, sequence, destination, queryFlag, false);
     public int QueryFieldCard(int player, CardLocation location, Span<byte> destination, uint queryFlag) =>
-        Zones.QueryFieldCard(player, location, destination, queryFlag);
+        QueryFieldCard(player, location, destination, queryFlag, false);
     public int QueryFieldInfo(Span<byte> destination) => Zones.QueryFieldInfo(destination);
     public EgoCard? GetCardAt(int player, CardLocation location, int sequence) => Zones.GetCardAt(player, location, sequence);
 
@@ -1198,14 +1275,14 @@ public sealed partial class EgoDuel : IDisposable
         EgoCard? card = Zones.GetCardAt(player, location, sequence);
         if (card is null)
             return [];
-        byte[] raw = EgoTlvQueryCodec.WriteCardTlv(card, mask);
-        return EgoTlvQueryCodec.SanitizeCardTlv(raw, viewer);
+        return EgoTlvQueryCodec.WriteCardTlv(card, mask, viewer);
     }
 
     // ==================== 内部事件、Tag/Relay 与脚本绑定 ====================
 
     internal void EmitEvent(EgoDuelEvent duelEvent)
     {
+        duelEvent = MarkMoveBatch(duelEvent);
         _eventLog.Add(duelEvent);
         _wireProjector.Project(duelEvent);
         EventEmitted?.Invoke(duelEvent);
@@ -1213,6 +1290,19 @@ public sealed partial class EgoDuel : IDisposable
 
     internal void IssuePrompt(EgoPendingPrompt prompt)
     {
+        if (prompt is EgoChainPrompt chain)
+            prompt = chain with
+            {
+                HintTimingSelf = (uint)_hintTiming[chain.Player],
+                HintTimingOpponent = (uint)_hintTiming[1 - chain.Player]
+            };
+        // 现代宿主可先消费 HINT_SELECTMSG，下一次 Process 才进入等待状态。
+        if (Options.Profile != EgoApiProfile.Classic && Messages.HasMessages &&
+            prompt is EgoPlacePrompt or EgoAttackTargetPrompt)
+        {
+            _promptAfterHint = prompt;
+            return;
+        }
         _pendingPrompt = prompt;
         EmitEvent(new EgoPromptIssuedEvent(prompt));
     }

@@ -32,6 +32,32 @@ public sealed class FileScriptProvider : IScriptProvider
 
     public IReadOnlyList<string> ScriptDirectories => _scriptDirectories;
 
+    /// <summary>在重载准备阶段固化目录中的脚本，避免磁盘改动越过重载边界直接影响当前对局。</summary>
+    public IScriptProvider LoadSnapshot()
+    {
+        InMemoryScriptProvider snapshot = new();
+        EnumerationOptions options = new()
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            IgnoreInaccessible = false
+        };
+        // 低优先级目录先写，保持 TryGetScript 对同名脚本的优先顺序。
+        foreach (string directory in _scriptDirectories.Reverse())
+        {
+            if (!Directory.Exists(directory) || File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint))
+                continue;
+            FileScriptProvider source = new([directory]);
+            foreach (string file in Directory.EnumerateFiles(directory, "*.lua", options))
+            {
+                string name = "script/" + Path.GetRelativePath(directory, file);
+                if (source.TryGetScript(name, out var bytes))
+                    snapshot.Register(name, bytes);
+            }
+        }
+        return snapshot;
+    }
+
     public bool TryGetScript(string scriptName, out byte[] script)
     {
         string? relativePath = NormalizeScriptRelativePath(scriptName);

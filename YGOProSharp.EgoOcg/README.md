@@ -1,45 +1,67 @@
 # YGOProSharp.EgoOcg
 
-`YGOProSharp.EgoOcg` 是 C# 14 / .NET 10 决斗内核，使用 NLua（Lua 5.4）运行卡片脚本，无需原生 ocgcore。构建时检测到同级 [EraScript](https://github.com/ZerxZ/EraScript) 仓库后，额外启用 `.erc` 配置加载与 `.ers` 编译。独立构建仍可使用 `.ego.json` 和传统 Lua 脚本。
+EgoOcg 用 C# 和 .NET 10 实现决斗规则，通过 NLua 运行 Lua 5.4 卡片脚本。运行时无需加载原生 ocgcore。项目内的三套原生内核用于行为对照，引用关系只存在于测试项目中。
 
-## 架构分层
+## 选择宿主接口
 
-1. **目录严格隔离（零污染传统 YGO / EDO Lua 目录）**
-   - `ego/`（独立 EraScript 资产目录，由 `EgoContentLayout` 强制保护）：
-     - `ego/data/*.erc`：新一代卡片、字段、禁限表、规则集声明（支持 `defaults` / `extends` / `#assert`）
-     - `ego/decks/*.erc`：新一代可读卡组声明
-     - `ego/cards/*.ers` & `ego/shared/*.ers`：新一代 EgoScript v2 卡片脚本
-   - `script/`（传统兼容目录）：仅承载 YGOPro `c*.lua` 与 EDOPro `local s,id=GetID()` 旧卡脚，两者加载路径与注册槽位完全隔离，禁止把 `.ers` 放进 `script/`。
+[运行时](Engine/EgoOcgRuntime.cs) 负责配置资源和创建对局。[会话](Engine/EgoDuelSession.Host.cs) 负责加卡、启动、步进、响应和释放。宿主接口格式由 `EgoApiProfile` 决定，规则由 `EgoDuelFlags` 和大师规则版本决定。
 
-2. **新一代数据格式（告别 `cards.cdb` 魔数位掩码与 `.ydk` 注释语法）**
-   - 命名空间字符串卡密 `EgoCardKey`（如 `"ego:flame_burst"`），可选 `legacy_code`；无历史卡密的纯新卡自动映射确定性私有高位代号 `0x70000000..0x7FFFFFFF` 以兼容旧客户端线协议。
-   - `.erc`（复用 `EraScript` 的 `RegisterConfigKind("card", "archetype", "deck", "ruleset", "banlist")`）与等构零反射 JSON（`EgoFormatCodec`）无损互转。
-   - 边缘适配器 `EgoLegacyFormatAdapter` 负责 `cards.cdb`（`OcgCardData`）与 `.ydk` 的双向无损导入导出。
-   - 现代搜索与非对称兼容性分析（`EgoCardSearchIndex`）：突破旧 32 位数字卡密、4 槽 16 位 `setcode` 与 32 位种族上限，支持多语种全文/多字段/自定义种族/数值区间/倒排索引搜索；`AnalyzeCompatibility` 清晰体现 **「Ego 支持 YGO/EDO，但 YGO/EDO 不一定支持 Ego 专属能力」**。
+| 使用场景 | 创建方式 | 消息与响应 |
+| --- | --- | --- |
+| 现有 Server | `IDuelFactory.Create(seed)` | 继续用 `IDuelSession.SetAnalyzer`、`Start(int)` 和 `Process()` |
+| 经典 YGO | `CreateLegacy(uint)` 对应单种子，`Create(ReadOnlySpan<uint>)` 对应 8 个种子字 | 将返回值作为 `EgoDuelSession` 使用。调用 `Start(int)`，从 `ProcessClassic()` 高位取状态，低 28 位取长度，`GetMessageBytes()` 取走本批裸消息 |
+| EDO | `CreateEdoStyle(seed)` | 4 个 64 位种子字。调用 `Start()`、`ProcessModern()` 和 `GetMessageFrames()` |
+| KCG | `CreateKcgStyle(seed)` | 同样的处理循环，使用 KCG 扩展的消息字段、规则和查询 |
+| 自定义读卡器和双方初始参数 | `CreateSession(options)` 或 `CreateDuel(seed, options, out session)` | 后者按现代接口校验读卡器、读脚本器和种子，返回创建状态 |
 
-5. **双向迁移工具链（`EgoScriptMigrator`：EraScript ↔ YGOPro / EDOPro / DIY Lua）**
-   - **正向迁移**：将 `.ers`（含 EgoScript v2 `@Hook` / `setup(card)` 及传统 API 风格）编译并打包为独立可运行的纯 YGOPro Lua 5.3（`c<id>.lua`）或纯 EDOPro Lua 5.4（`local s,id=GetID()`），自动标注无法无损下沉的 Ego 专属特性。
-   - **逆向迁移**：将任意 YGOPro / EDOPro / DIY `.lua` 卡脚自动迁移为现代 `.ers`（并经真实 `EraCompiler` 静态验证，可直接实跑），同时支持 `OcgCardData + .lua` 一键迁移为独立 `ego/` 目录下的 `.erc + .ers`。
+`Create(uint)` 与仓库的经典 NativeDuelFactory 一样，先生成 8 个种子字。现代会话可在下次处理前重复读取同一批消息。收到 `Continue` 继续推进，收到 `Awaiting` 才用 `SetResponse(int)` 或 `SetResponse(ReadOnlySpan<byte>)` 提交答案。空的 `MSG_SELECT_CHAIN` 也需要回复 `-1`。收到 `End` 时先读取最后一批消息。
 
-3. **新一代 `.ers` 卡脚引擎（EgoScript v2 双风格 + 零 `await` 协程挂起）**
-   - 彻底告别 9 参 `(e,tp,eg,ep,ev,re,r,rp,chk)` 与 `chk==0` 双调用，统一单参 `ctx: EffectContext`：
-     - **风格 A（声明式 `@Hook`）**：`@Activate` / `@Quick` / `@Ignition` / `@Trigger` / `@Continuous`
-     - **风格 B（组合式）**：`export function setup(card: EgoCardDef)` + `card.on_activate` / `card.on_trigger("summon_success", ...)`
-   - **原生协程交互挂起（`EgoInteractionGate`）**：在 `.ers`（`ctx.select_card` / `ctx.select_cards` / `ctx.ask_yes_no` / `ctx.choose_option`）及兼容 `.lua`（`Duel.SelectMatchingCard` / `Duel.SelectYesNo` / `Duel.SelectOption`）中途挂起等待玩家响应，既支持异步 `StepAsync()` 也 100% 兼容同步 `YGOProSharp.Server` 的 `IDuelSession.Process()`。
+下面用固定种子和临时卡片数据演示如何推进到第一个需要玩家决定的提示。实际接入请配置读卡器和读脚本器。
 
-4. **强类型事件流 + Roslyn 四管线增量源生成器（零反射、少硬编码）**
-   - 内核发射强类型不可变 `EgoDuelEvent` 领域事件流；边缘 `EgoWireEventProjector` 将其投影至 YGOPro 裸字节流与 EDOPro 分帧流。
-   - `YGOProSharp.Generators/EgoOcgBindingGenerator.cs` 四条增量生成管线：
-     1. `[GenerateEgoLuaBindings]` + `[EgoLuaMethod]` → 零反射 API 目录与静态 `TryInvoke` 分发器
-     2. `[EgoLuaConstantGroup]` + `[EgoLuaExternalEnum]` → 零反射 `EgoLuaConstantCatalog.All` 与位掩码格式化器
-     3. `[EgoBuiltInCardScript]` → `EgoBuiltInCardScripts.RegisterAll(...)`
-     4. `[EgoWireMessage]` → 零分配 `WriteBody` / `TryReadBody` 线协议编解码器
-   - `EgoLuaApiGenerator.WriteLuaApiBundle(...)` 一键输出隔离的 `ego/ego-v2.d.lua` 与旧兼容 `ego-ocg.d.lua` / `ygopro-ocg.d.lua` / `edopro-ocg.d.lua` / `API-COVERAGE.md`。
+```csharp
+using YGOProSharp.Abstractions.Ocg.Enums;
+using YGOProSharp.EgoOcg.Core;
+using YGOProSharp.EgoOcg.Engine;
 
-6. **组合式制卡、专属技能（Skill）与肉鸽（Roguelike）扩展层**
-   - **可视化积木蓝图（`EgoComposerDocument` / `EgoCardBlueprint`）**：以多态 `IEgoCardCondition` + `IEgoCardAction` 积木槽组合，一份 JSON 蓝图同源产出纯 C# 执行、`①②③` 标准 OCG 中文文本、隔离 `ego/` 下的 `.ers` + `.erc` 以及兼容 EDOPro / YGOPro `.lua`。
-   - **专属技能系统（`EgoSkillDefinition` / `EgoSkillSpeed`）**：支持 `Rule` 规则四速（不入连锁、不可被连锁响应、支持开局自动钩子与主要阶段 `EgoIdleCommand.ActivateSkill`）与 `Chain` 入连锁技能，支持 `ConjureCard` 凭空印卡并向旧客户端自动降级投影 `MSG_HINT (HINT_SKILL)`。
-   - **肉鸽圣遗物与单卡实例刻印（`EgoRelicDefinition` / `EgoCardStamp`）**：每张 `EgoCard` 独立克隆 `EgoCardData`，`duel.ApplyStamp(card, stamp)` 仅修改当前实体卡的攻守/星级/词条与附加效果，绝不污染其它同名卡副本；圣遗物不占场格，监听 `EgoEventBus` 按累计次数自动触发。
+using var runtime = new EgoOcgRuntime();
+using var session = runtime.CreateSession(new EgoDuelOptions
+{
+    Profile = EgoApiProfile.Edo,
+    Rng = new EgoXoshiro256Rng([1, 2, 3, 4]),
+    CardReader = id => EgoCardData.CreateSimpleMonster(id, 1700, 1100)
+});
+for (int p = 0; p < 2; p++)
+    for (int i = 0; i < 12; i++)
+        session.AddCard(98500001 + 100 * p + i, p, CardLocation.Deck);
+
+session.Start();
+while (true)
+{
+    var status = session.ProcessModern();
+    var frames = session.GetMessageFrames();
+    // 宿主在这里处理本批 frames，包括最终的胜负消息。
+    if (status == EgoDuelStatus.Continue) continue;
+    if (status == EgoDuelStatus.End) break;
+    if (session.Duel.CurrentPrompt is not EgoChainPrompt { Candidates.Count: 0 }) break;
+    session.SetResponse(-1);
+}
+```
+
+## 查询与脚本
+
+- [经典查询](Protocol/EgoQuerySerializer.cs) 支持单卡、整区、场面与增量缓存。[现代查询](Protocol/EgoModernQuerySerializer.cs) 使用 `EgoQueryInfo` 和 TLV，支持超量素材索引。
+- 完整消息和默认查询只供内核宿主或完整回放使用。在线分发须按实际控制权选择 `EgoQueryViewer.Owner` 或 `OpponentOrSpectator`，不得把完整查询和原始帧直接广播给对手、观众或非执子队友。
+- 经典脚本放在 `script/`。扩展内容使用独立的 `ego/data/`、`ego/decks/`、`ego/skills/`、`ego/cards/` 和 `ego/shared/`。构建时若存在同级 EraScript 仓库，可加载 `.erc` 和 `.ers`。关闭本地 EraScript 后仍可用 NLua 与 JSON。
+- KCG 全卡库筛选由宿主提供 `CardCodes` 和 `CardReader`。随机组按同名卡至多三张取样，候选不足时返回可用的卡。读卡后可用 `CardReaderDone` 回收宿主数据。
+- `EgoLuaApiGenerator.WriteLuaApiBundle` 生成统一声明和 YGO、EDO、KCG 各自的 LuaLS 声明。可视化制卡、技能和 `ConjureCard` 仍可用。
+
+## 迁移与验证
+
+- 宿主传入的牌序默认保留。需要内核主动洗起始牌组时设置 `ShuffleOnStart = true`。
+- 主阶段指令 8 与原生一致，用于洗手牌。自定义技能指令改为 9，旧版自定义客户端需要同步修改。
+- 已移除肉鸽专属的遗物、印记和运行状态。旧文件不会被自动删除或改写，含这些类型的蓝图需要先移除对应内容。
+- [导出检查](../YGOProSharp.Tests/EgoOcgLuaSurfaceTests.cs) 比较本地子模块的函数名称与绑定目录。[经典对照](../YGOProSharp.Tests/EgoOcgNativeClassicOpeningTests.cs)、[现代对照](../YGOProSharp.Tests/EgoOcgNativeSummonTests.cs)、[特召对照](../YGOProSharp.Tests/EgoOcgNativeProcedureTests.cs)、[魔法连锁对照](../YGOProSharp.Tests/EgoOcgNativeSpellTests.cs) 和 [Lua 对照](../YGOProSharp.Tests/EgoOcgNativeLuaTests.cs) 使用相同输入比较实际行为。原生对照依赖当前平台的动态库。
+- `GetVersion()` 报告目标宿主 API 版本 11.0。接口名称覆盖和已测场景不能证明所有卡片、脚本或规则组合都与任一原生版本完全一致。
 
 ## 快速示例（Ego Native v2）
 

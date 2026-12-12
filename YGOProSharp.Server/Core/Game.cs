@@ -229,7 +229,7 @@ namespace YGOProSharp.Server
             Observers = new List<Player>();
 
             int lfList = _options.Banlist;
-            if (lfList >= 0 && BanlistManager.TryGetAt(lfList) is { } initialBanlist)
+            if (lfList >= 0 && server.Banlists.ElementAtOrDefault(lfList) is { } initialBanlist)
                 Banlist = initialBanlist;
 
             StartLp = _options.StartLp;
@@ -487,7 +487,7 @@ namespace YGOProSharp.Server
                 NoShuffleDeck = overrides.NoShuffleDeck.Value;
             if (overrides.NoBanlist == true)
                 Banlist = null!;
-            else if (overrides.BanlistIndex.HasValue && BanlistManager.TryGetAt(overrides.BanlistIndex.Value) is { } overrideBanlist)
+            else if (overrides.BanlistIndex.HasValue && _server.Banlists.ElementAtOrDefault(overrides.BanlistIndex.Value) is { } overrideBanlist)
                 Banlist = overrideBanlist;
 
             if (overrides.RandomDeck.HasValue)
@@ -520,12 +520,11 @@ namespace YGOProSharp.Server
             if (State != GameState.Lobby || !IsEmpty)
                 return;
 
-            GameOptions merged = overrides.ApplyTo(new GameOptions
+            GameOptions merged = overrides.ApplyTo(_options with
             {
                 Mode = Mode,
                 Region = Region,
                 MasterRule = MasterRule,
-                Banlist = Banlist is null ? -1 : BanlistManager.Banlists.IndexOf(Banlist),
                 StartLp = StartLp,
                 StartHand = StartHand,
                 DrawCount = DrawCount,
@@ -534,9 +533,10 @@ namespace YGOProSharp.Server
                 NoCheckDeck = NoCheckDeck,
                 NoShuffleDeck = NoShuffleDeck,
                 MatchWins = MatchWins,
-                DeckRules = _options.DeckRules,
-                DeckValidator = _deckValidator,
-                ExtraScripts = _extraScripts.ToArray(),
+                RandomDeck = RandomDeckMode,
+                ChaosMainDeckSize = ChaosMainDeckSize,
+                SuddenDeath = IsSuddenDeath,
+                ExtraScripts = _extraScripts,
                 CustomTags = _customTags
             });
 
@@ -562,12 +562,15 @@ namespace YGOProSharp.Server
             Timer = Math.Max(0, merged.GameTimer);
             RandomDeckMode = merged.RandomDeck;
             ChaosMainDeckSize = Math.Clamp(merged.ChaosMainDeckSize, 1, 60);
-            IsSuddenDeath = merged.SuddenDeath;
-            SuddenDeathTargetTurn = merged.SuddenDeath ? 5 : 0;
+            if (overrides.SuddenDeath.HasValue)
+            {
+                IsSuddenDeath = merged.SuddenDeath;
+                SuddenDeathTargetTurn = merged.SuddenDeath ? 5 : 0;
+            }
 
-            if (merged.Banlist < 0)
+            if (overrides.NoBanlist == true || overrides.BanlistIndex < 0)
                 Banlist = null!;
-            else if (BanlistManager.TryGetAt(merged.Banlist) is { } mergedBanlist)
+            else if (overrides.BanlistIndex.HasValue && _server.Banlists.ElementAtOrDefault(merged.Banlist) is { } mergedBanlist)
                 Banlist = mergedBanlist;
 
             _extraScripts.Clear();
@@ -599,13 +602,9 @@ namespace YGOProSharp.Server
 
         private void ApplyHostInfo(HostInfo hostInfo)
         {
-            List<Banlist> banlists = BanlistManager.Banlists;
+            var banlists = _server.Banlists;
             if (banlists.Count > 0)
-            {
-                int idx = BanlistManager.GetIndex(hostInfo.LfList);
-                if ((uint)idx < (uint)banlists.Count)
-                    Banlist = banlists[idx];
-            }
+                Banlist = banlists.FirstOrDefault(b => b.Hash == hostInfo.LfList) ?? banlists[0];
             Region = hostInfo.Region;
             MasterRule = hostInfo.MasterRule;
             Mode = hostInfo.Mode;
@@ -688,14 +687,11 @@ namespace YGOProSharp.Server
             return IsTag ? (player.Type >= 2 ? 1 : 0) : player.Type;
         }
 
-        public int GetDuelSide(Player player)
-        {
-            int lobbyTeam = GetLobbyTeam(player);
-            if (lobbyTeam < 0)
-                return -1;
+        public int GetDuelSide(Player player) => GetCurrentSide(GetLobbyTeam(player));
 
-            return (State == GameState.Duel && IsDuelSwapped) ? (1 - lobbyTeam) : lobbyTeam;
-        }
+        // 换备和选先手期间的换边标记属于上一局，只有正在决斗时才映射侧号。
+        private int GetCurrentSide(int lobbyTeam) =>
+            State == GameState.Duel && IsDuelSwapped && lobbyTeam is 0 or 1 ? 1 - lobbyTeam : lobbyTeam;
 
         public int GetLobbyTeamFromDuelSide(int duelSide)
         {
@@ -942,6 +938,12 @@ namespace YGOProSharp.Server
 
         public void RemovePlayer(Player player)
         {
+            // 踢人、主动离开和断线回调可能跨越多个 Tick，不能仅按旧席位号清空补位者。
+            bool occupied = player.Type == (int)PlayerType.Observer
+                ? Observers.Contains(player)
+                : (uint)player.Type < (uint)Players.Length && ReferenceEquals(Players[player.Type], player);
+            if (!occupied || !player.TryLeaveRoom())
+                return;
             _logger.LogInformation("Removing player {PlayerName} from type {PlayerType} while game state is {GameState}.", player.Name, player.Type, State);
             if (player.Equals(HostPlayer) && State == GameState.Lobby)
             {
@@ -1225,7 +1227,7 @@ namespace YGOProSharp.Server
         {
             if (State != GameState.Lobby)
                 return;
-            if (pos >= Players.Length || !player.Equals(HostPlayer) || player.Equals(Players[pos]) || Players[pos] == null)
+            if ((uint)pos >= (uint)Players.Length || !player.Equals(HostPlayer) || player.Equals(Players[pos]) || Players[pos] == null)
                 return;
             RemovePlayer(Players[pos]);
         }
@@ -1535,17 +1537,16 @@ namespace YGOProSharp.Server
 
             _pendingTagSurrenderSlots.Clear();
             _logger.LogInformation("Player {PlayerName} surrendered. Reason={Reason}, Force={Force}.", player.Name, reason, force);
-            int duelSide = GetDuelSide(player);
-            if (duelSide < 0)
+            int losingTeam = GetLobbyTeam(player);
+            if (losingTeam < 0)
                 return;
 
-            int winSide = 1 - duelSide;
-            BinaryWriter win = GamePacketFactory.Create(GameMessage.Win);
-            win.Write((byte)winSide);
+            int winLobbyTeam = 1 - losingTeam;
+            using BinaryWriter win = GamePacketFactory.Create(GameMessage.Win);
+            win.Write((byte)GetCurrentSide(winLobbyTeam));
             win.Write((byte)reason);
             SendToAll(win);
 
-            int winLobbyTeam = GetLobbyTeamFromDuelSide(winSide);
             bool abortMatch = reason == 4 || force;
             if (abortMatch)
                 _forcedMatchWinner = winLobbyTeam;
@@ -2071,10 +2072,7 @@ namespace YGOProSharp.Server
             _logger.LogInformation("Game ended. Room={RoomName}, Winner={Winner}, DuelCount={DuelCount}.", RoomName, Winner, DuelCount);
 
             SendToAll(GamePacketFactory.Create(StocMessage.DuelEnd));
-            if (IsManagedRoom)
-                _server.OnRoomEnded(this);
-            else
-                _server.StopDelayed();
+            _server.OnRoomEnded(this);
 
             if (OnGameEnd != null)
             {
@@ -2120,7 +2118,9 @@ namespace YGOProSharp.Server
             }
         }
 
-        public void TimeTick()
+        public void TimeTick() => TimeTick(DateTime.UtcNow);
+
+        internal void TimeTick(DateTime utcNow)
         {
             if (!IsTimerEnabled)
                 return;
@@ -2129,7 +2129,7 @@ namespace YGOProSharp.Server
             {
                 if (_time != null)
                 {
-                    TimeSpan elapsed = DateTime.UtcNow - _time.Value;
+                    TimeSpan elapsed = utcNow - _time.Value;
                     if ((int)elapsed.TotalSeconds > _timelimit[_lastresponse])
                     {
                         _logger.LogWarning("Player slot {Player} timed out during duel.", _lastresponse);
@@ -2140,7 +2140,7 @@ namespace YGOProSharp.Server
 
             if (State == GameState.Side)
             {
-                TimeSpan elapsed = DateTime.UtcNow - SideTimer;
+                TimeSpan elapsed = utcNow - SideTimer;
 
                 if (elapsed.TotalMilliseconds >= 120000)
                 {
@@ -2159,7 +2159,7 @@ namespace YGOProSharp.Server
             {
                 if (IsTpSelect)
                 {
-                    TimeSpan elapsed = DateTime.UtcNow - TpTimer;
+                    TimeSpan elapsed = utcNow - TpTimer;
 
                     if (elapsed.TotalMilliseconds >= 30000)
                     {
@@ -2171,7 +2171,7 @@ namespace YGOProSharp.Server
             }
             if (State == GameState.Hand)
             {
-                TimeSpan elapsed = DateTime.UtcNow - RpsTimer;
+                TimeSpan elapsed = utcNow - RpsTimer;
 
                 if ((int)elapsed.TotalMilliseconds >= 60000)
                 {

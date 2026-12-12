@@ -12,7 +12,7 @@ internal readonly record struct EgoBattleOutcome(
 /// <summary>
 /// 战斗阶段与伤害步骤裁决器：
 /// - 完整建模伤害步骤子阶段（<c>PHASE_DAMAGE</c> / <c>PHASE_DAMAGE_CAL</c>，使 <c>Duel.IsDamageStep()</c> 与伤害步骤发动限制精确生效）；
-/// - 严格遵循 OCG 伤害步骤时序：<c>EVENT_BATTLE_START</c> -> <c>EVENT_BATTLE_CONFIRM</c> -> 里侧守备翻开（暂缓反转诱发） ->
+/// - 伤害步骤时序：<c>EVENT_BATTLE_START</c> -> 里侧守备翻开（暂缓反转诱发） -> <c>EVENT_BATTLE_CONFIRM</c> ->
 ///   <c>EVENT_PRE_DAMAGE_CALCULATE</c>（诚实/禁发圣枪窗口） -> 伤害计算与 <c>EVENT_BATTLE_DAMAGE(ev=damage)</c> ->
 ///   <c>EVENT_FLIP</c> -> <c>EVENT_BATTLED</c> -> 战破送墓（含次数代破 <c>IndestructableCount</c> 与 <c>DestroyReplace</c>） -> <c>EVENT_DAMAGE_STEP_END</c>；
 /// - 完整支持攻击卷回（Battle Replay：询问是否继续攻击且绝不重复触发 <c>EVENT_ATTACK_ANNOUNCE</c>）与连续追击（<c>Duel.ChainAttack</c>）。
@@ -24,6 +24,12 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
     private int _oppMonsterCountAtDeclare;
     private bool _attackNegated;
     private bool _flippedDefender;
+    private uint _attackerGeneration;
+    private uint _targetGeneration;
+    private enum DamageStage { None, ApplyDamage, AfterDamage, MoveDestroyed, End }
+    private DamageStage _damageStage;
+    private readonly List<(EgoCard Card, EgoCard? Opponent, EgoCardStatus Previous)> _battleDestroyed = [];
+    private int _destroyIndex;
     private readonly int[] _battleDamage = new int[2];
     private bool _chainAttack;
     private EgoCard? _chainAttacker;
@@ -40,6 +46,8 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
     {
         if (attacker is null || attacker.Location != CardLocation.MonsterZone)
             return;
+        if (duel.PromptEmptyChains)
+            attacker.Status &= ~EgoCardStatus.AttackCanceled;
         _pendingAttacker = attacker;
         _pendingAttackTarget = target;
         _attackNegated = false;
@@ -155,6 +163,8 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
 
     public void BeginAttackDeclaration(EgoCard attacker)
     {
+        if (duel.PromptEmptyChains)
+            attacker.Status &= ~EgoCardStatus.AttackCanceled;
         _pendingAttacker = attacker;
         _attackNegated = false;
         _flippedDefender = false;
@@ -183,7 +193,7 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
                     if (duel.IsEnded) return;
                     if (!direct)
                     {
-                        duel.IssuePrompt(new EgoAttackTargetPrompt(attacker.Controller, attacker, oppMonsters));
+                        AskAttackTarget(attacker, oppMonsters);
                         return;
                     }
                     _pendingAttackTarget = null;
@@ -194,14 +204,20 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
             return;
         }
 
-        if (oppMonsters.Count == 1)
+        if (oppMonsters.Count == 1 && duel.Options.Profile == EgoApiProfile.Classic && !duel.UsesClassicProcessor)
         {
             _pendingAttackTarget = oppMonsters[0];
             AnnounceAttackAndOpenChain();
             return;
         }
 
-        duel.IssuePrompt(new EgoAttackTargetPrompt(duel.TurnPlayer, attacker, oppMonsters));
+        AskAttackTarget(attacker, oppMonsters);
+    }
+
+    private void AskAttackTarget(EgoCard attacker, IReadOnlyList<EgoCard> targets)
+    {
+        duel.Hint(3, attacker.Controller, 549);
+        duel.IssuePrompt(new EgoAttackTargetPrompt(attacker.Controller, attacker, targets));
     }
 
     public void HandleAttackTargetResponse(EgoAttackTargetPrompt prompt, ReadOnlySpan<byte> responseBytes, int responseInt)
@@ -212,7 +228,7 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
             return;
         }
 
-        if (!EgoResponseDecoder.TrySelectCards(responseBytes, responseInt, prompt.Candidates, 1, 1, out List<EgoCard> selected))
+        if (!EgoResponseDecoder.TrySelectCards(responseBytes, responseInt, prompt.Candidates, 1, 1, out List<EgoCard> selected, duel.Options.Profile != EgoApiProfile.Classic))
         {
             duel.RejectAndRetry(prompt);
             return;
@@ -224,7 +240,60 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
         AnnounceAttackAndOpenChain();
     }
 
-    public void ResolvePendingBattle()
+    public void ResumeBattleWindow(EgoChainContinuation window)
+    {
+        switch (window)
+        {
+            case EgoChainContinuation.AttackDeclaration:
+                ResolvePendingBattle(offerBeforeDamageStep: true);
+                break;
+            case EgoChainContinuation.BeforeDamageStep:
+                ResolvePendingBattle();
+                break;
+            case EgoChainContinuation.DamageStepStart:
+                ConfirmBattle();
+                break;
+            case EgoChainContinuation.BattleConfirm:
+                BeginDamageCalculation();
+                break;
+            case EgoChainContinuation.DamagePreCalculate:
+                ContinueAfterPreDamageCalcChain();
+                break;
+            case EgoChainContinuation.AfterDamageCalculation:
+                FinishBattleDestruction();
+                break;
+            case EgoChainContinuation.DamageStepEnd:
+                CompleteDamageStep();
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(window));
+        }
+    }
+
+    public bool AdvanceDamageStep()
+    {
+        DamageStage stage = _damageStage;
+        _damageStage = DamageStage.None;
+        switch (stage)
+        {
+            case DamageStage.ApplyDamage:
+                ApplyBattleDamage();
+                return true;
+            case DamageStage.AfterDamage:
+                AfterBattleDamage();
+                return true;
+            case DamageStage.MoveDestroyed:
+                MoveDestroyedCards();
+                return true;
+            case DamageStage.End:
+                RaiseDamageStepEnd();
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    public void ResolvePendingBattle(bool offerBeforeDamageStep = false)
     {
         EgoCard? attacker = _pendingAttacker;
         EgoCard? target = _pendingAttackTarget;
@@ -321,7 +390,10 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
             return;
         }
 
-        EnterDamageStep();
+        if (offerBeforeDamageStep)
+            duel.OpenBattleResponseWindow(EgoChainContinuation.BeforeDamageStep);
+        else
+            EnterDamageStep();
     }
 
     private void EnterDamageStep()
@@ -334,6 +406,9 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
             return;
         }
 
+        _attackerGeneration = attacker.RelationGeneration;
+        _targetGeneration = target?.RelationGeneration ?? 0;
+        Array.Clear(_battleDamage);
         attacker.AttackedCount++;
         attacker.BattleTarget = target;
         if (target is not null)
@@ -362,6 +437,42 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
         if (target is not null)
             duel.EventBus.Raise(EgoEffectCode.EventBattleStart, target.Controller, target, EgoReason.Battle);
 
+        if (duel.PromptEmptyChains && !duel.IsEnded)
+            duel.OpenBattleResponseWindow(EgoChainContinuation.DamageStepStart);
+        else
+            ConfirmBattle();
+    }
+
+    // 离场后再回场的卡已不是原来的战斗对象，不能继续用旧攻击判定伤害。
+    private bool CanContinueDamageStep()
+    {
+        if (!duel.IsEnded && _pendingAttacker is { Location: CardLocation.MonsterZone } attacker &&
+            attacker.RelationGeneration == _attackerGeneration &&
+            (_pendingAttackTarget is null || (_pendingAttackTarget.Location == CardLocation.MonsterZone &&
+                _pendingAttackTarget.RelationGeneration == _targetGeneration)) &&
+            (!duel.PromptEmptyChains || (!_attackNegated && !attacker.IsStatus(EgoCardStatus.AttackCanceled))))
+            return true;
+
+        if (!duel.IsEnded && duel.PromptEmptyChains && _pendingAttacker is not null)
+        {
+            if (duel.CurrentPhase == DuelPhase.DamageCal)
+            {
+                duel.ResetPhaseEffectsInternal(DuelPhase.DamageCal, duel.TurnPlayer);
+                duel.SetPhaseSilent(DuelPhase.Damage);
+            }
+            _pendingAttacker.Status |= EgoCardStatus.AttackCanceled;
+            RaiseDamageStepEnd();
+        }
+        else
+            CompleteDamageStep();
+        return false;
+    }
+
+    private void ConfirmBattle()
+    {
+        if (!CanContinueDamageStep()) return;
+        EgoCard attacker = _pendingAttacker!;
+        EgoCard? target = _pendingAttackTarget;
         // 伤害计算前翻开里侧怪兽，但暂不触发 EVENT_FLIP（OCG 规则在伤害计算后触发反转诱发）
         _flippedDefender = false;
         if (target is not null && target.Location == CardLocation.MonsterZone && target.IsFaceDown)
@@ -373,6 +484,28 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
         }
 
         duel.EventBus.Raise(EgoEffectCode.EventBattleConfirm, attacker.Controller, attacker, EgoReason.Battle);
+        if (duel.PromptEmptyChains)
+        {
+            if (target is not null)
+                duel.EventBus.Raise(EgoEffectCode.EventBattleConfirm, target.Controller, target, EgoReason.Battle, eventValue: 1);
+            duel.OpenBattleResponseWindow(EgoChainContinuation.BattleConfirm);
+            return;
+        }
+        BeginDamageCalculation();
+    }
+
+    private void BeginDamageCalculation()
+    {
+        if (!CanContinueDamageStep()) return;
+        EgoCard attacker = _pendingAttacker!;
+        EgoCard? target = _pendingAttackTarget;
+        if (duel.PromptEmptyChains)
+        {
+            duel.SetPhaseSilent(DuelPhase.DamageCal);
+            // 计算前可读预估伤害；查询时不消耗次数型战破保护，连锁后以实时攻守重新判定。
+            CalculateBattleDamage(attacker, target, BattleAttack(attacker), target?.GetAttack() ?? 0,
+                target?.GetDefense() ?? 0, preview: true);
+        }
         duel.EventBus.Raise(EgoEffectCode.EventPreDamageCalculate, attacker.Controller, attacker, EgoReason.Battle);
 
         if (duel.IsEnded)
@@ -381,35 +514,28 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
             return;
         }
 
-        // 若存在伤害步骤诱发（如灾亡兽）或可发动的攻守增减快速效果（如欧尼斯特/收缩/禁发圣枪），开启伤害计算前连锁窗口
+        if (duel.PromptEmptyChains)
+        {
+            if (target is not null)
+                duel.EventBus.Raise(EgoEffectCode.EventPreDamageCalculate, target.Controller, target, EgoReason.Battle, eventValue: 1);
+            duel.OpenBattleResponseWindow(EgoChainContinuation.DamagePreCalculate);
+            return;
+        }
+
         if (duel.EventBus.TryProcessPendingTriggers(EgoChainContinuation.DamagePreCalculate))
             return;
 
         duel.Chains.StartChainWindow(duel.TurnPlayer, EgoChainContinuation.DamagePreCalculate);
     }
 
-    public void ContinueAfterPreDamageCalcChain()
-    {
-        EgoCard? attacker = _pendingAttacker;
-        EgoCard? target = _pendingAttackTarget;
-        if (duel.IsEnded || attacker is null || attacker.Location != CardLocation.MonsterZone ||
-            (target is not null && target.Location != CardLocation.MonsterZone))
-        {
-            CompleteDamageStep();
-            return;
-        }
-
-        // 进入伤害计算子阶段（Duel.IsDamageCalculated() == true）
-        duel.SetPhaseSilent(DuelPhase.DamageCal);
-
-        int atkA = attacker.Position == CardPosition.FaceUpDefence && attacker.HasActiveEffect(EgoEffectCode.DefenseAttack)
+    private static int BattleAttack(EgoCard attacker) =>
+        attacker.Position == CardPosition.FaceUpDefence && attacker.HasActiveEffect(EgoEffectCode.DefenseAttack)
             ? attacker.GetDefense()
             : attacker.GetAttack();
-        int defA = attacker.GetDefense();
-        int atkD = target?.GetAttack() ?? 0;
-        int defD = target?.GetDefense() ?? 0;
 
-        EgoBattleOutcome outcome = EvaluateOutcome(attacker, target, atkA, atkD, defD);
+    private EgoBattleOutcome CalculateBattleDamage(EgoCard attacker, EgoCard? target, int atkA, int atkD, int defD, bool preview)
+    {
+        EgoBattleOutcome outcome = EvaluateOutcome(attacker, target, atkA, atkD, defD, preview);
         _battleDamage[0] = 0;
         _battleDamage[1] = 0;
 
@@ -444,9 +570,45 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
             }
         }
 
+        return outcome;
+    }
+
+    public void ContinueAfterPreDamageCalcChain()
+    {
+        if (!CanContinueDamageStep()) return;
+        EgoCard attacker = _pendingAttacker!;
+        EgoCard? target = _pendingAttackTarget;
+        duel.SetPhaseSilent(DuelPhase.DamageCal);
+        int atkA = BattleAttack(attacker);
+        int defA = attacker.GetDefense();
+        int atkD = target?.GetAttack() ?? 0;
+        int defD = target?.GetDefense() ?? 0;
+        if (duel.PromptEmptyChains && target is not null && attacker.Controller != target.Controller)
+        {
+            attacker.Status |= EgoCardStatus.OppoBattle;
+            target.Status |= EgoCardStatus.OppoBattle;
+        }
+        EgoBattleOutcome outcome = CalculateBattleDamage(attacker, target, atkA, atkD, defD, preview: false);
+        if (outcome.AttackerDestroyed)
+            attacker.Status |= EgoCardStatus.BattleResult;
+        if (outcome.DefenderDestroyed && target is not null)
+            target.Status |= EgoCardStatus.BattleResult;
         duel.EmitEvent(new EgoBattleCalculatedEvent(
             attacker, atkA, defA, outcome.AttackerDestroyed,
             target, atkD, defD, outcome.DefenderDestroyed));
+
+        if (duel.PromptEmptyChains)
+            _damageStage = DamageStage.ApplyDamage;
+        else
+            ApplyBattleDamage();
+    }
+
+    private void ApplyBattleDamage()
+    {
+        EgoCard attacker = _pendingAttacker!;
+        EgoCard? target = _pendingAttackTarget;
+        if (duel.PromptEmptyChains)
+            duel.SetPhaseSilent(DuelPhase.Damage);
 
         duel.EventBus.EnterCompoundAction();
         try
@@ -473,11 +635,26 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
         duel.ResetPhaseEffectsInternal(DuelPhase.DamageCal, duel.TurnPlayer);
         duel.SetPhaseSilent(DuelPhase.Damage);
 
+        if (duel.PromptEmptyChains && !duel.IsEnded)
+            _damageStage = DamageStage.AfterDamage;
+        else
+            AfterBattleDamage();
+    }
+
+    private void AfterBattleDamage()
+    {
+        EgoCard attacker = _pendingAttacker!;
+        EgoCard? target = _pendingAttackTarget;
         if (!duel.IsEnded)
         {
             duel.EventBus.EnterCompoundAction();
             try
             {
+                if (attacker.IsStatus(EgoCardStatus.BattleResult) && target is not null)
+                    MarkBattleDestruction(attacker, target, _attackerGeneration);
+                if (target is not null && target.IsStatus(EgoCardStatus.BattleResult))
+                    MarkBattleDestruction(target, attacker, _targetGeneration);
+
                 // 伤害计算后触发里侧守备怪兽的反转诱发事件（EVENT_FLIP）
                 if (_flippedDefender && target is not null)
                     duel.EventBus.Raise(EgoEffectCode.EventFlip, target.Controller, target, EgoReason.Battle | EgoReason.Flip);
@@ -485,29 +662,6 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
                 duel.EventBus.Raise(EgoEffectCode.EventBattled, attacker.Controller, attacker, EgoReason.Battle);
                 if (target is not null)
                     duel.EventBus.Raise(EgoEffectCode.EventBattled, target.Controller, target, EgoReason.Battle);
-
-                if (outcome.AttackerDestroyed && !duel.TryApplyDestroyReplace(attacker, EgoReason.Battle))
-                {
-                    attacker.Status |= EgoCardStatus.BattleDestroyed;
-                    attacker.ReasonCard = target;
-                    duel.SendToGrave(attacker, EgoReason.Battle | EgoReason.Destroy);
-                    duel.EventBus.Raise(EgoEffectCode.EventBattleDestroyed, attacker.Owner, attacker, EgoReason.Battle | EgoReason.Destroy);
-                    duel.EventBus.Raise(EgoEffectCode.EventDestroyed, attacker.Owner, attacker, EgoReason.Battle | EgoReason.Destroy);
-                    if (target is not null)
-                        duel.EventBus.Raise(EgoEffectCode.EventBattleDestroying, target.Controller, target, EgoReason.Battle);
-                }
-
-                if (outcome.DefenderDestroyed && target is not null && !duel.TryApplyDestroyReplace(target, EgoReason.Battle))
-                {
-                    target.Status |= EgoCardStatus.BattleDestroyed;
-                    target.ReasonCard = attacker;
-                    duel.SendToGrave(target, EgoReason.Battle | EgoReason.Destroy);
-                    duel.EventBus.Raise(EgoEffectCode.EventBattleDestroyed, target.Owner, target, EgoReason.Battle | EgoReason.Destroy);
-                    duel.EventBus.Raise(EgoEffectCode.EventDestroyed, target.Owner, target, EgoReason.Battle | EgoReason.Destroy);
-                    duel.EventBus.Raise(EgoEffectCode.EventBattleDestroying, attacker.Controller, attacker, EgoReason.Battle);
-                }
-
-                duel.EventBus.Raise(EgoEffectCode.EventDamageStepEnd, duel.TurnPlayer, attacker, EgoReason.Battle);
             }
             finally
             {
@@ -515,18 +669,136 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
             }
         }
 
-        if (!duel.IsEnded && duel.EventBus.TryProcessPendingTriggers(EgoChainContinuation.DamageStepEnd))
-            return;
+        if (duel.PromptEmptyChains && !duel.IsEnded)
+            duel.OpenBattleResponseWindow(EgoChainContinuation.AfterDamageCalculation);
+        else
+            FinishBattleDestruction();
+    }
 
+    // 在 EVENT_BATTLED 前确定战破结果，送墓则需等到双方处理完反转及战斗后的连锁。
+    private void MarkBattleDestruction(EgoCard card, EgoCard opponent, uint generation)
+    {
+        card.Status &= ~EgoCardStatus.BattleResult;
+        if (card.Location != CardLocation.MonsterZone || card.RelationGeneration != generation ||
+            duel.TryApplyDestroyReplace(card, EgoReason.Battle))
+            return;
+        card.Status |= EgoCardStatus.BattleDestroyed;
+        card.ReasonCard = opponent;
+        card.ReasonEffect = null;
+        card.Reason = EgoReason.Battle;
+        card.ReasonPlayer = opponent.Controller;
+    }
+
+    private void FinishBattleDestruction()
+    {
+        if (duel.IsEnded || _pendingAttacker is not { } attacker)
+        {
+            CompleteDamageStep();
+            return;
+        }
+
+        if (attacker.IsStatus(EgoCardStatus.BattleDestroyed) && attacker.RelationGeneration == _attackerGeneration)
+            _battleDestroyed.Add((attacker, attacker.ReasonCard, attacker.Status));
+        if (_pendingAttackTarget is { } target && target.IsStatus(EgoCardStatus.BattleDestroyed) &&
+            target.RelationGeneration == _targetGeneration)
+            _battleDestroyed.Add((target, target.ReasonCard, target.Status));
+        if (duel.PromptEmptyChains)
+        {
+            foreach (var (card, _, _) in _battleDestroyed)
+            {
+                card.Status &= ~EgoCardStatus.EffectEnabled;
+                card.Reason |= EgoReason.Destroy;
+            }
+        }
+        _destroyIndex = 0;
+        MoveDestroyedCards();
+    }
+
+    // 同归于尽时先移动攻击者。两张卡共用一个批次标记，现代宿主可在每次移动后查询状态。
+    private void MoveDestroyedCards()
+    {
+        // 仅消息分批，规则上仍是同一动作。第二张卡不能使第一张卡的选发效果错过时点。
+        bool sameStep = _destroyIndex > 0;
+        if (sameStep)
+            duel.EventBus.SetSuppressStampAdvance(true);
+        duel.EventBus.EnterCompoundAction();
+        try
+        {
+            while (_destroyIndex < _battleDestroyed.Count)
+            {
+                var (card, _, previous) = _battleDestroyed[_destroyIndex];
+                if (duel.PromptEmptyChains)
+                    duel.EventBus.Raise(EgoEffectCode.EventDestroy, card.Controller, card, EgoReason.Battle | EgoReason.Destroy);
+                if (duel.MoveBattleDestroyedCard(card, _destroyIndex == 0) == 0)
+                {
+                    card.Status |= previous & EgoCardStatus.EffectEnabled;
+                    _battleDestroyed.RemoveAt(_destroyIndex);
+                    continue;
+                }
+                _destroyIndex++;
+                if (duel.PromptEmptyChains)
+                {
+                    const EgoCardStatus retained = EgoCardStatus.SummonTurn | EgoCardStatus.FlipSummonTurn |
+                        EgoCardStatus.SpSummonTurn | EgoCardStatus.BattleDestroyed;
+                    card.Status |= previous & retained;
+                    _damageStage = _destroyIndex < _battleDestroyed.Count ? DamageStage.MoveDestroyed : DamageStage.End;
+                    return;
+                }
+            }
+        }
+        finally
+        {
+            duel.EventBus.ExitCompoundAction();
+            if (sameStep)
+                duel.EventBus.SetSuppressStampAdvance(false);
+        }
+        RaiseDamageStepEnd();
+    }
+
+    private void RaiseDamageStepEnd()
+    {
+        if (!duel.IsEnded && _pendingAttacker is { } attacker)
+        {
+            foreach (var (card, opponent, previous) in _battleDestroyed)
+            {
+                card.Status &= ~EgoCardStatus.BattleDestroyed;
+                card.Status |= previous & EgoCardStatus.EffectEnabled;
+                const EgoReason reason = EgoReason.Battle | EgoReason.Destroy;
+                duel.EventBus.Raise(EgoEffectCode.EventBattleDestroyed, card.Owner, card, reason);
+                duel.EventBus.Raise(EgoEffectCode.EventDestroyed, card.Owner, card, reason);
+                if (opponent is not null)
+                    duel.EventBus.Raise(EgoEffectCode.EventBattleDestroying, opponent.Controller, opponent, EgoReason.Battle);
+            }
+            _battleDestroyed.Clear();
+            if (duel.PromptEmptyChains && (attacker.RelationGeneration != _attackerGeneration ||
+                (_pendingAttackTarget is { } defender && defender.RelationGeneration != _targetGeneration)))
+                attacker.Status |= EgoCardStatus.AttackCanceled;
+            duel.EventBus.Raise(EgoEffectCode.EventDamageStepEnd, duel.TurnPlayer, attacker, EgoReason.Battle);
+            if (duel.PromptEmptyChains)
+            {
+                if (_pendingAttackTarget is { } target)
+                    duel.EventBus.Raise(EgoEffectCode.EventDamageStepEnd, target.Controller, target, EgoReason.Battle, eventValue: 1);
+                duel.OpenBattleResponseWindow(EgoChainContinuation.DamageStepEnd);
+                return;
+            }
+            if (duel.EventBus.TryProcessPendingTriggers(EgoChainContinuation.DamageStepEnd))
+                return;
+        }
         CompleteDamageStep();
     }
 
     public void CompleteDamageStep()
     {
         if (_pendingAttacker is not null)
+        {
             _pendingAttacker.BattleTarget = null;
+            _pendingAttacker.Status &= ~(EgoCardStatus.BattleResult | EgoCardStatus.BattleDestroyed | EgoCardStatus.OppoBattle);
+        }
         if (_pendingAttackTarget is not null)
+        {
             _pendingAttackTarget.BattleTarget = null;
+            _pendingAttackTarget.Status &= ~(EgoCardStatus.BattleResult | EgoCardStatus.BattleDestroyed | EgoCardStatus.OppoBattle);
+        }
         _flippedDefender = false;
 
         ClearPendingAttack();
@@ -561,6 +833,10 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
 
     public void ClearPendingAttack()
     {
+        if (_pendingAttacker is not null && duel.PromptEmptyChains)
+            duel.CloseBattleResponseWindow();
+        _damageStage = DamageStage.None;
+        _battleDestroyed.Clear();
         _pendingAttacker = null;
         _pendingAttackTarget = null;
         _attackNegated = false;
@@ -591,16 +867,19 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
         {
             duel.EventBus.ExitCompoundAction();
         }
-        if (!duel.EventBus.TryProcessPendingTriggers(EgoChainContinuation.AttackDeclaration))
+        if (duel.PromptEmptyChains)
+            duel.OpenBattleResponseWindow(EgoChainContinuation.AttackDeclaration);
+        else if (!duel.EventBus.TryProcessPendingTriggers(EgoChainContinuation.AttackDeclaration))
             duel.Chains.StartChainWindow(1 - duel.TurnPlayer, EgoChainContinuation.AttackDeclaration);
     }
 
-    private EgoBattleOutcome EvaluateOutcome(EgoCard attacker, EgoCard? target, int atkA, int atkD, int defD)
+    private EgoBattleOutcome EvaluateOutcome(EgoCard attacker, EgoCard? target, int atkA, int atkD, int defD, bool preview)
     {
         if (target is null)
             return new EgoBattleOutcome(false, false, 0, atkA);
 
         bool IsBattleProtected(EgoCard card, int? reasonPlayer) =>
+            preview ||
             card.HasActiveEffect(EgoEffectCode.IndestructibleBattle) ||
             card.HasActiveEffect(EgoEffectCode.Indestructable) ||
             card.TryConsumeIndestructableCount(EgoReason.Battle, reasonEffect: null, reasonPlayer: reasonPlayer);

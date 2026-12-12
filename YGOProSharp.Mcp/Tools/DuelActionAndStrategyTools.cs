@@ -57,9 +57,8 @@ public sealed class DuelActionAndStrategyTools(McpRuntimeDependencies deps)
 
         if (actionIndex is null && effectiveIndices is null && steps is { Length: > 0 })
         {
-            if (!string.IsNullOrWhiteSpace(effectiveChat))
-                s.SendChat(effectiveChat);
-            AgentActionResult batchOnly = await s.ExecuteBatchStepsAsync(steps.Take(16).ToList(), obsDetail, ct).ConfigureAwait(false);
+            AgentActionResult batchOnly = await s.ExecuteBatchStepsAsync(steps.Take(16).ToList(), obsDetail, ct,
+                effectivePromptId, effectiveChat, thoughtSummary).ConfigureAwait(false);
             return ToolOutcome.From(batchOnly.Success, batchOnly);
         }
 
@@ -71,20 +70,22 @@ public sealed class DuelActionAndStrategyTools(McpRuntimeDependencies deps)
             effectiveChat,
             steps is { Length: > 0 } ? AgentObservationDetail.None : obsDetail,
             waitSettleMs: 850,
-            cancellationToken: ct).ConfigureAwait(false);
+            cancellationToken: ct,
+            advanceCursor: steps is not { Length: > 0 }).ConfigureAwait(false);
 
         if (res.Success && res.HasPendingAction && steps is { Length: > 0 })
         {
-            AgentActionResult followUp = await s.ExecuteBatchStepsAsync(steps.Take(16).ToList(), obsDetail, ct).ConfigureAwait(false);
+            AgentActionResult followUp = await s.ExecuteBatchStepsAsync(steps.Take(16).ToList(), obsDetail, ct, res.NextPrompt?.PromptId).ConfigureAwait(false);
             res = followUp with
             {
                 Success = true,
                 AppliedSteps = 1 + followUp.AppliedSteps
             };
         }
-        else if (steps is { Length: > 0 } && obsDetail != AgentObservationDetail.None)
+        else if (steps is { Length: > 0 })
         {
-            res = res with { Observation = s.GetObservation(obsDetail) };
+            var obs = s.GetObservation(obsDetail);
+            res = res with { Observation = obsDetail == AgentObservationDetail.None ? null : obs, NewEvents = obs.NewEvents, BoardChanges = obs.BoardChanges };
         }
 
         return ToolOutcome.From(res.Success, res);

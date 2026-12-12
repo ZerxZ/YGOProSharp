@@ -13,7 +13,7 @@ public enum EgoTargetPlayer
 }
 
 /// <summary>
-/// 多态可扩展卡片/技能/肉鸽发动条件契约：单一事实源同时封装 C# 运行时求值、PSCT 中文描述与 Lua / EraScript 代码发射。
+/// 多态可扩展卡片/技能发动条件契约：单一事实源同时封装 C# 运行时求值、PSCT 中文描述与 Lua / EraScript 代码发射。
 /// </summary>
 public interface IEgoCardCondition
 {
@@ -24,7 +24,7 @@ public interface IEgoCardCondition
 }
 
 /// <summary>
-/// 多态可扩展卡片/技能/肉鸽动作契约：单一事实源同时封装运行时执行、代价可行性预检、PSCT 中文描述与 Lua / EraScript 代码发射。
+/// 多态可扩展卡片/技能动作契约：单一事实源同时封装运行时执行、代价可行性预检、PSCT 中文描述与 Lua / EraScript 代码发射。
 /// </summary>
 public interface IEgoCardAction
 {
@@ -655,16 +655,15 @@ public sealed record NegatePreviousChainAction(bool DestroyNegated = false) : IE
 }
 
 /// <summary>
-/// Ego 专属技能/肉鸽积木：凭空印制（Conjure）一张指定卡密的卡置入手卡/卡组/额外/场上，可选附带肉鸽改造印记。
+/// 专属技能动作，印制一张指定卡密的卡置入手卡、卡组、额外卡组或场上。
 /// </summary>
 public sealed record ConjureCardAction(
     uint CardCode,
     CardLocation Destination = CardLocation.Hand,
-    EgoCardStamp? InitialStamp = null,
     string? CardDisplayName = null) : IEgoCardAction
 {
     public bool Execute(EgoEffectContext ctx) =>
-        ctx.Duel.ConjureCard(ctx.TriggerPlayer, CardCode, Destination, InitialStamp) is not null;
+        ctx.Duel.ConjureCard(ctx.TriggerPlayer, CardCode, Destination) is not null;
 
     public void EmitLua(StringBuilder sb)
     {
@@ -693,41 +692,8 @@ public sealed record ConjureCardAction(
     public string DescribeChinese(bool asCost = false)
     {
         string cardLabel = !string.IsNullOrWhiteSpace(CardDisplayName) ? $"「{CardDisplayName}」" : $"卡密 #{CardCode} 的卡";
-        string stampSuffix = InitialStamp is not null ? $"（附带印记【{InitialStamp.Name}】）" : string.Empty;
-        return $"从决斗外印制1张{cardLabel}{stampSuffix}置入自己{EgoActionHelpers.DescribeLocation(Destination)}";
+        return $"从决斗外印制1张{cardLabel}置入自己{EgoActionHelpers.DescribeLocation(Destination)}";
     }
-}
-
-/// <summary>
-/// Ego 专属肉鸽积木：在决斗中为指定区域的卡片实例永久加盖肉鸽改造印记（仅影响该实例，不污染同名卡）。
-/// </summary>
-public sealed record ApplyStampAction(
-    EgoCardStamp Stamp,
-    CardLocation TargetZone = CardLocation.Hand,
-    int MaxCount = 1) : IEgoCardAction
-{
-    public bool Execute(EgoEffectContext ctx)
-    {
-        EgoGroup pool = ctx.Duel.GetMatchingGroup(ctx.TriggerPlayer, TargetZone, 0);
-        int count = Math.Min(Math.Max(1, MaxCount), pool.Count);
-        int idx = 0;
-        foreach (EgoCard card in pool)
-        {
-            if (idx++ >= count)
-                break;
-            ctx.Duel.ApplyStamp(card, Stamp);
-        }
-        return count > 0;
-    }
-
-    public void EmitLua(StringBuilder sb) =>
-        sb.Append("\t-- [Ego Roguelike Stamp: ").Append(Stamp.Name).AppendLine(" (instance-level mutation, EgoOcg native)]");
-
-    public void EmitEraScript(StringBuilder sb) =>
-        sb.Append("    // [Ego Roguelike Stamp: ").Append(Stamp.Name).AppendLine("]");
-
-    public string DescribeChinese(bool asCost = false) =>
-        $"给自己{EgoActionHelpers.DescribeLocation(TargetZone)}最多{Math.Max(1, MaxCount)}张卡加盖印记【{Stamp.Name}】";
 }
 
 internal static class EgoActionHelpers

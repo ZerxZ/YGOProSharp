@@ -7,10 +7,51 @@ public sealed partial class EgoDuel
 {
     // ==================== 回合、阶段流转与协程挂起交互 ====================
 
+    private enum DrawStage { Begin, PreDraw, Draw, AfterDraw, Done }
+    private DrawStage _drawStage;
+    private bool _drewThisPhase;
+    private EgoChainContinuation? _phasePass;
     private bool _skipCurrentTurn;
+    private bool _manualShuffleUsed;
+    internal bool SummonCancelable { get; private set; }
     private bool _endAfterBattle;
+    private readonly int[] _turnsByPlayer = new int[2];
+
+    public int GetTurnCount(int player = -1) => player is 0 or 1 ? _turnsByPlayer[player] : TurnCount;
+
+    /// <summary>KCG 只推进当前玩家的计数，不进入下一回合，也不重置阶段效果。</summary>
+    public void MoveTurnCount()
+    {
+        ThrowIfDisposed();
+        if (!_started || IsEnded)
+            return;
+        TurnCount++;
+        _turnsByPlayer[TurnPlayer]++;
+        if (Options.Profile == EgoApiProfile.Kcg)
+            Messages.WriteMoveTurnCount(TurnPlayer);
+    }
 
     internal void SetPhaseSilent(DuelPhase phase) => CurrentPhase = phase;
+
+    private readonly int[] _completedSeats = new int[2];
+    private bool _openingTeamFinished;
+    private bool UsesTeamTurns => (Flags & EgoDuelFlags.TagNoSwap) != 0 && !Ruleset.IsRelayMode;
+
+    // KCG 按同队所有席位连续行动，开局队第一轮结束后才开放战斗阶段。
+    private void AdvanceTurn()
+    {
+        if (UsesTeamTurns)
+        {
+            _completedSeats[TurnPlayer] = (_completedSeats[TurnPlayer] + 1) % Players[TurnPlayer].PlayerCount;
+            if (_completedSeats[TurnPlayer] != 0)
+            {
+                BeginNewTurn(TurnPlayer);
+                return;
+            }
+            _openingTeamFinished = true;
+        }
+        BeginNewTurn(1 - TurnPlayer);
+    }
 
     private void BeginNewTurn(int player)
     {
@@ -26,8 +67,9 @@ public sealed partial class EgoDuel
         }
 
         TurnCount++;
+        _turnsByPlayer[player]++;
         TurnPlayer = player;
-        _pendulumSummonedThisTurn = false;
+        Array.Clear(_pendulumSummonedThisTurn);
         _endAfterBattle = false;
 
         EmitEvent(new EgoTurnStartedEvent(TurnCount, player));
@@ -48,6 +90,14 @@ public sealed partial class EgoDuel
             return;
         }
 
+        _drawStage = DrawStage.Begin;
+        if (Options.Profile == EgoApiProfile.Classic)
+            BeginDrawPhase();
+    }
+
+    private void BeginDrawPhase()
+    {
+        _drawStage = DrawStage.PreDraw;
         EnterPhase(DuelPhase.Draw);
     }
 
@@ -60,6 +110,8 @@ public sealed partial class EgoDuel
         }
 
         CurrentPhase = phase;
+        if (phase is DuelPhase.Main1 or DuelPhase.Main2)
+            _hintTiming[TurnPlayer] = 0;
         _phaseEventRaised = false;
         _handLimitCheckedThisEndPhase = false;
         if (phase == DuelPhase.End && IsPlayerAffectedByEffect(TurnPlayer, EgoEffectCode.SkipEp))
@@ -68,6 +120,7 @@ public sealed partial class EgoDuel
         if (phase == DuelPhase.BattleStart && (uint)TurnPlayer <= 1U)
             Players[TurnPlayer].BattlePhasesEnteredThisTurn++;
         HasPhaseActivity = false;
+        _manualShuffleUsed = false;
         EmitEvent(new EgoPhaseChangedEvent(phase));
 
         // 派发 EVENT_PHASE_START + PHASE_*（对齐 ygopro-core processor.cpp）
@@ -95,15 +148,84 @@ public sealed partial class EgoDuel
             Players[p].RemoveResetEffectsOnPhase(endedPhase, turnPlayer);
     }
 
+    private readonly Queue<Action> _reservedActions = [];
+    private bool _executingAction;
+
+    // 脚本要求的额外发动、规则特召必须等当前操作跑完，不能覆盖挂起的连锁或召唤。
+    private bool AdvanceAction()
+    {
+        _executingAction = true;
+        try
+        {
+            if (Chains.Advance() || AdvanceBattle())
+                return true;
+            if (_summonStage != SummonStage.None)
+            {
+                AdvanceSummon();
+                return true;
+            }
+            if (!_reservedActions.TryDequeue(out var action))
+                return false;
+            action();
+            return true;
+        }
+        finally
+        {
+            _executingAction = false;
+        }
+    }
+
+    private bool MustReserveAction =>
+        _executingAction || Chains.IsBusy || Interactions.HasActiveCoroutine || _summonStage != SummonStage.None;
+
+    private bool RunOrReserveAction(Action action)
+    {
+        if (IsEnded || _hasResponse || _promptAfterHint is not null ||
+            _pendingPrompt is not (null or EgoIdlePrompt or EgoBattlePrompt))
+            return false;
+        _reservedActions.Enqueue(action);
+        if (MustReserveAction)
+            return true;
+
+        // 同步调用时先收起空闲菜单，在新的交互点停下，或根据变更后的场面重建菜单。
+        EgoPendingPrompt? menu = _pendingPrompt;
+        _pendingPrompt = null;
+        for (int guard = 0; guard < 64 && !IsEnded && _pendingPrompt is null && _promptAfterHint is null; guard++)
+        {
+            if (AdvanceAction())
+                continue;
+            if (menu is EgoIdlePrompt)
+                PromptIdleCommands();
+            else if (menu is EgoBattlePrompt)
+                PromptBattleCommands();
+            break;
+        }
+        return true;
+    }
+
     private void AdvanceStateMachine()
     {
         if (_skipCurrentTurn)
         {
-            BeginNewTurn(1 - TurnPlayer);
+            AdvanceTurn();
             return;
         }
 
-        while (!IsEnded && _pendingPrompt is null)
+        if (AdvanceAction())
+            return;
+
+        if (_phasePass is { } pass)
+        {
+            _phasePass = null;
+            if (!OfferPhaseResponse(1 - TurnPlayer, pass))
+                FinishPhasePass();
+            return;
+        }
+
+        if (_drawStage == DrawStage.Begin)
+            BeginDrawPhase();
+
+        if (!IsEnded && _pendingPrompt is null)
         {
             AdjustSelfDestroy();
             if (IsEnded)
@@ -130,18 +252,28 @@ public sealed partial class EgoDuel
                         EnterPhase(Ruleset.GetPhaseAfterDraw());
                         break;
                     }
-                    if (!_phaseEventRaised)
+                    switch (_drawStage)
                     {
-                        _phaseEventRaised = true;
-                        EventBus.BeginActionStep();
-                        EventBus.Raise(EgoEffectCode.EventPreDraw, TurnPlayer, null, EgoReason.Rule);
-                        int drawCount = GetEffectiveTurnDrawCount(TurnPlayer);
-                        if (drawCount > 0)
-                            Draw(TurnPlayer, drawCount, EgoReason.Rule);
-                        if (!IsEnded)
-                            EventBus.Raise((EgoEffectCode)((uint)EgoEffectCode.EventPhase | (uint)DuelPhase.Draw), TurnPlayer, null, EgoReason.Rule);
-                        if (!IsEnded && EventBus.TryProcessPendingTriggers(EgoChainContinuation.IdleMainPhase))
+                        case DrawStage.PreDraw:
+                            _drawStage = DrawStage.Draw;
+                            EventBus.BeginActionStep();
+                            EventBus.Raise(EgoEffectCode.EventPreDraw, TurnPlayer, null, EgoReason.Rule);
+                            Hint(1, TurnPlayer, 27);
+                            if (!IsEnded)
+                                EventBus.TryProcessPendingTriggers(EgoChainContinuation.IdleMainPhase);
                             return;
+                        case DrawStage.Draw:
+                            _drawStage = DrawStage.AfterDraw;
+                            _drewThisPhase = Draw(TurnPlayer, GetEffectiveTurnDrawCount(TurnPlayer), EgoReason.Rule) > 0;
+                            return;
+                        case DrawStage.AfterDraw:
+                            _drawStage = DrawStage.Done;
+                            EventBus.Raise((EgoEffectCode)((uint)EgoEffectCode.EventPhase | (uint)DuelPhase.Draw), TurnPlayer, null, EgoReason.Rule);
+                            if (IsEnded || EventBus.TryProcessPendingTriggers(EgoChainContinuation.IdleMainPhase))
+                                return;
+                            if (_drewThisPhase && OfferPhaseResponse(TurnPlayer, EgoChainContinuation.AfterDraw))
+                                return;
+                            break;
                     }
                     if (!IsEnded)
                         EnterPhase(Ruleset.GetPhaseAfterDraw());
@@ -227,7 +359,7 @@ public sealed partial class EgoDuel
                     if (IsPlayerAffectedByEffect(TurnPlayer, EgoEffectCode.SkipEp) ||
                         IsPlayerAffectedByEffect(TurnPlayer, EgoEffectCode.CannotEp))
                     {
-                        BeginNewTurn(1 - TurnPlayer);
+                        AdvanceTurn();
                         return;
                     }
                     if (!_phaseEventRaised)
@@ -256,7 +388,7 @@ public sealed partial class EgoDuel
                             return;
                     }
                     if (!IsEnded)
-                        BeginNewTurn(1 - TurnPlayer);
+                        AdvanceTurn();
                     return;
 
                 default:
@@ -268,7 +400,8 @@ public sealed partial class EgoDuel
 
     internal bool CanPlayerEnterBattlePhase(int player)
     {
-        if (IsPlayerAffectedByEffect(player, EgoEffectCode.SkipBp) ||
+        if ((UsesTeamTurns && !_openingTeamFinished && TurnCount > 1) ||
+            IsPlayerAffectedByEffect(player, EgoEffectCode.SkipBp) ||
             IsPlayerAffectedByEffect(player, EgoEffectCode.CannotBp))
             return false;
         return Ruleset.CanEnterBattlePhase(TurnCount, CurrentPhase) ||
@@ -356,10 +489,8 @@ public sealed partial class EgoDuel
 
     private void PromptIdleCommands()
     {
+        SummonCancelable = false;
         EgoPlayerField self = Players[TurnPlayer];
-        bool canNormalSummonMore = CheckSummonedCount();
-        int freeMonsterZone = Zones.FindFirstFreeMonsterZone(TurnPlayer);
-        int monsterCount = self.GetMainMonsterCount();
 
         List<EgoCard> summonable = [];
         List<EgoCard> spSummonable = [];
@@ -372,13 +503,11 @@ public sealed partial class EgoDuel
         {
             if (card.IsMonster)
             {
-                if ((canNormalSummonMore || card.HasActiveEffect(EgoEffectCode.ExtraSummonCount)) &&
-                    CanNormalSummonMonster(TurnPlayer, card, freeMonsterZone, monsterCount))
+                if (CanNormalSummonOrSet(TurnPlayer, card, isSet: false))
                 {
                     summonable.Add(card);
                 }
-                if ((canNormalSummonMore || card.HasActiveEffect(EgoEffectCode.ExtraSetCount)) &&
-                    CanMonsterSet(TurnPlayer, card, freeMonsterZone, monsterCount))
+                if (CanNormalSummonOrSet(TurnPlayer, card, isSet: true))
                 {
                     mSetable.Add(card);
                 }
@@ -443,7 +572,8 @@ public sealed partial class EgoDuel
             activatable,
             CanEnterBattle: canEnterBattle,
             CanEnterEnd: canEnterEnd,
-            ActivatableSkills: activatableSkills);
+            ActivatableSkills: activatableSkills,
+            CanShuffle: !_manualShuffleUsed && Players[TurnPlayer].Hand.Count > 1);
 
         IssuePrompt(prompt);
     }
@@ -493,17 +623,27 @@ public sealed partial class EgoDuel
         int max,
         bool cancelable = false,
         string? message = null,
+        CancellationToken ct = default) =>
+        (await SelectCardsWithResultAsync(player, candidates, min, max, cancelable, message, ct)).Cards;
+
+    public async ValueTask<EgoCardsSelectedAnswer> SelectCardsWithResultAsync(
+        int player,
+        IReadOnlyList<EgoCard> candidates,
+        int min,
+        int max,
+        bool cancelable = false,
+        string? message = null,
         CancellationToken ct = default)
     {
         if (candidates.Count == 0 || max <= 0)
-            return [];
+            return new EgoCardsSelectedAnswer([]);
 
         int effectiveMin = Math.Clamp(min, 0, candidates.Count);
         int effectiveMax = Math.Clamp(max, effectiveMin, candidates.Count);
 
         EgoCardSelectPrompt prompt = new(player, candidates, effectiveMin, effectiveMax, cancelable, message);
         EgoInteractionAnswer answer = await Interactions.SuspendAsync(prompt, ct);
-        return answer is EgoCardsSelectedAnswer cards ? cards.Cards : [];
+        return answer as EgoCardsSelectedAnswer ?? new EgoCardsSelectedAnswer([], Canceled: true);
     }
 
     public async ValueTask<EgoCard?> SelectUnselectCardAsync(
@@ -519,8 +659,9 @@ public sealed partial class EgoDuel
         if ((selectCards.Count == 0 && unselectCards.Count == 0) || min > max)
             return null;
 
-        int c1 = Math.Min(byte.MaxValue, selectCards.Count);
-        int c2 = Math.Min(byte.MaxValue, unselectCards.Count);
+        int limit = Options.Profile == EgoApiProfile.Classic ? byte.MaxValue : int.MaxValue;
+        int c1 = Math.Min(limit, selectCards.Count);
+        int c2 = Math.Min(limit, unselectCards.Count);
         List<EgoCard> combined = new(c1 + c2);
         for (int i = 0; i < c1; i++)
             combined.Add(selectCards[i]);
@@ -540,16 +681,16 @@ public sealed partial class EgoDuel
             Message: null,
             UnselectCandidates: unselectBounded,
             Finishable: finishable,
-            DisplayMin: (byte)Math.Clamp(min, 0, byte.MaxValue),
-            DisplayMax: (byte)Math.Clamp(max, 0, byte.MaxValue));
+            DisplayMin: Math.Clamp(min, 0, limit),
+            DisplayMax: Math.Clamp(max, 0, limit));
 
         EgoInteractionAnswer answer = await Interactions.SuspendAsync(prompt, ct);
         return answer is EgoCardsSelectedAnswer { Cards.Count: > 0 } res ? res.Cards[0] : null;
     }
 
-    public async ValueTask<bool> SelectYesNoAsync(int player, string message, uint description = 0, CancellationToken ct = default)
+    public async ValueTask<bool> SelectYesNoAsync(int player, string message, ulong description = 0, CancellationToken ct = default, EgoCard? effectCard = null)
     {
-        EgoYesNoPrompt prompt = new(player, message, description);
+        EgoYesNoPrompt prompt = new(player, message, description, effectCard);
         EgoInteractionAnswer answer = await Interactions.SuspendAsync(prompt, ct);
         return answer is EgoYesNoAnswer yn && yn.Accepted;
     }
@@ -702,7 +843,10 @@ public sealed partial class EgoDuel
     private void HandlePendingResponse()
     {
         EgoPendingPrompt? prompt = _pendingPrompt;
-        if (_responseBytes is { Length: 0 })
+        bool modern = Options.Profile != EgoApiProfile.Classic;
+        if (_responseBytes is { Length: 0 } ||
+            (modern && _responseBytes is not null && prompt is not (EgoPlacePrompt or EgoTributePrompt or EgoCardSelectPrompt or EgoAttackTargetPrompt or EgoSortCardPrompt)
+             && _responseBytes.Length != sizeof(int)))
         {
             RejectAndRetry(prompt);
             return;
@@ -718,13 +862,20 @@ public sealed partial class EgoDuel
                 HandleBattlePromptResponse(battle);
                 break;
             case EgoChainPrompt chain:
-                Chains.HandleChainResponse(chain, _responseInt);
+                if (!TryHandlePhasePass(chain, _responseInt))
+                    Chains.HandleChainResponse(chain, _responseInt);
                 break;
             case EgoTributePrompt tribute:
                 HandleTributePromptResponse(tribute);
                 break;
             case EgoAttackTargetPrompt attackTarget:
                 Battle.HandleAttackTargetResponse(attackTarget, _responseBytes, _responseInt);
+                break;
+            case EgoAnnounceCardPrompt declaration:
+                HandleDeclarationResponse(declaration);
+                break;
+            case EgoSortCardPrompt sort:
+                HandleSortResponse(sort);
                 break;
             case EgoCardSelectPrompt selectCard:
                 HandleCoroutineCardSelectResponse(selectCard);
@@ -746,13 +897,15 @@ public sealed partial class EgoDuel
 
     private void HandleCoroutineCardSelectResponse(EgoCardSelectPrompt prompt)
     {
-        if ((prompt.Cancelable || prompt.Finishable) && _responseInt == -1)
+        if ((prompt.Cancelable || prompt.Finishable || (Options.Profile != EgoApiProfile.Classic && prompt.MinCount == 0)) && _responseInt == -1)
         {
-            ResumeCoroutine(new EgoCardsSelectedAnswer([]));
+            ResumeCoroutine(new EgoCardsSelectedAnswer([], Canceled: true));
             return;
         }
 
-        if (!EgoResponseDecoder.TrySelectCards(_responseBytes, _responseInt, prompt.Candidates, prompt.MinCount, prompt.MaxCount, out List<EgoCard> selected))
+        if (!EgoResponseDecoder.TrySelectCards(_responseBytes, _responseInt, prompt.Candidates, prompt.MinCount, prompt.MaxCount, out List<EgoCard> selected,
+                Options.Profile != EgoApiProfile.Classic, prompt.UnselectCandidates is not null) ||
+            prompt.ValidateSelection?.Invoke(selected) == false)
         {
             RejectAndRetry(prompt);
             return;
@@ -824,15 +977,18 @@ public sealed partial class EgoDuel
         switch ((EgoIdleCommand)rawCmd)
         {
             case EgoIdleCommand.Summon when (uint)idx < (uint)prompt.Summonable.Count:
+                SummonCancelable = true;
                 BeginNormalSummonOrSet(prompt.Summonable[idx], isSet: false, prompt);
                 break;
             case EgoIdleCommand.SpecialSummon when (uint)idx < (uint)prompt.SpSummonable.Count:
+                SummonCancelable = true;
                 ExecuteSpecialSummonProc(prompt.SpSummonable[idx], prompt);
                 break;
             case EgoIdleCommand.Reposition when (uint)idx < (uint)prompt.Reposable.Count:
                 ExecuteReposition(prompt.Reposable[idx]);
                 break;
             case EgoIdleCommand.MonsterSet when (uint)idx < (uint)prompt.MonsterSetable.Count:
+                SummonCancelable = true;
                 BeginNormalSummonOrSet(prompt.MonsterSetable[idx], isSet: true, prompt);
                 break;
             case EgoIdleCommand.SpellTrapSet when (uint)idx < (uint)prompt.SpellTrapSetable.Count:
@@ -841,11 +997,16 @@ public sealed partial class EgoDuel
             case EgoIdleCommand.Activate when (uint)idx < (uint)prompt.Activatable.Count:
                 Chains.BeginActivateEffect(prompt.Activatable[idx], TurnPlayer, EgoChainContinuation.IdleMainPhase, prompt);
                 break;
-            case EgoIdleCommand.ToBattlePhase when prompt.CanEnterBattle:
-                EnterPhase(DuelPhase.BattleStart);
+            case EgoIdleCommand.ShuffleHand when prompt.CanShuffle:
+                ShuffleHand(TurnPlayer);
+                _manualShuffleUsed = true;
                 break;
+            case EgoIdleCommand.ToBattlePhase when prompt.CanEnterBattle:
             case EgoIdleCommand.ToEndPhase when prompt.CanEnterEnd:
-                EnterPhase(DuelPhase.End);
+                Hint(1, 1 - TurnPlayer, 23);
+                _phaseAfterPass = (EgoIdleCommand)rawCmd == EgoIdleCommand.ToBattlePhase ? DuelPhase.BattleStart : DuelPhase.End;
+                _hintTiming[TurnPlayer] = EgoTiming.MainEnd;
+                _phasePass = EgoChainContinuation.MainEnd;
                 break;
             case EgoIdleCommand.ActivateSkill when prompt.ActivatableSkills is not null && (uint)idx < (uint)prompt.ActivatableSkills.Count:
                 ActivateSkill(TurnPlayer, prompt.ActivatableSkills[idx], prompt);
@@ -870,7 +1031,11 @@ public sealed partial class EgoDuel
             case EgoBattleCommand.ToMainPhase2 when prompt.CanEnterMain2:
             case EgoBattleCommand.ToEndPhase when prompt.CanEnterEnd:
                 _endAfterBattle = (EgoBattleCommand)rawCmd == EgoBattleCommand.ToEndPhase;
-                EnterPhase(DuelPhase.Battle);
+                Hint(1, 1 - TurnPlayer, 29);
+                Array.Clear(_hintTiming);
+                _hintTiming[TurnPlayer] = EgoTiming.BattleStepEnd;
+                _phaseAfterPass = DuelPhase.Battle;
+                _phasePass = EgoChainContinuation.BattleStepEnd;
                 break;
             default:
                 RejectAndRetry(prompt);

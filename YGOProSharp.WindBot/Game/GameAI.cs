@@ -649,10 +649,7 @@ namespace WindBot.Game
                     if (ShouldExecute(exec, card, ExecutorType.Activate, main.ActivableDescs[i]))
                     {
                         _dialogs.SendActivate(ResolveDialogCardName(card));
-                        int activateIndex = card.ActionActivateIndex.TryGetValue(main.ActivableDescs[i], out int idx)
-                            ? idx
-                            : card.ActionIndex[5];
-                        return new MainPhaseAction(MainPhaseAction.MainAction.Activate, activateIndex);
+                        return new MainPhaseAction(MainPhaseAction.MainAction.Activate, main.ActivationIndex(i));
                     }
                 }
                 foreach (ClientCard card in main.MonsterSetableCards)
@@ -719,11 +716,7 @@ namespace WindBot.Game
                 return new MainPhaseAction(MainPhaseAction.MainAction.ToBattlePhase);
             if (main.ActivableCards.Count > 0)
             {
-                ClientCard card = main.ActivableCards[0];
-                int activateIndex = card.ActionActivateIndex.TryGetValue(main.ActivableDescs[0], out int idx)
-                    ? idx
-                    : card.ActionIndex[5];
-                return new MainPhaseAction(MainPhaseAction.MainAction.Activate, activateIndex);
+                return new MainPhaseAction(MainPhaseAction.MainAction.Activate, main.ActivationIndex(0));
             }
             if (main.SummonableCards.Count > 0)
                 return new MainPhaseAction(MainPhaseAction.MainAction.Summon, main.SummonableCards[0].ActionIndex);

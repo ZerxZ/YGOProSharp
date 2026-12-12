@@ -116,52 +116,63 @@ public static class YGOProSharpServer
             throw;
         }
 
-        ReloadableCardRepository reloadableCards = new(initialRepository);
-
-        BanlistManager.Init(assets.BanlistPaths);
+        var banlists = LoadBanlists(assets);
         if (assets.BanlistPaths.Count == 0)
             logger.LogWarning("No banlist file (lflist.conf) found yet; starting with an empty banlist list.");
         else
-            logger.LogInformation("Loaded {BanlistCount} banlist(s) from {BanlistFileCount} file(s).", BanlistManager.Banlists.Count, assets.BanlistPaths.Count);
+            logger.LogInformation("Loaded {BanlistCount} banlist(s) from {BanlistFileCount} file(s).", banlists.Count, assets.BanlistPaths.Count);
 
-        PresetDeckPool presetDeckPool = options.PresetDeckPool ?? new PresetDeckPool();
-        if (assets.PresetDeckDirectories.Count > 0)
-        {
-            int deckCount = presetDeckPool.ReloadFromDirectories(assets.PresetDeckDirectories, reloadableCards);
-            logger.LogInformation("Loaded {PresetDeckCount} preset random deck(s).", deckCount);
-        }
+        // 保留宿主手工注入的池。磁盘池在独立实例上构造，最后一个目录移除后回到手工池。
+        options = options with { PresetDeckPool = options.PresetDeckPool ?? new PresetDeckPool() };
+        PresetDeckPool presetDeckPool = LoadPresetDecks(options, assets, initialRepository);
+        logger.LogInformation("Loaded {PresetDeckCount} preset random deck(s).", presetDeckPool.Count);
 
-        ReloadableScriptProvider reloadableScripts = new(BuildScriptProvider(options, assets, logger));
+        ServerOptions effectiveOptions = options with { PresetDeckPool = presetDeckPool };
+        ServerAssetCatalog catalog = new(initialRepository, BuildScriptProvider(options, assets, logger), banlists, effectiveOptions);
         try
         {
             runtime.Initialize(new OcgRuntimeOptions(
                 rootPath,
                 scriptDirectory,
                 databaseFile,
-                new SandboxOverlayCardDataProvider(new RepositoryCardDataProvider(reloadableCards)),
-                new SandboxOverlayScriptProvider(reloadableScripts)));
+                new SandboxOverlayCardDataProvider(new RepositoryCardDataProvider(catalog)),
+                new SandboxOverlayScriptProvider(catalog)));
             logger.LogInformation("Native OCG runtime initialized.");
         }
         catch (Exception ex)
         {
-            reloadableScripts.Dispose();
+            catalog.Dispose();
             logger.LogError(ex, "Failed to initialize native OCG runtime.");
             throw;
         }
 
-        ServerOptions effectiveOptions = options with { PresetDeckPool = presetDeckPool };
-        Func<ServerReloadResult> reloadCallback = () =>
-            ReloadServerAssets(effectiveOptions, cardDatabaseManager, reloadableCards, reloadableScripts, presetDeckPool, logger);
+        BanlistManager.Publish(banlists);
+        return new CoreServer(runtime.DuelFactory, catalog, effectiveOptions, catalog,
+            server => ReloadServerAssets(server, options, cardDatabaseManager, catalog, logger));
+    }
 
-        return new CoreServer(runtime.DuelFactory, reloadableCards, effectiveOptions, reloadableScripts, reloadCallback);
+    private static IReadOnlyList<Banlist> LoadBanlists(DiscoveredAssets assets)
+    {
+        List<Banlist> loaded = [];
+        foreach (string path in assets.BanlistPaths)
+            loaded.AddRange(BanlistManager.ParseText(File.ReadAllText(path)));
+        return loaded.AsReadOnly();
+    }
+
+    private static PresetDeckPool LoadPresetDecks(ServerOptions options, DiscoveredAssets assets, ICardRepository repository)
+    {
+        if (assets.PresetDeckDirectories.Count == 0)
+            return options.PresetDeckPool!;
+        PresetDeckPool pool = new();
+        pool.ReloadFromDirectories(assets.PresetDeckDirectories, repository);
+        return pool;
     }
 
     private static ServerReloadResult ReloadServerAssets(
+        CoreServer server,
         ServerOptions options,
         ICardDatabaseManager cardDatabaseManager,
-        ReloadableCardRepository reloadableCards,
-        ReloadableScriptProvider reloadableScripts,
-        PresetDeckPool presetDeckPool,
+        ServerAssetCatalog catalog,
         ILogger logger)
     {
         DiscoveredAssets assets = DiscoverAssets(options);
@@ -176,33 +187,35 @@ public static class YGOProSharpServer
             ? diskRepository
             : new CompositeCardRepository(options.AdditionalCardRepositories.Concat([diskRepository]));
 
-        long catalogVersion = reloadableCards.Reload(nextRepo);
-
-        BanlistManager.Init(assets.BanlistPaths);
-
-        IScriptProvider nextScripts = BuildScriptProvider(options, assets, logger);
-        long scriptVersion = reloadableScripts.Reload(nextScripts, disposePreviousImmediately: false);
-
-        if (assets.PresetDeckDirectories.Count > 0)
-            presetDeckPool.ReloadFromDirectories(assets.PresetDeckDirectories, reloadableCards);
+        // 所有磁盘读取、解析和卡组归类在候选快照上完成。任一环节失败都不发布新版本。
+        var banlists = LoadBanlists(assets);
+        PresetDeckPool presetDeckPool = LoadPresetDecks(options, assets, nextRepo);
+        ServerOptions effectiveOptions = options with { PresetDeckPool = presetDeckPool };
+        IScriptProvider nextScripts = BuildScriptProvider(options, assets);
+        long version = server.ExecuteSynchronized(() => catalog.Replace(nextRepo, nextScripts, banlists, effectiveOptions));
 
         logger.LogInformation(
             "Hot-reloaded server assets. CatalogVersion={CatalogVersion}, ScriptVersion={ScriptVersion}, Databases={DatabaseCount}, Banlists={BanlistCount}, PresetDecks={PresetDeckCount}.",
-            catalogVersion,
-            scriptVersion,
+            version,
+            version,
             assets.DatabasePaths.Count,
-            BanlistManager.Banlists.Count,
+            banlists.Count,
             presetDeckPool.Count);
 
         return new ServerReloadResult(
-            catalogVersion,
-            scriptVersion,
+            version,
+            version,
             assets.DatabasePaths.Count,
-            BanlistManager.Banlists.Count,
+            banlists.Count,
             presetDeckPool.Count);
     }
 
-    private static IScriptProvider BuildScriptProvider(ServerOptions options, DiscoveredAssets assets, ILogger logger)
+    private sealed class BorrowedScriptProvider(IScriptProvider provider) : IScriptProvider
+    {
+        public bool TryGetScript(string scriptName, out byte[] script) => provider.TryGetScript(scriptName, out script);
+    }
+
+    private static IScriptProvider BuildScriptProvider(ServerOptions options, DiscoveredAssets assets, ILogger? startupLogger = null)
     {
         List<IScriptProvider> providers = new();
 
@@ -210,32 +223,40 @@ public static class YGOProSharpServer
         for (int i = 0; i < options.AdditionalScriptProviders.Count; i++)
         {
             if (options.AdditionalScriptProviders[i] is not null)
-                providers.Add(options.AdditionalScriptProviders[i]);
+                providers.Add(new BorrowedScriptProvider(options.AdditionalScriptProviders[i]));
         }
 
         // 2. 分层目录：显式 ExtraScriptDirectories -> diy/script -> expansions/script -> 基础 script/
         if (assets.ScriptDirectories.Count > 0)
-            providers.Add(new FileScriptProvider(assets.ScriptDirectories));
+            providers.Add(new FileScriptProvider(assets.ScriptDirectories).LoadSnapshot());
 
         // 3. 压缩扩展包：.ypk / .zip（高优先级在前；使用内存拷贝打开以避免 Windows 下文件锁阻塞热重载更新）
-        for (int i = 0; i < assets.ScriptArchives.Count; i++)
+        try
         {
-            string archivePath = assets.ScriptArchives[i];
-            try
+            foreach (string archivePath in assets.ScriptArchives)
             {
-                providers.Add(new ZipArchiveScriptProvider(archivePath, copyToMemory: true));
+                try
+                {
+                    providers.Add(new ZipArchiveScriptProvider(archivePath, copyToMemory: true));
+                }
+                catch (Exception ex) when (startupLogger is not null)
+                {
+                    // 首次启动保留原有可选包容错；重载时拒绝发布缺包的新版本。
+                    startupLogger.LogWarning(ex, "Failed to open script archive {ArchivePath}; skipping.", archivePath);
+                }
             }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "Failed to open script archive {ArchivePath}; skipping.", archivePath);
-            }
+        }
+        catch
+        {
+            foreach (IDisposable owned in providers.OfType<IDisposable>())
+                owned.Dispose();
+            throw;
         }
 
         if (providers.Count == 1)
             return providers[0];
 
-        // 仅释放内部创建的 ZipArchiveScriptProvider，不错误释放调用方外部持有的 AdditionalScriptProviders。
-        return new CompositeScriptProvider(providers, disposeChildren: options.AdditionalScriptProviders.Count == 0);
+        return new CompositeScriptProvider(providers, disposeChildren: true);
     }
 
     private static DiscoveredAssets DiscoverAssets(ServerOptions options)

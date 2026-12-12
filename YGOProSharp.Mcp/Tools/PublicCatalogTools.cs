@@ -163,7 +163,7 @@ public sealed class PublicCatalogTools(McpRuntimeDependencies deps)
     [Description("查看当前服务器加载的禁限卡表列表。")]
     public ToolOutcome BanlistList()
     {
-        var list = BanlistManager.Banlists.Select(static (b, idx) => new
+        var list = deps.ServerHost.Server.Banlists.Select(static (b, idx) => new
         {
             index = idx,
             b.Name,

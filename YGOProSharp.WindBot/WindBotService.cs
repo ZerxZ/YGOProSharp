@@ -164,6 +164,12 @@ public sealed class WindBotService : IDisposable, IAsyncDisposable
         _ = Task.Run(async () =>
         {
             Exception capturedError = null;
+            // 网络层在 Tick 内通过事件报告断开，不一定抛出异常。
+            client.Disconnected += error =>
+            {
+                if (!session.Token.IsCancellationRequested)
+                    capturedError ??= error;
+            };
             try
             {
                 session.Token.ThrowIfCancellationRequested();
@@ -188,7 +194,7 @@ public sealed class WindBotService : IDisposable, IAsyncDisposable
                     catch (Exception ex)
                     {
                         Logger.WriteErrorLine("Tick Error: " + ex);
-                        capturedError = ex;
+                        capturedError ??= ex;
                     }
                 }
             }
@@ -197,7 +203,7 @@ public sealed class WindBotService : IDisposable, IAsyncDisposable
             }
             catch (Exception ex)
             {
-                capturedError = ex;
+                capturedError ??= ex;
                 Logger.WriteErrorLine("Run Error: " + ex);
             }
             finally
@@ -212,51 +218,8 @@ public sealed class WindBotService : IDisposable, IAsyncDisposable
 
     private async Task RunBotCoreAsync(WindBotInfo info, INetworkTransport transport, CancellationToken cancellationToken)
     {
-        ThrowIfDisposed();
-        ArgumentNullException.ThrowIfNull(info);
-        EnsureConfigured();
-
-#if !DEBUG
-        try
-        {
-#endif
-            using GameClient client = new GameClient(info, _options.CardRepository, transport);
-            client.Start();
-            Logger.DebugWriteLine(client.Username + " started.");
-            try
-            {
-                while (client.IsConnected && !cancellationToken.IsCancellationRequested)
-                {
-                    try
-                    {
-                        client.Tick();
-                        if (_options.TickDelayMilliseconds > 0)
-                            await Task.Delay(_options.TickDelayMilliseconds, cancellationToken).ConfigureAwait(false);
-                        else
-                            await Task.Yield();
-                    }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                    {
-                        break;
-                    }
-                    catch (Exception ex)
-                    {
-                        Logger.WriteErrorLine("Tick Error: " + ex);
-                    }
-                }
-            }
-            finally
-            {
-                client.Dispose();
-                Logger.DebugWriteLine(client.Username + " end.");
-            }
-#if !DEBUG
-        }
-        catch (Exception ex)
-        {
-            Logger.WriteErrorLine("Run Error: " + ex);
-        }
-#endif
+        await using var session = StartBotCore(info, transport, cancellationToken);
+        await session.WaitForCompletionAsync(throwOnError: true).ConfigureAwait(false);
     }
 
     private void EnsureConfigured(bool force = false)

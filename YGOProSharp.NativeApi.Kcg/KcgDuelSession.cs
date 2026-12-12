@@ -279,7 +279,15 @@ public sealed unsafe class KcgDuelSession : IDisposable
         KcgQueryInfo copy = info;
         uint length = 0;
         byte* ptr = KcgOcgImports.DuelQuery(_handle, &length, &copy);
-        return CopyNativeBuffer(ptr, length);
+        if (length != 0 || info.Location != (KcgLocation.MZone | KcgLocation.Overlay)
+            && info.Location != (KcgLocation.SZone | KcgLocation.Overlay))
+            return CopyNativeBuffer(ptr, length);
+
+        // 兼容旧版素材查询。新库支持时始终优先使用原生结果。
+        copy.Location &= ~KcgLocation.Overlay;
+        copy.Flags = KcgQueryFlags.OverlayCard;
+        copy.OverlaySequence = 0;
+        return OverlayQuery.FromHost(QueryCard(copy), info.OverlaySequence, (uint)info.Flags);
     }
 
     public byte[] QueryLocation(in KcgQueryInfo info)

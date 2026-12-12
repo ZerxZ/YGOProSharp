@@ -163,13 +163,7 @@ public sealed class ChatCommandAddon : AddonBase
 
         RegisterCommand("banlists", "列出已加载的禁限表编号与名称", ctx =>
         {
-            if (BanlistManager.Banlists.Count == 0)
-            {
-                ctx.Reply("[Banlists] 当前未加载任何禁限表。");
-                return;
-            }
-
-            List<Banlist> banlists = BanlistManager.Banlists;
+            var banlists = ctx.Game.Server.Banlists;
             if (banlists.Count == 0)
             {
                 ctx.Reply("[Banlists] 当前未加载任何禁限表。");
@@ -435,7 +429,7 @@ public sealed class ChatCommandAddon : AddonBase
                 return;
             }
 
-            List<Banlist> banlists = BanlistManager.Banlists;
+            var banlists = ctx.Game.Server.Banlists;
             Banlist? target = null;
             if (int.TryParse(arg, NumberStyles.Integer, CultureInfo.InvariantCulture, out int idx) &&
                 idx >= 1 && idx <= banlists.Count)
@@ -444,7 +438,7 @@ public sealed class ChatCommandAddon : AddonBase
             }
             else
             {
-                target = BanlistManager.FindByName(arg)
+                target = banlists.FirstOrDefault(b => b.Name.Equals(arg, StringComparison.OrdinalIgnoreCase))
                     ?? banlists.FirstOrDefault(b => b.Name.Contains(arg, StringComparison.OrdinalIgnoreCase));
             }
 

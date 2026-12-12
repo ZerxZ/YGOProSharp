@@ -18,7 +18,10 @@ public sealed partial class AgentDuelSession
     public async Task<AgentActionResult> ExecuteBatchStepsAsync(
         IReadOnlyList<AgentBatchStep> steps,
         AgentObservationDetail detail = AgentObservationDetail.Standard,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        long? expectedPromptId = null,
+        string? chatMessage = null,
+        string? thoughtSummary = null)
     {
         if (steps is null || steps.Count == 0)
         {
@@ -47,6 +50,10 @@ public sealed partial class AgentDuelSession
 
                 AgentPendingPrompt p = _pendingPrompt.PublicPrompt;
                 promptId = p.PromptId;
+
+                if (sIdx == 0 && expectedPromptId.HasValue && expectedPromptId.Value != promptId)
+                    return BuildActionResultLocked(false, $"批次首步询问已过期（期望 {expectedPromptId}，当前 {promptId}）。",
+                        null, detail, false, 0, "stale_prompt");
 
                 if (!string.IsNullOrWhiteSpace(step.PromptType) &&
                     !string.Equals(p.PromptType, step.PromptType.Trim(), StringComparison.OrdinalIgnoreCase))
@@ -92,15 +99,15 @@ public sealed partial class AgentDuelSession
                 matchedIdx,
                 null,
                 promptId,
-                null,
-                null,
+                sIdx == 0 ? thoughtSummary : null,
+                sIdx == 0 ? chatMessage : null,
                 AgentObservationDetail.None,
                 waitSettleMs: 900,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken, advanceCursor: false).ConfigureAwait(false);
 
             if (!stepRes.Success)
             {
-                stopReason = $"step_{sIdx}_rejected:{stepRes.Message}";
+                stopReason = stepRes.StopReason == "stale_prompt" ? "stale_prompt" : $"step_{sIdx}_rejected:{stepRes.Message}";
                 break;
             }
 
@@ -161,13 +168,10 @@ public sealed partial class AgentDuelSession
                 AgentPendingPrompt p = _pendingPrompt.PublicPrompt;
                 promptId = p.PromptId;
 
-                if (p.Choices.Count == 1 && p.MinSelect <= 1 && p.MaxSelect <= 1)
+                // 单选也可能是换备确认等必须由玩家决定的询问。策略只执行明确允许的动作。
+                if (mode is "pass_chains" or "simple_beatdown" && p.PromptType == "select_chain" && p.CanCancel)
                 {
-                    pickSingle = 0;
-                }
-                else if (p.PromptType == "select_chain" && p.CanCancel)
-                {
-                    pickSingle = 0; // Pass
+                    pickSingle = p.Choices.FirstOrDefault(static c => c.Kind == "pass_chain")?.ActionIndex;
                 }
                 else if (mode == "simple_beatdown")
                 {
@@ -225,7 +229,7 @@ public sealed partial class AgentDuelSession
                 null,
                 AgentObservationDetail.None,
                 waitSettleMs: 900,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken, advanceCursor: false).ConfigureAwait(false);
 
             if (!stepRes.Success)
             {

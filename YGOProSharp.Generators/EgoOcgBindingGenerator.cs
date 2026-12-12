@@ -20,6 +20,7 @@ namespace YGOProSharp.Generators;
 [Generator(LanguageNames.CSharp)]
 public sealed class EgoOcgBindingGenerator : IIncrementalGenerator
 {
+    private const int AllLuaTargets = 0b1111; // EgoLuaApiCompat.All
     private const string BridgeAttrName = "YGOProSharp.EgoOcg.Scripting.GenerateEgoLuaBindingsAttribute";
     private const string MethodAttrName = "YGOProSharp.EgoOcg.Scripting.EgoLuaMethodAttribute";
     private const string BuiltInScriptAttrName = "YGOProSharp.EgoOcg.Scripting.EgoBuiltInCardScriptAttribute";
@@ -302,7 +303,7 @@ public sealed class EgoOcgBindingGenerator : IIncrementalGenerator
                 continue;
 
             string summary = string.Empty;
-            int compatFlags = 7; // EgoLuaApiCompat.All
+            int compatFlags = AllLuaTargets;
             bool isInstanceMethod = library is "Card" or "Effect" or "Group";
 
             foreach (KeyValuePair<string, TypedConstant> named in attr.NamedArguments)
@@ -378,7 +379,7 @@ public sealed class EgoOcgBindingGenerator : IIncrementalGenerator
 
         string groupName = groupAttr.ConstructorArguments[0].Value as string ?? enumSymbol.Name;
         string prefix = groupAttr.ConstructorArguments[1].Value as string ?? string.Empty;
-        int defaultCompat = 7;
+        int defaultCompat = AllLuaTargets;
         bool useUpperSnake = true;
 
         foreach (KeyValuePair<string, TypedConstant> named in groupAttr.NamedArguments)
@@ -464,7 +465,7 @@ public sealed class EgoOcgBindingGenerator : IIncrementalGenerator
 
             string groupName = attr.ConstructorArguments[1].Value as string ?? enumSym.Name;
             string prefix = attr.ConstructorArguments[2].Value as string ?? string.Empty;
-            int defaultCompat = 7;
+            int defaultCompat = AllLuaTargets;
             bool useUpperSnake = true;
             foreach (KeyValuePair<string, TypedConstant> named in attr.NamedArguments)
             {
@@ -682,8 +683,11 @@ public sealed class EgoOcgBindingGenerator : IIncrementalGenerator
         string argName = "arg" + index;
         string fallback = p.HasDefault ? p.DefaultExpr : $"default({p.CSharpType})!";
         sb.Append("                            ")
-          .Append(p.CSharpType).Append(' ').Append(argName).Append(" = args.Length > ").Append(index)
-          .Append(" ? ");
+          .Append(p.CSharpType).Append(' ').Append(argName).Append(" = args.Length > ").Append(index);
+        // 数字和枚举的可选参数允许显式 nil 占位。布尔仍按 Lua 真值规则处理，引用类型保留 null。
+        if (p.HasDefault && (p.IsEnum || p.LuaType is "integer" or "number"))
+            sb.Append(" && args[").Append(index).Append("] is not null");
+        sb.Append(" ? ");
 
         if (p.IsEnum)
             sb.Append('(').Append(p.CSharpType).Append(")ConvertArg<").Append(p.EnumUnderlying).Append(">(args[").Append(index).Append("])");

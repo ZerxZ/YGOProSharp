@@ -10,6 +10,8 @@ namespace YGOProSharp.EgoOcg.Scripting;
 /// </summary>
 public static class EgoLuaApiGenerator
 {
+    internal const EgoLuaApiCompat KcgMask = EgoLuaApiCompat.Kcg | EgoLuaApiCompat.Edo;
+
     private static readonly HashSet<string> LuaReservedKeywords = new(StringComparer.Ordinal)
     {
         "and", "break", "do", "else", "elseif", "end", "false", "for", "function",
@@ -31,7 +33,8 @@ public static class EgoLuaApiGenerator
         {
             EgoLuaApiTarget.YgoCompat => "YGOPro (Fluorohydride/ygopro-core) Compatible Lua API",
             EgoLuaApiTarget.EdoCompat => "EDOPro (edo9300/ygopro-core) Compatible Lua API",
-            _ => "EgoOcg Unified (YGO + EDO + EGO) Lua / EraScript API"
+            EgoLuaApiTarget.KcgCompat => "KCG (knight00/ocgcore-KCG) Compatible Lua API",
+            _ => "EgoOcg Unified (YGO + EDO + KCG + EGO) Lua / EraScript API"
         };
 
         sb.AppendLine("---@meta");
@@ -105,8 +108,8 @@ public static class EgoLuaApiGenerator
         sb.AppendLine();
         sb.AppendLine($"> 本文档由 Roslyn 源代码生成器与 `EgoLuaApiGenerator` 自动汇总，涵盖 {all.Count} 个方法与 {EgoLuaConstantCatalog.All.Count} 个引擎常量。");
         sb.AppendLine();
-        sb.AppendLine("| 库 | Lua / EraScript API | 签名 | YGO OCG | EDO OCG | EgoOcg | 说明 |");
-        sb.AppendLine("|---|---|---|---|---|---|---|");
+        sb.AppendLine("| 库 | Lua / EraScript API | 签名 | YGO OCG | EDO OCG | KCG | EgoOcg | 说明 |");
+        sb.AppendLine("|---|---|---|---|---|---|---|---|");
 
         foreach (EgoLuaMethodSpec m in all)
         {
@@ -115,10 +118,11 @@ public static class EgoLuaApiGenerator
             char sep = m.IsInstanceMethod ? ':' : '.';
             string ygo = (m.Compat & EgoLuaApiCompat.Ygo) != 0 ? "✓" : "-";
             string edo = (m.Compat & EgoLuaApiCompat.Edo) != 0 ? "✓" : "-";
+            string kcg = (m.Compat & KcgMask) != 0 ? "✓" : "-";
             string ego = (m.Compat & EgoLuaApiCompat.Ego) != 0 ? "✓" : "-";
             sb.Append("| `").Append(m.Library).Append("` | `").Append(m.Library).Append(sep).Append(m.LuaName)
               .Append("` | `(").Append(paramSig).Append(") -> ").Append(m.ReturnLuaType)
-              .Append("` | ").Append(ygo).Append(" | ").Append(edo).Append(" | ").Append(ego)
+              .Append("` | ").Append(ygo).Append(" | ").Append(edo).Append(" | ").Append(kcg).Append(" | ").Append(ego)
               .Append(" | ").Append(m.Summary).AppendLine(" |");
         }
 
@@ -135,6 +139,7 @@ public static class EgoLuaApiGenerator
         File.WriteAllText(Path.Combine(outputDirectory, "ego-ocg.d.lua"), GenerateLuaLsDeclarations(EgoLuaApiTarget.EgoUnified), Encoding.UTF8);
         File.WriteAllText(Path.Combine(outputDirectory, "ygopro-ocg.d.lua"), GenerateLuaLsDeclarations(EgoLuaApiTarget.YgoCompat), Encoding.UTF8);
         File.WriteAllText(Path.Combine(outputDirectory, "edopro-ocg.d.lua"), GenerateLuaLsDeclarations(EgoLuaApiTarget.EdoCompat), Encoding.UTF8);
+        File.WriteAllText(Path.Combine(outputDirectory, "kcg-ocg.d.lua"), GenerateLuaLsDeclarations(EgoLuaApiTarget.KcgCompat), Encoding.UTF8);
         File.WriteAllText(Path.Combine(outputDirectory, "API-COVERAGE.md"), GenerateApiCoverageMarkdown(), Encoding.UTF8);
 
         // 新一代 EgoScript v2 声明隔离在 ego/ 子目录，与旧版 YGO/EDO 声明清晰分层
@@ -148,14 +153,16 @@ public static class EgoLuaApiGenerator
         {
             EgoLuaApiTarget.YgoCompat => all.Where(static m => (m.Compat & EgoLuaApiCompat.Ygo) != 0).ToArray(),
             EgoLuaApiTarget.EdoCompat => all.Where(static m => (m.Compat & EgoLuaApiCompat.Edo) != 0).ToArray(),
+            EgoLuaApiTarget.KcgCompat => all.Where(static m => (m.Compat & KcgMask) != 0).ToArray(),
             _ => all
         };
 
     private static string FormatCompatTag(EgoLuaApiCompat compat)
     {
-        List<string> tags = new(3);
+        List<string> tags = new(4);
         if ((compat & EgoLuaApiCompat.Ygo) != 0) tags.Add("YGO");
         if ((compat & EgoLuaApiCompat.Edo) != 0) tags.Add("EDO");
+        if ((compat & KcgMask) != 0) tags.Add("KCG");
         if ((compat & EgoLuaApiCompat.Ego) != 0) tags.Add("EGO");
         return string.Join("|", tags);
     }
@@ -168,8 +175,11 @@ public static class EgoLuaApiGenerator
             foreach (EgoLuaConstantSpec spec in group)
             {
                 sb.AppendLine("---@type integer");
+                ulong value = spec.GroupName == "DeclareOpcode"
+                    ? EgoDeclaration.WireValue(spec.Value, target is EgoLuaApiTarget.EdoCompat or EgoLuaApiTarget.KcgCompat)
+                    : spec.Value;
                 sb.Append(spec.LuaName).Append(" = 0x")
-                  .Append(spec.Value.ToString("X", CultureInfo.InvariantCulture))
+                  .Append(value.ToString("X", CultureInfo.InvariantCulture))
                   .AppendLine();
             }
             sb.AppendLine();

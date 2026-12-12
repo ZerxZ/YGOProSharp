@@ -31,8 +31,15 @@ namespace YGOProSharp.Server
         public string SeatOrigin { get; set; } = "human";
         public string? RemoteAddress => _client.RemoteIPAddress?.ToString();
         private readonly CoreServer? _server;
-        private YGOClient _client;
+        private readonly YGOClient _client;
         private readonly ILogger<Player> _logger;
+        private bool _leftRoom;
+        private const int MaxQueuedPackets = 4096;
+        internal static readonly TimeSpan SendDrainTimeout = TimeSpan.FromSeconds(5);
+        private readonly Queue<byte[]> _outgoing = new();
+        private bool _sending;
+        private bool _closed;
+        private TaskCompletionSource? _drained;
 
         public Player(Game game, YGOClient client)
             : this(game, client, server: null)
@@ -60,16 +67,107 @@ namespace YGOProSharp.Server
 
         public void Send(BinaryWriter packet)
         {
-            _client.Send(packet);
+            // 广播方会复用或释放 writer，入队时即固定本连接的内容。
+            bool overflow;
+            lock (_outgoing)
+            {
+                if (_closed || _drained is not null)
+                    return;
+                overflow = _outgoing.Count >= MaxQueuedPackets;
+                if (!overflow)
+                {
+                    _outgoing.Enqueue(((MemoryStream)packet.BaseStream).ToArray());
+                    if (_sending)
+                        return;
+                    _sending = true;
+                }
+            }
+            if (overflow)
+                Disconnect(new IOException("Player send queue is full."));
+            else
+                _ = SendQueuedAsync();
         }
 
-        public void Disconnect()
+        private async Task SendQueuedAsync()
         {
-            _client.Close();
+            try
+            {
+                while (true)
+                {
+                    byte[]? packet;
+                    lock (_outgoing)
+                    {
+                        if (!_outgoing.TryDequeue(out packet))
+                        {
+                            _sending = false;
+                            _drained?.TrySetResult();
+                            return;
+                        }
+                    }
+                    await _client.SendAsync(packet).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex)
+            {
+                Disconnect(ex);
+            }
+        }
+
+        public void Disconnect() => Disconnect(null);
+
+        private void Disconnect(Exception? error)
+        {
+            if (CloseQueue())
+                _client.Close(error);
+        }
+
+        private bool CloseQueue()
+        {
+            lock (_outgoing)
+            {
+                if (_closed)
+                    return false;
+                _closed = true;
+                _outgoing.Clear();
+                _drained?.TrySetResult();
+                return true;
+            }
+        }
+
+        // 正常终局仅等待该玩家的最后一批消息，不阻塞其他连接或房间的 Tick。
+        internal async Task DisconnectAfterFlushAsync(TimeSpan timeout)
+        {
+            TryLeaveRoom();
+            Task pending;
+            lock (_outgoing)
+            {
+                if (_closed || _drained is not null)
+                    return;
+                _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                pending = _sending ? _drained.Task : Task.CompletedTask;
+            }
+            try
+            {
+                await pending.WaitAsync(timeout).ConfigureAwait(false);
+                Disconnect();
+            }
+            catch (TimeoutException ex)
+            {
+                Disconnect(ex);
+            }
+        }
+
+        internal bool TryLeaveRoom()
+        {
+            if (_leftRoom)
+                return false;
+            _leftRoom = true;
+            return true;
         }
 
         public void OnDisconnected()
         {
+            CloseQueue();
             _logger.LogInformation("Player {PlayerName} disconnected. Authenticated={Authenticated}, Type={PlayerType}.", Name, IsAuthentified, Type);
             if (IsAuthentified && Game is not null)
                 Game.RemovePlayer(this);
@@ -94,6 +192,9 @@ namespace YGOProSharp.Server
 
         public void Parse(ReadOnlySpan<byte> packet)
         {
+            // 断开事件在下一轮 Update 才到达，离场前排队的请求不再属于当前座位。
+            if (_leftRoom || (IsAuthentified && Game.State == GameState.End))
+                return;
             try
             {
                 PacketReader reader = new(packet);
@@ -211,7 +312,7 @@ namespace YGOProSharp.Server
                 Game? target = _server.ResolveGameForCreate(this, hostInfo, hostName, password);
                 if (target is null)
                 {
-                    Disconnect();
+                    _ = DisconnectAfterFlushAsync(SendDrainTimeout);
                     return;
                 }
                 Game = target;
@@ -248,7 +349,8 @@ namespace YGOProSharp.Server
                 Game? target = _server.ResolveGameForJoin(this, password);
                 if (target is null)
                 {
-                    Disconnect();
+                    // 特殊会话（例如直接下载录像）以已排队的最后一个包结束。
+                    _ = DisconnectAfterFlushAsync(SendDrainTimeout);
                     return;
                 }
                 Game = target;

@@ -5,6 +5,7 @@ export interface EditableDiyCard {
   ot: number;
   alias: number;
   setcodeHex: string;
+  categoryHex: string;
   type: number;
   level: number;
   lScale: number;
@@ -239,18 +240,29 @@ export function countLinkArrows(mask: number): number {
   return count;
 }
 
-export function unpackSetcodes(hexStr: string | undefined | null): [string, string, string, string] {
-  const cleaned = String(hexStr || '0')
-    .trim()
-    .replace(/^0x/i, '');
-  let val = 0n;
-  try {
-    if (cleaned && /^[0-9a-fA-F]+$/.test(cleaned)) {
-      val = BigInt('0x' + cleaned);
-    }
-  } catch {
-    val = 0n;
+export function normalizeMaskHex(hex: string): string {
+  const digits = hex.trim().replace(/^0x/i, '');
+  if (!/^[0-9a-f]{1,16}$/i.test(digits)) throw new Error('系列码和效果分类须为 1 至 16 位十六进制数。');
+  return '0x' + BigInt('0x' + digits).toString(16);
+}
+
+// 旧接口只有 long。JSON.parse 已舍入的数字无法恢复，禁止拿近似值覆盖卡库。
+export function readMaskHex(hex: unknown, legacy: unknown): string {
+  if (hex != null) {
+    if (typeof hex !== 'string') throw new Error('位字段应使用十六进制字符串。');
+    return normalizeMaskHex(hex);
   }
+  if (legacy == null) return '0x0';
+  if ((typeof legacy === 'number' && Number.isSafeInteger(legacy)) ||
+      (typeof legacy === 'string' && /^-?\d{1,19}$/.test(legacy))) {
+    const value = BigInt(legacy);
+    if (BigInt.asIntN(64, value) === value) return '0x' + BigInt.asUintN(64, value).toString(16);
+  }
+  throw new Error('无法无损读取系列码或效果分类，请更新服务端后重新打开卡片。');
+}
+
+export function unpackSetcodes(hexStr: string): [string, string, string, string] {
+  const val = BigInt(normalizeMaskHex(hexStr));
   const slots: [string, string, string, string] = ['', '', '', ''];
   for (let i = 0; i < 4; i++) {
     const part = Number((val >> BigInt(i * 16)) & 0xffffn);
@@ -261,17 +273,13 @@ export function unpackSetcodes(hexStr: string | undefined | null): [string, stri
 
 export function packSetcodes(slots: readonly string[]): string {
   let acc = 0n;
-  let shift = 0n;
+  if (slots.length > 4) throw new Error('系列字段最多有 4 个槽位。');
   for (let i = 0; i < 4; i++) {
-    const raw = String(slots[i] || '')
-      .trim()
-      .replace(/^0x/i, '');
-    if (!raw || !/^[0-9a-fA-F]{1,4}$/.test(raw)) continue;
-    const part = BigInt('0x' + raw) & 0xffffn;
-    if (part > 0n) {
-      acc |= part << shift;
-      shift += 16n;
-    }
+    const slot = (slots[i] ?? '').trim();
+    if (!slot) continue;
+    const raw = slot.replace(/^0x/i, '');
+    if (!/^[0-9a-f]{1,4}$/i.test(raw)) throw new Error('每个系列槽仅接受 1 至 4 位十六进制数。');
+    acc |= BigInt('0x' + raw) << BigInt(i * 16);
   }
   return '0x' + acc.toString(16);
 }

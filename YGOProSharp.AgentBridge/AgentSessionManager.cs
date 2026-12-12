@@ -59,9 +59,12 @@ public sealed class AgentSessionManager : IDisposable
             return (false, $"当前 AI Token 仅被授权进入房间 [{string.Join(", ", allowedRooms)}]，禁止进入 '{targetRoom}'。", null);
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         AgentDuelSession session;
         lock (_createGate)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            cancellationToken.ThrowIfCancellationRequested();
             PruneDeadSessionsForToken(ownerTokenId);
             int activeCount = _sessions.Values.Count(s => s.OwnerTokenId == ownerTokenId && s.IsConnected && !s.IsEnded);
             int cap = Math.Max(1, maxSessions);
@@ -72,32 +75,50 @@ public sealed class AgentSessionManager : IDisposable
 
             string sessionId = $"duel_{Guid.NewGuid():N}"[..17];
             INetworkTransport transport = _transportFactory();
-            session = new AgentDuelSession(
-                sessionId,
-                ownerTokenId,
-                playerName,
-                targetRoom,
-                joinSpec,
-                transport,
-                _cardRepositoryProvider,
-                _clientVersion,
-                joinAsObserver);
+            try
+            {
+                session = new AgentDuelSession(
+                    sessionId,
+                    ownerTokenId,
+                    playerName,
+                    targetRoom,
+                    joinSpec,
+                    transport,
+                    _cardRepositoryProvider,
+                    _clientVersion,
+                    joinAsObserver);
+            }
+            catch
+            {
+                transport.Dispose();
+                throw;
+            }
             session.ThoughtEmitted += HandleSessionThought;
             _sessions[sessionId] = session;
         }
 
-        bool joined = await session.WaitUntilJoinedAsync(TimeSpan.FromSeconds(4), cancellationToken).ConfigureAwait(false);
-        if (!joined)
+        bool handedOff = false;
+        try
         {
-            string? reason = session.LastError;
-            CloseOwnedSession(ownerTokenId, session.SessionId);
-            string detail = string.IsNullOrWhiteSpace(reason)
-                ? "可能房间已满、已开局、处于维护模式或被封禁"
-                : reason;
-            return (false, $"加入房间 '{targetRoom}' 失败：{detail}。", null);
-        }
+            bool joined = await session.WaitUntilJoinedAsync(TimeSpan.FromSeconds(4), cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!joined)
+            {
+                string? reason = session.LastError;
+                string detail = string.IsNullOrWhiteSpace(reason)
+                    ? "可能房间已满、已开局、处于维护模式或被封禁"
+                    : reason;
+                return (false, $"加入房间 '{targetRoom}' 失败：{detail}。", null);
+            }
 
-        return (true, $"已成功加入房间 '{targetRoom}'（sessionId={session.SessionId}）。", session);
+            handedOff = true;
+            return (true, $"已成功加入房间 '{targetRoom}'（sessionId={session.SessionId}）。", session);
+        }
+        finally
+        {
+            if (!handedOff)
+                CloseOwnedSession(ownerTokenId, session.SessionId);
+        }
     }
 
     public (bool Ok, string ErrorMessage, AgentDuelSession? Session) TryGetOwnedSession(Guid callerTokenId, string? sessionId)
@@ -204,9 +225,12 @@ public sealed class AgentSessionManager : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
-            return;
-        _disposed = true;
+        lock (_createGate)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+        }
 
         foreach ((string key, _) in _sessions.ToArray())
         {

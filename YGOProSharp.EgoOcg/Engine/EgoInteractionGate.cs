@@ -7,7 +7,9 @@ namespace YGOProSharp.EgoOcg.Engine;
 /// 脚本协程挂起响应载荷（强类型判别联合）。
 /// </summary>
 public abstract record EgoInteractionAnswer;
-public sealed record EgoCardsSelectedAnswer(IReadOnlyList<EgoCard> Cards) : EgoInteractionAnswer;
+internal sealed record EgoDeclaredCardAnswer(uint Code) : EgoInteractionAnswer;
+internal sealed record EgoSortedCardsAnswer(byte[]? Ranks) : EgoInteractionAnswer;
+public sealed record EgoCardsSelectedAnswer(IReadOnlyList<EgoCard> Cards, bool Canceled = false) : EgoInteractionAnswer;
 public sealed record EgoYesNoAnswer(bool Accepted) : EgoInteractionAnswer;
 public sealed record EgoOptionSelectedAnswer(int SelectedIndex) : EgoInteractionAnswer;
 public sealed record EgoPositionSelectedAnswer(CardPosition Position) : EgoInteractionAnswer;
@@ -132,6 +134,8 @@ internal sealed class EgoInteractionGate
 
     private static EgoInteractionAnswer CreateImmediateFallbackAnswer(EgoPendingPrompt prompt) => prompt switch
     {
+        EgoAnnounceCardPrompt => new EgoDeclaredCardAnswer(0),
+        EgoSortCardPrompt => new EgoSortedCardsAnswer(null),
         EgoCardSelectPrompt { UnselectCandidates: { } unselect } cs =>
             (cs.Candidates.Count - unselect.Count) > 0
                 ? new EgoCardsSelectedAnswer([cs.Candidates[0]])

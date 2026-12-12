@@ -1,0 +1,106 @@
+name: Verify YGOProSharp
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  managed:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 全新检出并独立构建 NLua
+        run: dotnet build YGOProSharp.slnx -c Release --no-incremental -p:EnableLocalEraScript=false
+      - name: 行为回归与可选资源报告
+        run: dotnet run --project YGOProSharp.Tests -c Release --no-build -p:EnableLocalEraScript=false
+      - name: 三套 NuGet 产物分别从空缓存还原、发布与建局
+        run: node .github/scripts/check-native-packages.mjs
+
+  native:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/checkout@v4
+        with:
+          repository: Fluorohydride/ygopro-core
+          ref: 6a56aa0cbda66ea393d4cbfce9d0f469808b13cc
+          path: YGOProSharp.Native/ygopro-core
+      - uses: actions/checkout@v4
+        with:
+          repository: edo9300/ygopro-core
+          ref: e7f3e9b461c09c1aca63a291883bb33ac21d6f58
+          path: YGOProSharp.Native.Edo/ygopro-core
+      - uses: actions/checkout@v4
+        with:
+          repository: knight00/ocgcore-KCG
+          ref: f00e58c2efa53e79180fb90a03aa278a9beb0446
+          path: YGOProSharp.Native.Kcg/ocgcore-KCG
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+      - name: 记录对照源码版本和仓库内运行库摘要
+        run: |
+          git rev-parse HEAD
+          git -C YGOProSharp.Native/ygopro-core rev-parse HEAD
+          git -C YGOProSharp.Native.Edo/ygopro-core rev-parse HEAD
+          git -C YGOProSharp.Native.Kcg/ocgcore-KCG rev-parse HEAD
+          Get-FileHash YGOProSharp.Native*/lib/win-x64/*.dll
+      - name: 从固定源码构建 EDO
+        working-directory: YGOProSharp.Native.Edo
+        run: |
+          xmake f -p windows -a x64 -m release -y
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          xmake build ocgcore_edo
+      - name: 从固定源码构建 KCG
+        working-directory: YGOProSharp.Native.Kcg
+        run: |
+          xmake f -p windows -a x64 -m release -y
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          xmake build ocgcore_kcg
+      - name: 比较源码声明、NLua 注册表与真实对局响应
+        env:
+          YGO_REQUIRE_OVERLAY_FIELDS: '1'
+        run: |
+          Get-FileHash YGOProSharp.Native*/lib/win-x64/*.dll
+          dotnet build YGOProSharp.slnx -c Release -p:EnableLocalEraScript=false
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet run --project YGOProSharp.Tests -c Release --no-build -- -failSkips `
+            -class YGOProSharp.Tests.EgoOcgLuaSurfaceTests -class YGOProSharp.Tests.EgoOcgCppParityTests `
+            -class "YGOProSharp.Tests.EgoOcgNative*" -class YGOProSharp.Tests.NativeOverlayQueryTests `
+            -class YGOProSharp.Tests.EgoOcgLuaChoiceTests -class YGOProSharp.Tests.EgoOcgNormalSummonTests `
+            -class YGOProSharp.Tests.EgoOcgSynchroTests
+
+  web-and-container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - run: npm --prefix web test
+      - run: npm --prefix web run build
+      - name: 构建并验证 Linux 服务与面板
+        shell: bash
+        run: |
+          docker build --tag ygoprosharp:test .
+          container=$(docker run --detach ygoprosharp:test)
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          docker exec "$container" test -s /app/wwwroot/index.html
+          docker exec "$container" curl --retry 20 --retry-connrefused --retry-delay 2 --max-time 5 -fsS http://127.0.0.1:7912/healthz

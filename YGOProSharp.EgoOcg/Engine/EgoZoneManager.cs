@@ -1,6 +1,6 @@
-using System.Buffers.Binary;
 using YGOProSharp.Abstractions.Ocg.Enums;
 using YGOProSharp.EgoOcg.Core;
+using YGOProSharp.EgoOcg.Protocol;
 
 namespace YGOProSharp.EgoOcg.Engine;
 
@@ -10,8 +10,6 @@ namespace YGOProSharp.EgoOcg.Engine;
 /// </summary>
 internal sealed class EgoZoneManager(EgoDuel duel)
 {
-    private const int EmptyQueryLength = 4;
-
     private static readonly (EgoLinkMarker Flag, int DR, int DC)[] LinkDirections =
     [
         (EgoLinkMarker.BottomLeft, -1, -1),
@@ -112,7 +110,8 @@ internal sealed class EgoZoneManager(EgoDuel duel)
         int newSequence,
         CardPosition newPosition,
         EgoReason reason,
-        bool toDeckBottom = false)
+        bool toDeckBottom = false,
+        int? reasonPlayer = null)
     {
         // 将虚拟区域（FieldZone / PendulumZone）映射回物理 SpellZone
         bool toPendulumZone = newLocation == CardLocation.PendulumZone;
@@ -170,16 +169,20 @@ internal sealed class EgoZoneManager(EgoDuel duel)
             card.PreviousOverlayCountOnField = card.XyzMaterials.Count;
         }
         card.Reason = reason;
-        if (duel.Chains.ActiveContextLink is { } activeLink && (reason & EgoReason.Effect) != 0)
+        if (duel.Chains.ReasonEffect is { } sourceEffect && (reason & EgoReason.Effect) != 0)
         {
-            card.ReasonEffect = activeLink.Effect;
-            card.ReasonPlayer = activeLink.TriggerPlayer;
+            card.ReasonEffect = sourceEffect;
+            card.ReasonPlayer = duel.Chains.ActiveContextLink?.TriggerPlayer ?? sourceEffect.Handler.Controller;
         }
         else if ((reason & EgoReason.Effect) == 0)
         {
             card.ReasonEffect = null;
-            card.ReasonPlayer = newController;
+            card.ReasonPlayer = (reason & EgoReason.Battle) != 0 && card.ReasonCard is { } opponent
+                ? opponent.Controller : newController;
         }
+
+        if (reasonPlayer.HasValue)
+            card.ReasonPlayer = reasonPlayer.Value;
 
         // 计算精准的 RESET_* 掩码（对齐 ygopro-core operations.cpp）
         EgoResetFlags resetMask = ComputeMoveResetFlags(oldLocation, oldController, newLocation, newController, normalizedPos);
@@ -190,9 +193,11 @@ internal sealed class EgoZoneManager(EgoDuel duel)
         {
             card.Counters.Clear();
             card.AddedMonsterAttributeType = 0;
-            card.Status &= ~(EgoCardStatus.Disabled | EgoCardStatus.SetTurn | EgoCardStatus.SummonTurn |
-                             EgoCardStatus.FlipSummonTurn | EgoCardStatus.SpSummonTurn | EgoCardStatus.CannotChangeForm |
-                             EgoCardStatus.AttackCanceled | EgoCardStatus.BattleDestroyed);
+            card.Status &= ~(EgoCardStatus.Disabled | EgoCardStatus.SummonTurn | EgoCardStatus.FlipSummonTurn |
+                             EgoCardStatus.SpSummonTurn | EgoCardStatus.CannotChangeForm | EgoCardStatus.BattleDestroyed);
+            // 盖放魔陷发动后离场时，原生查询仍保留本回合盖放及表示变更的记录。
+            if (oldLocation == CardLocation.MonsterZone)
+                card.Status &= ~(EgoCardStatus.SetTurn | EgoCardStatus.AttackCanceled);
             card.AttackedCount = 0;
             card.PositionChangedThisTurn = false;
             card.AnnouncedAttackThisTurn = false;
@@ -470,14 +475,22 @@ internal sealed class EgoZoneManager(EgoDuel duel)
         };
     }
 
-    public int QueryCard(int player, CardLocation location, int sequence, Span<byte> destination, uint queryFlag) =>
-        YGOProSharp.EgoOcg.Protocol.EgoQuerySerializer.WriteSlotQuery(GetCardAt(player, location, sequence), destination, queryFlag);
+    public int QueryCard(int player, CardLocation location, int sequence, Span<byte> destination, uint queryFlag, bool useCache)
+    {
+        // 经典 query_card 的叠放位表示查询宿主。指定素材序号由现代 OCG_QueryInfo 支持。
+        location &= ~CardLocation.Overlay;
+        if ((uint)player > 1 || sequence < 0 ||
+            (location is not (CardLocation.MonsterZone or CardLocation.SpellZone) &&
+             (duel.Players[player].GetCardList(location) is not { } list || sequence >= list.Count)))
+            return 0;
+        return EgoQuerySerializer.WriteSlotQuery(GetCardAt(player, location, sequence), destination, queryFlag, useCache);
+    }
 
-    public int QueryFieldCard(int player, CardLocation location, Span<byte> destination, uint queryFlag) =>
-        YGOProSharp.EgoOcg.Protocol.EgoQuerySerializer.QueryFieldCard(duel, player, location, destination, queryFlag);
+    public int QueryFieldCard(int player, CardLocation location, Span<byte> destination, uint queryFlag, bool useCache) =>
+        EgoQuerySerializer.QueryFieldCard(duel, player, location, destination, queryFlag, useCache);
 
     public int QueryFieldInfo(Span<byte> destination) =>
-        YGOProSharp.EgoOcg.Protocol.EgoQuerySerializer.QueryFieldInfo(duel, destination);
+        EgoQuerySerializer.QueryFieldInfo(duel, destination);
 
     // ==================== 纵列、连接箭头与 EMZ 空间拓扑（参考 EDOPro card.cpp / field.cpp） ====================
 

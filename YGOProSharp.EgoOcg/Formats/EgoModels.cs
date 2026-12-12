@@ -190,19 +190,8 @@ public sealed record EgoSkillManifest
     public int MaxUsesPerDuel { get; init; } = 1;
 }
 
-public sealed record EgoRelicManifest
-{
-    public required string Key { get; init; }
-    public required string Name { get; init; }
-    public string Rarity { get; init; } = "rare";
-    public string Trigger { get; init; } = "turn_end";
-    public int EveryN { get; init; } = 1;
-    public string? Script { get; init; }
-    public string? Description { get; init; }
-}
-
 /// <summary>
-/// 序列化内容包（用于 `.erc` 与等构 JSON 之间无损导入导出，含卡片、字段、卡组、规则集、禁限表、技能与肉鸽圣遗物）。
+/// 序列化内容包（用于 `.erc` 与等构 JSON 之间无损导入导出，含卡片、字段、卡组、规则集、禁限表与技能）。
 /// </summary>
 public sealed record EgoContentBundle
 {
@@ -212,7 +201,6 @@ public sealed record EgoContentBundle
     public IReadOnlyList<EgoRulesetManifest> Rulesets { get; init; } = [];
     public IReadOnlyList<EgoBanlistManifest> Banlists { get; init; } = [];
     public IReadOnlyList<EgoSkillManifest> Skills { get; init; } = [];
-    public IReadOnlyList<EgoRelicManifest> Relics { get; init; } = [];
 }
 
 /// <summary>
@@ -227,7 +215,6 @@ public sealed class EgoContentCatalog
     private readonly Dictionary<string, EgoRulesetManifest> _rulesets = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, EgoBanlistManifest> _banlists = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, EgoSkillManifest> _skills = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, EgoRelicManifest> _relics = new(StringComparer.OrdinalIgnoreCase);
 
     public IReadOnlyDictionary<EgoCardKey, EgoCardDefinition> Cards => _cardsByKey;
     public IReadOnlyDictionary<string, EgoArchetypeDefinition> Archetypes => _archetypes;
@@ -235,7 +222,6 @@ public sealed class EgoContentCatalog
     public IReadOnlyDictionary<string, EgoRulesetManifest> Rulesets => _rulesets;
     public IReadOnlyDictionary<string, EgoBanlistManifest> Banlists => _banlists;
     public IReadOnlyDictionary<string, EgoSkillManifest> Skills => _skills;
-    public IReadOnlyDictionary<string, EgoRelicManifest> Relics => _relics;
 
     public EgoContentCatalog AddCard(EgoCardDefinition card)
     {
@@ -280,13 +266,6 @@ public sealed class EgoContentCatalog
         return this;
     }
 
-    public EgoContentCatalog AddRelic(EgoRelicManifest relic)
-    {
-        ArgumentNullException.ThrowIfNull(relic);
-        _relics[relic.Key] = relic;
-        return this;
-    }
-
     public EgoContentCatalog MergeBundle(EgoContentBundle bundle)
     {
         ArgumentNullException.ThrowIfNull(bundle);
@@ -296,7 +275,6 @@ public sealed class EgoContentCatalog
         foreach (EgoRulesetManifest r in bundle.Rulesets) AddRuleset(r);
         foreach (EgoBanlistManifest b in bundle.Banlists) AddBanlist(b);
         foreach (EgoSkillManifest s in bundle.Skills) AddSkill(s);
-        foreach (EgoRelicManifest rl in bundle.Relics) AddRelic(rl);
         return this;
     }
 
@@ -308,7 +286,6 @@ public sealed class EgoContentCatalog
         Rulesets = [.. _rulesets.Values.OrderBy(static x => x.Key, StringComparer.Ordinal)],
         Banlists = [.. _banlists.Values.OrderBy(static x => x.Key, StringComparer.Ordinal)],
         Skills = [.. _skills.Values.OrderBy(static x => x.Key, StringComparer.Ordinal)],
-        Relics = [.. _relics.Values.OrderBy(static x => x.Key, StringComparer.Ordinal)]
     };
 
     public bool TryGetCard(EgoCardKey key, out EgoCardDefinition? card) => _cardsByKey.TryGetValue(key, out card);
@@ -317,7 +294,6 @@ public sealed class EgoContentCatalog
     public bool TryGetRuleset(string key, out EgoRulesetManifest? ruleset) => _rulesets.TryGetValue(key, out ruleset);
     public bool TryGetBanlist(string key, out EgoBanlistManifest? banlist) => _banlists.TryGetValue(key, out banlist);
     public bool TryGetSkill(string key, out EgoSkillManifest? skill) => _skills.TryGetValue(key, out skill);
-    public bool TryGetRelic(string key, out EgoRelicManifest? relic) => _relics.TryGetValue(key, out relic);
 
     public EgoCardSearchIndex BuildSearchIndex() => EgoCardSearchIndex.BuildFrom(this);
     public EgoCardSearchResult Search(EgoCardQuery query) => BuildSearchIndex().Search(query);
