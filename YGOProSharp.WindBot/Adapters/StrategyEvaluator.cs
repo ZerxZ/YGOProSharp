@@ -5,6 +5,8 @@ namespace WindBot.Game;
 /// <summary>仅在真正执行时返回选择。预览和错误均交还旧执行器，绝不重试有副作用的回调。</summary>
 internal sealed class StrategyEvaluator(WindBotPlayer player, Action<BotSuggestion> preview)
 {
+    internal SearchTracker Searches { get; } = new();
+
     internal int? Decide(BotObservation board, BotAction[] actions)
     {
         try
@@ -12,8 +14,11 @@ internal sealed class StrategyEvaluator(WindBotPlayer player, Action<BotSuggesti
             if (player.Decide(board, actions) is not { } choice)
                 return null;
             if (preview == null)
+            {
+                Searches.Propose(choice.Search);
                 return choice.ActionIndex;
-            preview(new(board, [actions[choice.ActionIndex]]));
+            }
+            preview(new(board, [actions[choice.ActionIndex]]) { Search = choice.Search });
         }
         catch (Exception ex)
         {

@@ -6,6 +6,14 @@ public static class BotSkills
     public static int? SummonStrongest(BotObservation board, BotAction action) =>
         action.Kind == BotActionKind.Summon ? action.Attack : null;
 
+    /// <summary>只在已知能越过对手全部怪兽的战斗数值时建议通常召唤。</summary>
+    public static int? SummonOverOpponent(BotObservation board, BotAction action)
+    {
+        if (action.Kind != BotActionKind.Summon || board.OpponentMonsters.IsEmpty)
+            return null;
+        return action.Attack > BotEvaluation.From(board).StrongestOpponent ? action.Attack : null;
+    }
+
     public static int? DirectAttack(BotObservation board, BotAction action) =>
         action.Kind == BotActionKind.Attack && action.CanDirectAttack && board.OpponentMonsters.IsEmpty
             ? action.Attack : null;

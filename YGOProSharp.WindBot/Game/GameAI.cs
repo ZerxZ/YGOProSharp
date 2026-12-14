@@ -16,6 +16,7 @@ namespace WindBot.Game
         public Executor Executor { get; set; }
 
         private readonly SkillDecisions _skills;
+        internal SearchTracker Searches => _skills?.Searches;
         internal bool IsTag { get; set; }
         private Dialogs _dialogs;
         private bool _disposed;
@@ -112,6 +113,7 @@ namespace WindBot.Game
         /// </summary>
         public void OnStart()
         {
+            Searches?.Reset();
             _dialogs.SendDuelStart();
         }
 
@@ -154,6 +156,7 @@ namespace WindBot.Game
         /// </summary>
         public void OnNewTurn()
         {
+            Searches?.Reset();
             _activatedCards.Clear();
             Executor.OnNewTurn();
         }
@@ -225,6 +228,7 @@ namespace WindBot.Game
 
         public void OnChainSolved(int chainIndex)
         {
+            Searches?.Take(chainIndex);
             Executor.OnChainSolved(chainIndex);
         }
 
@@ -255,6 +259,7 @@ namespace WindBot.Game
 
         private void ClearSelections()
         {
+            Searches?.Reset();
             m_selector.Clear();
             m_position.Clear();
             m_selector_pointer = -1;
@@ -407,12 +412,15 @@ namespace WindBot.Game
 
         internal ImmutableArray<int>? SelectWithSkills(ClassicCardPrompt prompt, int hint, bool stepwise)
         {
-            // 保留旧执行器已经排好的后续动作。评分不能提前消费选择队列。
-            if (_skills == null || IsTag || HaveSelectedCards()
+            if (_skills == null || IsTag)
+                return null;
+            // 检索只对该连锁环结算时的第一次选卡生效，不能覆盖旧执行器的预选队列。
+            var search = Searches.Take(Duel.SolvingChainIndex);
+            if (HaveSelectedCards()
                 || hint == HintMsg.AttackTarget && _pendingAttacker != null
                 || hint == HintMsg.SpSummon && _selectingPendulumSummon)
                 return null;
-            return _skills.SelectCards(prompt, hint, stepwise);
+            return _skills.SelectCards(prompt, hint, stepwise, Duel.IsCurrentSolvingChainNegated() ? null : search);
         }
 
         /// <summary>
@@ -649,6 +657,8 @@ namespace WindBot.Game
         /// <returns>A new MainPhaseAction containing the action to do.</returns>
         public MainPhaseAction OnSelectIdleCmd(MainPhase main)
         {
+            // 引擎已回到自由行动窗口，上一条未确认的发动不能沿用。
+            Searches?.Reset();
             _selectingPendulumSummon = false;
             CheckSurrender();
             if (!IsTag && _skills?.Select(main) is { } choice)

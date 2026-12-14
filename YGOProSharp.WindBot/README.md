@@ -83,6 +83,37 @@ var opponent = new WindBotInfo
 - **逐步选卡**每次只选一张，`Selection.SelectedCount` 表示已选张数。战术不主动撤回。牌堆检索只提供当前询问明示的卡片，按卡号排序，不传牌堆位置。
 - **原执行器**保留已预选的卡片和素材、攻击目标、灵摆召唤、解放权重与选和等专用规则。Tag 不启用战术。测试样例见 [WindBotPromptSkillTests](../YGOProSharp.Tests/WindBotPromptSkillTests.cs)。
 
+### 局面评估与连续检索
+
+`BotEvaluation.From(board)` 统计双方已知手牌和场上卡片的数量差、表侧攻击表示的攻击力合计，以及对方怪兽当前表示形式对应的最高战斗数值。对方有里侧怪兽或未知数值时，`StrongestOpponent` 为 `null`，`BotSkills.SummonOverOpponent` 会放弃建议。攻击力合计不计攻击次数、效果与伤害修正。
+
+```csharp
+using WindBot;
+
+var opponent = new WindBotInfo
+{
+    Deck = "AI_Yubel",
+    Strategy = YubelStrategy.Create(BotSkills.SummonOverOpponent, BotSkills.DirectAttack)
+};
+```
+
+`YubelStrategy.Create()` 显式启用两条检索计划。`Terraforming` 寻找 `Nightmare Throne`，`SpiritGates` 优先寻找 `Dark Beckoning Beast`，其次是 `Chaos Summoning Beast`。可分别把它们传给 `WithSearchPlans`。其他卡组可以用同一个接口定义自己的检索顺序。下例使用测试卡号，`Description` 用于区分同卡效果。
+
+```csharp
+var search = new BotSearchPlan(1001, 1500, 1002, 1003)
+{
+    Description = 123,
+    CanStart = board => !board.SpellsAndTraps.Contains(1001)
+};
+var strategy = new WindBotPlayer(BotSkills.DirectAttack).WithSearchPlans(search);
+```
+
+- **发动**只考虑己方主要阶段从手牌发动的候选。跳过手中、己方公开怪兽区或魔陷区已有的目标。剩余卡组只提供己方无序计数，追踪不可靠时不启动计划。计划与普通战术按分数竞争，平分保留靠前的候选，同一候选平分优先普通战术。
+- **结算**只有实际发动的玩家、卡号和效果描述匹配才绑定连锁环。该环首次普通选卡必须是从己方牌堆加入手牌一张（提示 506、最少和最多均为 1）。目标消失时按优先级尝试下一张，全部失效时交给普通战术和原执行器。已有预选优先。重试、效果被无效、结算结束、切换阶段或换回合都不会继续使用旧计划。
+- **独立调用**从 `BotDecision.Search` 读取意图。宿主确认对应效果正在结算后，调用 `search.Pick(board, candidates)` 获得原候选下标或 `null`。客户端接入时由 [SearchTracker](Adapters/SearchTracker.cs) 自动管理，预览只在 `BotSuggestion.Search` 中给出意图。共享策略时，每个客户端独立保存进度。自定义委托和脚本实例的状态仍归宿主管理。
+
+协议回放见 [WindBotSearchTests](../YGOProSharp.Tests/WindBotSearchTests.cs)，双引擎单机示例见 [SinglePlayerTests](../YGOProSharp.Tests/SinglePlayerTests.cs)。
+
 ### Lua 和 ERS
 
 Lua 和 ERS 战术通过 `LuaBotSkill` 使用宿主注入的沙箱。每个实例拥有独立脚本上下文。只传基础值，脚本以全局函数或模块表形式提供以下任一评分函数，返回整数或 `nil`。以 `.ers` 结尾的文件由支持 `IEraDeckCompiler` 的运行时先编译。示例中的 `runtime` 是宿主提供的 `ILuaRuntime`。

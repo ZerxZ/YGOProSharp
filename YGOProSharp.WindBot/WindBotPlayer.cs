@@ -9,6 +9,23 @@ public delegate int? BotSkill(BotObservation board, BotAction action);
 public sealed class WindBotPlayer
 {
     private readonly BotSkill[] _skills;
+    private readonly ImmutableArray<BotSearchPlan> _plans = [];
+
+    private WindBotPlayer(BotSkill[] skills, ImmutableArray<BotSearchPlan> plans)
+    {
+        _skills = skills;
+        _plans = plans;
+    }
+
+    /// <summary>创建新策略。只共享无状态配置，检索进度由各自对局保存。</summary>
+    public WindBotPlayer WithSearchPlans(params BotSearchPlan[] plans)
+    {
+        ArgumentNullException.ThrowIfNull(plans);
+        if (plans.Any(plan => plan == null))
+            throw new ArgumentException("检索计划不能为空。", nameof(plans));
+        return new(_skills, _plans.AddRange(plans));
+    }
+
 
     public WindBotPlayer(params BotSkill[] skills)
     {
@@ -25,8 +42,19 @@ public sealed class WindBotPlayer
         BotDecision? best = null;
         for (int index = 0; index < candidates.Length; ++index)
         {
-            if (Score(board, candidates[index]) is int score && (best is null || score > best.Value.Score))
+            var action = candidates[index];
+            if (Score(board, action) is int score && (best is null || score > best.Value.Score))
                 best = new BotDecision(index, score);
+
+            if (action.Kind != BotActionKind.Activate)
+                continue;
+            foreach (var plan in _plans)
+            {
+                if (best.HasValue && best.Value.Score >= plan.Score)
+                    continue;
+                if (plan.Propose(board, action) is { } search)
+                    best = new BotDecision(index, plan.Score) { Search = search };
+            }
         }
         return best;
     }

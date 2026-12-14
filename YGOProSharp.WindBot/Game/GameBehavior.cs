@@ -613,6 +613,7 @@ namespace WindBot.Game
 
         private void OnRetry(BinaryReader packet)
         {
+            _ai.Searches?.Reset();
             _consecutiveRetryCount++;
             Logger.WriteErrorLine(
                 $"Got MSG_RETRY (#{_consecutiveRetryCount}/{MaxRetriesPerPrompt}). LastPrompt={_lastPromptMessage}, LastMessage={_lastMessage}, Context=[{Game.GetLogContext()}]");
@@ -1278,6 +1279,7 @@ namespace WindBot.Game
             _duel.LastSummonPlayer = -1;
             _duel.CurrentChain.Add(card);
             _duel.CurrentChainInfo.Add(new ChainInfo(card, cc, desc));
+            _ai.Searches?.Confirm(_duel.CurrentChain.Count, cc, cardId, desc);
             _duel.LastChainPlayer = cc;
 
         }

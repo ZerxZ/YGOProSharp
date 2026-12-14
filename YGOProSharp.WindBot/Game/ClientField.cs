@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using WindBot.Game.AI;
 using YGOProSharp.Core.Cards;
@@ -10,6 +11,18 @@ namespace WindBot.Game
     public class ClientField
     {
         private IDictionary<int, int> _deckCardCounts;
+        private ImmutableDictionary<int, int> _deckSnapshot;
+        private bool _countsReliable;
+
+        // 仅在牌堆发生变化后重建。未知移动或数量不同步时，战术不得假定某张卡还在牌堆中。
+        internal ImmutableDictionary<int, int> SnapshotDeckCounts()
+        {
+            if (!DeckTrackingActive || !_countsReliable || _deckCardCounts == null
+                || _deckCardCounts.Values.Sum() != Deck.Count)
+                return ImmutableDictionary<int, int>.Empty;
+            return _deckSnapshot ??= _deckCardCounts.Where(pair => pair.Value > 0).ToImmutableDictionary();
+        }
+
         public bool DeckTrackingActive;
 
         public IList<ClientCard> Hand { get; private set; }
@@ -60,6 +73,8 @@ namespace WindBot.Game
         public void SetInitialDeck(IEnumerable<NamedCard> cards)
         {
             _deckCardCounts = new Dictionary<int, int>();
+            _deckSnapshot = null;
+            _countsReliable = true;
             DeckTrackingActive = true;
             foreach (NamedCard card in cards)
                 IncrementDeckCardCount(card.Id);
@@ -67,6 +82,7 @@ namespace WindBot.Game
 
         private void IncrementDeckCardCount(int cardId)
         {
+            _deckSnapshot = null;
             int count;
             _deckCardCounts.TryGetValue(cardId, out count);
             _deckCardCounts[cardId] = count + 1;
@@ -99,6 +115,7 @@ namespace WindBot.Game
 
             if (cardId == 0)
             {
+                _countsReliable = false;
                 Logger.WriteErrorLine("Deck tracking: an unknown card entered the deck.");
                 return;
             }
@@ -113,12 +130,14 @@ namespace WindBot.Game
             int count = 0;
             if (cardId != 0 && _deckCardCounts.TryGetValue(cardId, out count) && count > 0)
             {
+                _deckSnapshot = null;
                 _deckCardCounts[cardId] = count - 1;
                 return;
             }
 
             // No currently OCG card moves a card directly from one player's Deck to another zone hidden to that player,
             // so an unknown or untracked departure indicates a protocol parsing or state-sync error.
+            _countsReliable = false;
             Logger.WriteErrorLine("Deck tracking: an unknown or untracked card left the deck.");
         }
 
@@ -128,10 +147,13 @@ namespace WindBot.Game
                 return;
 
             _deckCardCounts.Clear();
+            _deckSnapshot = null;
+            _countsReliable = true;
             foreach (ClientCard card in cards)
             {
                 if (card == null || card.Id == 0)
                 {
+                    _countsReliable = false;
                     Logger.WriteErrorLine("Deck tracking: an unknown card was found while replacing the deck.");
                     continue;
                 }

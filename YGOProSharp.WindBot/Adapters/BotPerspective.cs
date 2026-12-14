@@ -14,7 +14,15 @@ internal sealed class BotPerspective(Duel duel, INamedCardRepository cards)
         var opponent = duel.Fields[1];
         return new(duel.Turn, duel.Phase, self.LifePoints, opponent.LifePoints,
             [.. self.Hand.Where(c => c is { Id: > 0 }).Select(c => c.Id)], opponent.Hand.Count,
-            Monsters(self), Monsters(opponent)) { Chain = chain, Selection = selection };
+            Monsters(self), Monsters(opponent))
+        {
+            IsMyTurn = duel.Player == 0,
+            SpellsAndTraps = [.. self.SpellZone.Where(card => card != null).Select(card => card.Id)],
+            OpponentSpellCount = opponent.SpellZone.Count(card => card != null),
+            RemainingDeck = self.SnapshotDeckCounts(),
+            Chain = chain,
+            Selection = selection
+        };
     }
 
     private static ImmutableArray<BotMonster> Monsters(ClientField field) =>
@@ -29,7 +37,11 @@ internal sealed class BotPerspective(Duel duel, INamedCardRepository cards)
         if (!visible)
             return new(kind);
         int? attack = card.Location == CardLocation.MonsterZone ? card.Attack : card.Data?.Attack;
-        return new(kind, card.Id, attack, description, kind == BotActionKind.Attack && card.CanDirectAttack);
+        return new(kind, card.Id, attack, description, kind == BotActionKind.Attack && card.CanDirectAttack)
+        {
+            Location = card.Location,
+            IsOpponent = card.Controller != 0
+        };
     }
 
     internal BotAction Chain(ClassicChainEffect effect)

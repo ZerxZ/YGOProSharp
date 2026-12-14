@@ -3,12 +3,19 @@ using YGOProSharp.Abstractions.Ocg.Enums;
 
 namespace WindBot;
 
-/// <summary>按当前执子者的视角构造。只包含己方手牌、公开怪兽与计数。</summary>
+/// <summary>按当前执子者的视角构造。手牌和魔陷明细只含己方，卡组仅提供无序计数。</summary>
 public sealed record BotObservation(
     int Turn, DuelPhase Phase, int LifePoints, int OpponentLifePoints,
     ImmutableArray<int> Hand, int OpponentHandCount,
     ImmutableArray<BotMonster> Monsters, ImmutableArray<BotMonster> OpponentMonsters)
 {
+    public bool IsMyTurn { get; init; }
+    public ImmutableArray<int> SpellsAndTraps { get; init; } = [];
+    public int OpponentSpellCount { get; init; }
+
+    /// <summary>仅己方的无序剩余张数。追踪不可靠时为空。</summary>
+    public ImmutableDictionary<int, int> RemainingDeck { get; init; } = ImmutableDictionary<int, int>.Empty;
+
     public BotChainWindow? Chain { get; init; }
     public BotCardSelection? Selection { get; init; }
 }
@@ -44,6 +51,12 @@ public readonly record struct BotAction(
 }
 
 /// <summary>仅包含战术建议的合法动作。预览时由原卡组执行器实际响应。</summary>
-public sealed record BotSuggestion(BotObservation Board, ImmutableArray<BotAction> Actions);
+public sealed record BotSuggestion(BotObservation Board, ImmutableArray<BotAction> Actions)
+{
+    public BotSearchIntent Search { get; init; }
+}
 
-public readonly record struct BotDecision(int ActionIndex, int Score);
+public readonly record struct BotDecision(int ActionIndex, int Score)
+{
+    public BotSearchIntent Search { get; init; }
+}

@@ -123,4 +123,70 @@ public sealed class SinglePlayerTests
         duel.Dispose();
         Assert.Throws<ObjectDisposedException>(() => duel.Tick());
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SearchPlanResolvesThroughClassicEngine(bool managed)
+    {
+        const int spell = 98501012, target = 1002;
+        using IOcgRuntime runtime = managed ? new EgoOcgRuntime() : new NativeOcgRuntime();
+        var cards = TestRepository(TestCard(1001, Monster), TestCard(target, Monster), TestCard(spell, (int)CardType.Spell));
+        var names = TestNamedRepository(TestNamedCard(1001, Monster), TestNamedCard(target, Monster),
+            TestNamedCard(spell, (int)CardType.Spell));
+        var scripts = new InMemoryScriptProvider();
+        foreach (var name in new[] { "constant.lua", "utility.lua", "procedure.lua" })
+            scripts.RegisterText(name, "-- stub");
+        scripts.RegisterText("c98501012.lua", """
+            function c98501012.initial_effect(c)
+                local e = Effect.CreateEffect(c)
+                e:SetType(0x10)
+                e:SetCode(1002)
+                e:SetOperation(function(e, tp)
+                    Duel.Hint(3, tp, 506)
+                    local g = Duel.SelectMatchingCard(tp, nil, tp, 1, 0, 1, 1, nil)
+                    Duel.SendtoHand(g, tp, 0x40)
+                end)
+                c:RegisterEffect(e)
+            end
+            """);
+        runtime.Initialize(new OcgRuntimeOptions(".", "script", "cards.cdb", new RepositoryCardDataProvider(cards), scripts));
+
+        bool searched = false;
+        int normalSelections = 0;
+        var player = new WindBotPlayer((board, action) =>
+        {
+            searched |= board.Hand.Contains(target);
+            if (action.Kind == BotActionKind.SelectCard)
+            {
+                normalSelections++;
+                return action.CardCode == 1001 ? 1 : null;
+            }
+            return action.Kind == BotActionKind.EndPhase ? 1 : null;
+        }).WithSearchPlans(new BotSearchPlan(spell, 100, target));
+        var bot = Opponent(player);
+        int[] main = Deck.Main.ToArray();
+        main[0] = spell;
+        main[20] = target;
+        bot.DeckData = Deck with { Main = main };
+        using var duel = LocalDuel.Create(new LocalDuelResources(runtime.DuelFactory, cards, names),
+            new GameOptions { NoCheckDeck = true, NoShuffleDeck = true });
+        duel.Start(Deck, bot);
+        for (int i = 0; i < 300 && !duel.IsEnded && !searched && duel.View.TurnCount < 3; ++i)
+        {
+            var view = duel.Tick();
+            if (view.PendingPrompt is not { } prompt)
+                continue;
+            int pick = prompt.PromptType switch
+            {
+                "rock_paper_scissors" => 1,
+                "select_idle_cmd" => prompt.Choices.Single(c => c.Kind == "to_end_phase").ActionIndex,
+                _ => 0
+            };
+            var result = duel.SubmitAction(prompt.PromptId, pick);
+            Assert.True(result.Success, result.Message);
+        }
+        Assert.Equal(0, normalSelections);
+        Assert.True(searched, string.Join(" / ", duel.View.RecentEvents));
+    }
 }
