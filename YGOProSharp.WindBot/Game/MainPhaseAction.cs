@@ -1,17 +1,19 @@
+using YGOProSharp.Core;
+
 namespace WindBot.Game
 {
     public class MainPhaseAction
     {
         public enum MainAction
         {
-            Summon = 0,
-            SpSummon = 1,
-            Repos = 2,
-            SetMonster = 3,
-            SetSpell = 4,
-            Activate = 5,
-            ToBattlePhase = 6,
-            ToEndPhase = 7
+            Summon = (int)ClassicIdleCommand.Summon,
+            SpSummon = (int)ClassicIdleCommand.SpecialSummon,
+            Repos = (int)ClassicIdleCommand.Reposition,
+            SetMonster = (int)ClassicIdleCommand.SetMonster,
+            SetSpell = (int)ClassicIdleCommand.SetSpell,
+            Activate = (int)ClassicIdleCommand.Activate,
+            ToBattlePhase = (int)ClassicIdleCommand.BattlePhase,
+            ToEndPhase = (int)ClassicIdleCommand.EndPhase
         }
 
         public MainAction Action { get; private set; }

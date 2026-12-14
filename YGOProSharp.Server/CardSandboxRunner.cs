@@ -436,27 +436,15 @@ internal static class CardSandboxRunner
                     }
                     case GameMessage.SelectIdleCmd:
                     {
-                        cmsg.Reader.Skip(1);
-                        int sCnt = cmsg.Reader.ReadByte();
-                        cmsg.Reader.Skip(sCnt * 7);
-                        int spCnt = cmsg.Reader.ReadByte();
-                        cmsg.Reader.Skip(spCnt * 7);
-                        int rpCnt = cmsg.Reader.ReadByte();
-                        cmsg.Reader.Skip(rpCnt * 7);
-                        int msCnt = cmsg.Reader.ReadByte();
-                        cmsg.Reader.Skip(msCnt * 7);
-                        int ssCnt = cmsg.Reader.ReadByte();
-                        cmsg.Reader.Skip(ssCnt * 7);
-                        int actCnt = cmsg.Reader.ReadByte();
-                        cmsg.Reader.Skip(actCnt * 11 + 3);
+                        var options = ClassicIdlePrompt.ReadSummary(cmsg.Reader);
                         reader.Advance(cmsg.Reader.Position);
 
                         if (!idleSeen)
                         {
                             idleSeen = true;
-                            summonCount = sCnt;
-                            spSummonCount = spCnt;
-                            activateCount = actCnt;
+                            summonCount = options.SummonCount;
+                            spSummonCount = options.SpecialSummonCount;
+                            activateCount = options.ActivateCount;
                         }
 
                         return 1;

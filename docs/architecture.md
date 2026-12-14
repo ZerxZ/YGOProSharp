@@ -4,11 +4,16 @@ YGOProSharp 通过严格的程序集单向依赖拆分核心领域、客户端�
 
 ## 模块分层与依赖方向
 
+下图只列出主要运行时依赖。具体引用见各项目文件，生成器作为编译期分析器接入。
+
 ```text
-Cli -> Web -> Mcp -> AgentBridge -> Core + Protocol + Abstractions
-                  -> Persistence -> Abstractions
-                  -> Server -> Core + Protocol + NativeApi / EgoOcg -> Abstractions
-Cli -> WindBot -> Core + Protocol + Abstractions
+Cli -> Web + Mcp + Server + WindBot + Persistence + NativeApi + EgoOcg
+Web -> Mcp + AgentBridge + Server + WindBot + Persistence
+Mcp -> AgentBridge + Server + WindBot + Persistence
+AgentBridge / WindBot -> Core + Protocol + Abstractions
+Server -> Core + Protocol + NativeApi
+Core / Protocol / Persistence / EgoOcg -> Abstractions
+NativeApi.* -> Abstractions + 对应的 Native.* 运行库
 ```
 
 - **`YGOProSharp.Abstractions`**：跨项目契约（`IDuelFactory` / `IDuelSession` / `ILuaRuntime`）、OCG DTO 与统一日志入口 `AppLog`。
@@ -18,7 +23,7 @@ Cli -> WindBot -> Core + Protocol + Abstractions
 - **`YGOProSharp.NativeApi` / `YGOProSharp.NativeApi.Edo` / `YGOProSharp.NativeApi.Kcg` / `YGOProSharp.EgoOcg`**：并存的决斗内核运行时封装（YGOPro 原生 `ocgcore`、EDOPro 原生 `ocgcore_edo`、KCG 原生 `ocgcore_kcg`、以及基于 `NLua` Lua 5.4 协程沙箱的纯 C# `EgoOcg`）。
 - **`YGOProSharp.Server`**：管理 1v1 / Match / 2v2 Tag 房间生命周期、`Player` CTOS 分发、`GameAnalyser` 消息转译（严格执行双视角暗牌遮罩）、Replay 与 Addon，不反向依赖 `Persistence` / `Web` / `Mcp`。
 - **`YGOProSharp.Persistence`**：唯一承载运营数据库（SQLite WAL / PostgreSQL）与多级缓存（`HybridCache` + Redis）的基础设施层，物理隔离于只读 `cards.cdb`。
-- **`YGOProSharp.AgentBridge` & `YGOProSharp.Mcp`**：纯粹通过 `Protocol` 内存或网络流接入服务端房间，严禁直接读取 `Server` 内部状态，天然保障 1v1 / 2v2 战争迷雾与公平性。
+- **`YGOProSharp.AgentBridge` 与 `YGOProSharp.Mcp`**：决斗操作由 AgentBridge 通过玩家协议完成。MCP 的房间管理、DIY 和运营工具另有宿主依赖。管理权限不能扩大对局视角，工具返回值仍需单独验证。
 - **`YGOProSharp.WindBot`**：独立协议客户端库，仅依赖 `Abstractions` / `Core` / `Protocol`；统一由 `YGOProSharp.Cli` 注入 `NLuaRuntime`（Lua 5.4 沙箱）。
 - **`YGOProSharp.Web` & `YGOProSharp.Cli`**：ASP.NET Core 控制面与唯一命令行组合根，负责配置解析、日志装配与进程生命周期管理。
 
@@ -29,3 +34,51 @@ Cli -> WindBot -> Core + Protocol + Abstractions
 3. **Lua 统一沙箱运行时**：全仓 Lua 执行（`WindBot` Lua 卡组/对话、`EgoOcg` 卡片 `.lua` / `.ers` 脚本与 `.erc` 配置）统一运行在受指令预算、耗时上限与反射黑名单保护的 **NLua（Lua 5.4）** 沙箱上。
 
 外部参考项目与许可证隔离原则见 [参考项目索引](reference-projects.md)。
+
+## 渐进重构计划
+
+保留现有解决方案、协议字节、公开 API 和卡组资产。每次选一条能独立验证的业务流程，从输入、状态归属和输出重新设计，再把原调用方接上来。稳定后删除该流程的旧实现。项目拆分以实际依赖变化为依据。
+
+### 为什么先处理决斗询问
+
+在基线 `1618f8f` 中，WindBot 的 136,826 行受版本控制的 C# 源码中，116,960 行位于 `Game/AI/Decks/`。逐个迁移卡组的代价很高。相反，一条 Classic 主阶段询问原先由服务端、卡片沙盒、WindBot 和 AgentBridge 各自读取。它们必须对同一份字节给出一致的结果，适合先建立可复用的边界。
+
+**首批已接入的流程**
+
+```text
+原生 Classic 或 EgoOcg Classic 输出 MSG_SELECT_IDLECMD
+    ├─ Core 读摘要 → GameAnalyser 确定接收方 / CardSandboxRunner 统计可用操作
+    └─ 该席位收到协议包 → Core 读完整候选
+        ├─ WindBot → MainPhase.FromPrompt → 现有 GameAI → 校验并响应
+        └─ AgentBridge → 生成可见选项 → 校验询问编号和选择 → 响应
+```
+
+[ClassicIdlePrompt](../YGOProSharp.Core/ClassicIdlePrompt.cs) 只处理 Classic 消息体。它保留命令组、组内索引、控制方、位置、效果描述和 FieldOnly 标记。对局权限、卡名查询和战术选择由各调用方负责。服务端仅跳过卡片明细，不构造候选集合。EgoOcg 仍独立写包，通过[跨模块测试](../YGOProSharp.Tests/ClassicIdlePromptTests.cs)验证兼容性。
+
+AgentBridge 在允许洗手牌时追加 `shuffle_hand`，已有选项顺序保留。洗手牌可用时，原先看起来只有一个动作的询问可能需要显式选择。主阶段询问被截断或没有任何命令时，两个客户端都放弃作答，AgentBridge 还会作废旧询问。主阶段和战斗阶段的发动选项将卡号最高位与卡号分开。EDO 和 KCG 现代帧仍有各自的编码。
+
+### 后续工作顺序
+
+下表为计划。各行可以拆成多次独立提交，先记录旧行为，再替换一个职责。
+
+| 顺序 | 修改范围 | 第一项交付与验收 |
+|---|---|---|
+| 1. 补齐询问与回放 | Core、Server、WindBot、AgentBridge | 依次迁移战斗、连锁、选卡。通过 [WindBotDirectClient](../YGOProSharp.WindBot/WindBotDirectClient.cs) 重放固定的席位收包，比较响应字节、重试和游标。覆盖重复效果、缺卡、强制选择、取消、截断和相邻消息。 |
+| 2. 隔离决策副作用 | WindBot | 先对主阶段生成只读快照与候选，由旧执行器实际出牌，新规则只记录建议。验证旧执行器只调用一次，旁路计算不改卡片、预选队列、随机数、台词或网络输出。 |
+| 3. 接入可复用战术与顾问 | WindBot、Cli、Mcp | 用一套简单卡组验证评分和复用，再引入有连续检索的卡组。分别测试开关关闭、建议过期、断线、重复、跨房间和 2v2 权限。详见下节。 |
+| 4. 分离房间和对局 | [Game](../YGOProSharp.Server/Core/Game.cs)、GameAnalyser | 先提取座位与阵营映射，再提取等待响应、超时和结算。房间独占座位，对局独占当前询问。用换先后手、换边、Tag 轮换、旁观、断线、投降和 Replay 验证。 |
+| 5. 收敛托管引擎规则 | EgoOcg | 以一次召唤为起点，拆分合法性、选择、区域变更和事件投影。Lua 与宿主走同一规则入口。固定卡库、脚本、种子和响应，逐步对照原生内核的候选、区域、LP 与事件。按 Classic、EDO、KCG 分开记录差异。 |
+| 6. 拆分资源与控制面 | Core、Web、Mcp、Persistence、Cli、web | 从 [DIY 包管理](../YGOProSharp.Core/DiyPackageManager.cs) 分出归档检查、工作副本编辑与发布。Web 和 MCP 复用一套操作，入口保留独立授权。验证失败发布保留旧资源、并发重载、权限和脱敏，再按功能拆前端编辑界面和 CLI 装配。 |
+
+### WindBot 的两类扩展
+
+- **本地战术**。C#、Lua、ERS 使用受限只读视图提出候选与评分。先实现可单测的本地规则。现有 `component` 和有副作用的 Executor 仍按旧顺序运行，禁止为评分反复试调用。需要后续选卡时，只在选中动作后设置一次。可从 `AI_OldSchool` 开始，使用 `AI_Yubel` 验证连续选择。
+- **外部 Agent Skill**。`SKILL.md` 交给外部 MCP 客户端加载。计划由 CLI 按 Bot 实例装配建议通道，默认关闭。拟提供 `windbot_get_context` 和 `windbot_submit_advice`，只接受受限的战术目标和已注册能力。首版只影响有效期内后续匹配的决策，对局线程不等待外部请求。服务端不持有模型密钥，不发起模型请求。
+- **权限与时效**。单独授权调用者、房间、对局和 Bot 席位，召唤 Bot 不自动取得查看权。只提供该席位可见信息，排除对手暗牌、非执子队友私有信息和牌堆顺序。未来若支持当前询问的建议，再绑定局面版本、询问编号、候选标识与截止时间。非法或过期建议丢弃。外部玩家使用自己的 AgentBridge 会话，WindBot 保留自己席位的唯一发包权。
+
+### 切换和回退
+
+1. **先记录基线**。固定输入和资源版本，记录合法响应、重复响应、重试次数、未完成对局、耗时分位数和分配量。测试使用合成或获授权的席位数据，避免记录暗牌。区分通过、失败和因资产缺失而跳过的用例。
+2. **先观察再启用**。解析器按消息类型切换。策略按卡组在新对局启用，旁路评估只验证行为和成本。强度另用相同起手、互换先后手的成对对局评估。出现越权、重复发送或异常停滞，暂停扩大范围。
+3. **按边界回退**。解析器改动可按消息类型整体回退。新策略在提交前失败时才走旧执行器，提交后等待协议确认或明确的 `MSG_RETRY`。引擎切换只对新对局生效。资源发布失败保留上一版快照。
+4. **删除旧路径**。同一功能迁完所有调用方、兼容样例通过且切换可回退后，删除重复解析、临时适配和过时测试。保留协议、隐私、沙箱与真实故障回归。具备独立复制局面和测量耗时的能力后，再评估搜索规划。

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using YGOProSharp.Core;
 
 namespace WindBot.Game
 {
@@ -16,6 +17,36 @@ namespace WindBot.Game
         public int ActivationIndex(int choice) => choice < ActivableIndexes.Count ? ActivableIndexes[choice] : choice;
         public bool CanBattlePhase { get; set; }
         public bool CanEndPhase { get; set; }
+
+        // 旧执行器依赖可变的 ClientCard 和并行列表，仅在这里把只读询问投影到旧模型。
+        internal static MainPhase FromPrompt(Duel duel, ClassicIdleOptions options, ReadOnlySpan<ClassicIdleCard> cards)
+        {
+            var main = new MainPhase { CanBattlePhase = options.CanBattle, CanEndPhase = options.CanEnd };
+            foreach (var choice in cards)
+            {
+                var card = duel.GetCard(duel.GetLocalPlayer(choice.Controller), choice.Location, choice.Sequence);
+                if (card == null)
+                    continue;
+                if (card.Id == 0 && choice.Code > 0)
+                    card.SetId(choice.Code);
+                card.ActionIndex[(int)choice.Command] = choice.Index;
+                switch (choice.Command)
+                {
+                    case ClassicIdleCommand.Summon: main.SummonableCards.Add(card); break;
+                    case ClassicIdleCommand.SpecialSummon: main.SpecialSummonableCards.Add(card); break;
+                    case ClassicIdleCommand.Reposition: main.ReposableCards.Add(card); break;
+                    case ClassicIdleCommand.SetMonster: main.MonsterSetableCards.Add(card); break;
+                    case ClassicIdleCommand.SetSpell: main.SpellSetableCards.Add(card); break;
+                    case ClassicIdleCommand.Activate:
+                        card.ActionActivateIndex[choice.Description] = choice.Index;
+                        main.ActivableCards.Add(card);
+                        main.ActivableDescs.Add(choice.Description);
+                        main.ActivableIndexes.Add(choice.Index);
+                        break;
+                }
+            }
+            return main;
+        }
 
         public MainPhase()
         {

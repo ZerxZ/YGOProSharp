@@ -374,20 +374,7 @@ namespace YGOProSharp.Server
 
         private void OnSelectIdleCmd(CoreMessage msg)
         {
-            int player = msg.Reader.ReadByte();
-            int count = msg.Reader.ReadByte();
-            msg.Reader.Skip(count * 7);
-            count = msg.Reader.ReadByte();
-            msg.Reader.Skip(count * 7);
-            count = msg.Reader.ReadByte();
-            msg.Reader.Skip(count * 7);
-            count = msg.Reader.ReadByte();
-            msg.Reader.Skip(count * 7);
-            count = msg.Reader.ReadByte();
-            msg.Reader.Skip(count * 7);
-            count = msg.Reader.ReadByte();
-            msg.Reader.Skip(count * 11 + 3);
-
+            int player = ClassicIdlePrompt.ReadSummary(msg.Reader).Player;
             Game.RefreshAll();
             Game.WaitForResponse(player);
             SendToPlayer(msg, player);

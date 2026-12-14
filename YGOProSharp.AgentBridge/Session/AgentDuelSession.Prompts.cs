@@ -14,68 +14,55 @@ public sealed partial class AgentDuelSession
 {
     private void ParseSelectIdleCmdLocked(BinaryReader packet, INamedCardRepository repo)
     {
-        packet.ReadByte(); // player
-        List<AgentLegalActionChoice> choices = new();
-        List<(int RawValue, string Desc)> actions = new();
-
-        string[] categoryKind = ["summon", "spsummon", "repos", "set_monster", "set_spell"];
-        string[] categoryVerb = ["通常召唤", "特殊召唤", "改变表示形式", "里侧守备放置怪兽", "盖放魔陷"];
-
-        for (int k = 0; k < 5; k++)
+        if (!ClassicIdlePrompt.TryRead(packet, out var options, out var cards))
         {
-            int count = packet.ReadByte();
-            for (int i = 0; i < count; i++)
+            // 新询问已取代旧询问。解码失败时也不能让旧选择或重试票据继续生效。
+            _pendingPrompt = null;
+            _lastSubmittedPrompt = null;
+            _lastError = "主要阶段询问不完整或没有可用命令，未提交响应。";
+            AddEventLocked(_lastError);
+            PulseSignalLocked();
+            return;
+        }
+        List<AgentLegalActionChoice> choices = new(cards.Length + 3);
+        List<int> responses = new(cards.Length + 3);
+
+        foreach (var card in cards)
+        {
+            var tracked = GetSide(GetLocalPlayer(card.Controller)).GetCard(card.Location, card.Sequence);
+            int code = card.Code != 0 ? card.Code : (tracked?.Code ?? 0);
+            var (name, atk, def, shortEff) = LookupCardBrief(repo, code, tracked);
+            string zone = $"{card.Location}[{card.Sequence}]";
+            var (kind, verb) = card.Command switch
             {
-                int code = packet.ReadInt32();
-                int con = GetLocalPlayer(packet.ReadByte());
-                CardLocation loc = (CardLocation)packet.ReadByte();
-                int seq = packet.ReadByte();
-                TrackedCard? tracked = GetSide(con).GetCard(loc, seq);
-                int realCode = code != 0 ? code : (tracked?.Code ?? 0);
-                (string name, int? atk, int? def, string? shortEff) = LookupCardBrief(repo, realCode, tracked);
-                int rawVal = (i << 16) + k;
-                string label = $"{categoryVerb[k]}：{name} ({loc}[{seq}])";
-                choices.Add(new AgentLegalActionChoice(choices.Count, categoryKind[k], label, realCode, name, $"{loc}[{seq}]", null, atk, def, shortEff));
-                actions.Add((rawVal, label));
-            }
+                ClassicIdleCommand.Summon => ("summon", "通常召唤"),
+                ClassicIdleCommand.SpecialSummon => ("spsummon", "特殊召唤"),
+                ClassicIdleCommand.Reposition => ("repos", "改变表示形式"),
+                ClassicIdleCommand.SetMonster => ("set_monster", "里侧守备放置怪兽"),
+                ClassicIdleCommand.SetSpell => ("set_spell", "盖放魔陷"),
+                ClassicIdleCommand.Activate => ("activate", "发动效果"),
+                _ => throw new InvalidDataException("未知的主要阶段卡片操作。")
+            };
+            int? desc = card.Command == ClassicIdleCommand.Activate ? card.Description : null;
+            string? hint = desc.HasValue ? ResolveEffectDescription(repo, desc.Value, code) : null;
+            string label = string.IsNullOrEmpty(hint)
+                ? $"{verb}：{name} ({zone})"
+                : $"{verb}：{name} ({zone} — {hint})";
+            choices.Add(new(choices.Count, kind, label, code, name, zone, desc, atk, def, shortEff, hint));
+            responses.Add(card.Response);
         }
 
-        int actCount = packet.ReadByte();
-        for (int i = 0; i < actCount; i++)
-        {
-            int code = packet.ReadInt32();
-            int con = GetLocalPlayer(packet.ReadByte());
-            CardLocation loc = (CardLocation)packet.ReadByte();
-            int seq = packet.ReadByte();
-            int desc = packet.ReadInt32();
-            TrackedCard? tracked = GetSide(con).GetCard(loc, seq);
-            int realCode = code != 0 ? code : (tracked?.Code ?? 0);
-            (string name, int? atk, int? def, string? shortEff) = LookupCardBrief(repo, realCode, tracked);
-            string? effHint = ResolveEffectDescription(repo, desc, realCode);
-            int rawVal = (i << 16) + 5;
-            string label = string.IsNullOrEmpty(effHint)
-                ? $"发动效果：{name} ({loc}[{seq}])"
-                : $"发动效果：{name} ({loc}[{seq}] — {effHint})";
-            choices.Add(new AgentLegalActionChoice(choices.Count, "activate", label, realCode, name, $"{loc}[{seq}]", desc, atk, def, shortEff, effHint));
-            actions.Add((rawVal, label));
-        }
+        // 洗手牌追加到末尾，保留已有动作的公开索引。
+        AddCommand(ClassicIdleCommand.BattlePhase, "to_battle_phase", "进入战斗阶段 (Battle Phase)");
+        AddCommand(ClassicIdleCommand.EndPhase, "to_end_phase", "结束回合 (End Phase)");
+        AddCommand(ClassicIdleCommand.ShuffleHand, "shuffle_hand", "洗切手牌 (Shuffle Hand)");
 
-        bool canBp = packet.ReadByte() != 0;
-        bool canEp = packet.ReadByte() != 0;
-        packet.ReadByte(); // canShuffle
-
-        if (canBp)
+        void AddCommand(ClassicIdleCommand command, string kind, string label)
         {
-            const string bpLabel = "进入战斗阶段 (Battle Phase)";
-            choices.Add(new AgentLegalActionChoice(choices.Count, "to_battle_phase", bpLabel));
-            actions.Add((6, bpLabel));
-        }
-
-        if (canEp || choices.Count == 0)
-        {
-            const string epLabel = "结束回合 (End Phase)";
-            choices.Add(new AgentLegalActionChoice(choices.Count, "to_end_phase", epLabel));
-            actions.Add((7, epLabel));
+            if (!options.Allows((int)command))
+                return;
+            choices.Add(new(choices.Count, kind, label));
+            responses.Add((int)command);
         }
 
         SetPendingPromptLocked(
@@ -88,10 +75,10 @@ public sealed partial class AgentDuelSession
             choices,
             (idx, _) =>
             {
-                if (idx is null || idx.Value < 0 || idx.Value >= actions.Count)
-                    return (false, $"无效的 actionIndex，请在 0 ~ {actions.Count - 1} 之间选择。");
-                SendResponseInt32Locked(actions[idx.Value].RawValue);
-                return (true, actions[idx.Value].Desc);
+                if (idx is null || idx.Value < 0 || idx.Value >= responses.Count)
+                    return (false, $"无效的 actionIndex，请在 0 ~ {responses.Count - 1} 之间选择。");
+                SendResponseInt32Locked(responses[idx.Value]);
+                return (true, choices[idx.Value].Label);
             });
     }
 
@@ -104,7 +91,7 @@ public sealed partial class AgentDuelSession
         int actCount = packet.ReadByte();
         for (int i = 0; i < actCount; i++)
         {
-            int code = packet.ReadInt32();
+            int code = packet.ReadInt32() & int.MaxValue; // Classic 发动组最高位是 FieldOnly
             int con = GetLocalPlayer(packet.ReadByte());
             CardLocation loc = (CardLocation)packet.ReadByte();
             int seq = packet.ReadByte();

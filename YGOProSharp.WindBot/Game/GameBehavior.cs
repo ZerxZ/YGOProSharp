@@ -9,6 +9,7 @@ using WindBot.Game.AI;
 using YGOProSharp.Protocol;
 using YGOProSharp.Protocol.Enums;
 using YGOProSharp.Protocol.Utils;
+using YGOProSharp.Core;
 using YGOProSharp.Core.Cards;
 using YGOProSharp.Abstractions.Ocg.Enums;
 
@@ -2071,103 +2072,35 @@ namespace WindBot.Game
 
         private void OnSelectIdleCmd(BinaryReader packet)
         {
-            packet.ReadByte(); // player
-
-            _duel.MainPhase = new MainPhase();
-            MainPhase main = _duel.MainPhase;
-            int[] rawCounts = new int[6];
-            for (int k = 0; k < 5; k++)
+            if (!ClassicIdlePrompt.TryRead(packet, out var options, out var cards))
             {
-                int count = packet.ReadByte();
-                rawCounts[k] = count;
-                for (int i = 0; i < count; ++i)
-                {
-                    int cardId = packet.ReadInt32();
-                    int con = GetLocalPlayer(packet.ReadByte());
-                    CardLocation loc = (CardLocation)packet.ReadByte();
-                    int seq = packet.ReadByte();
-                    ClientCard card = _duel.GetCard(con, loc, seq);
-                    if (card == null) continue;
-                    if (card.Id == 0 && cardId > 0)
-                        card.SetId(cardId);
-                    card.ActionIndex[k] = i;
-                    switch (k)
-                    {
-                        case 0:
-                            main.SummonableCards.Add(card);
-                            break;
-                        case 1:
-                            main.SpecialSummonableCards.Add(card);
-                            break;
-                        case 2:
-                            main.ReposableCards.Add(card);
-                            break;
-                        case 3:
-                            main.MonsterSetableCards.Add(card);
-                            break;
-                        case 4:
-                            main.SpellSetableCards.Add(card);
-                            break;
-                    }
-                }
-            }
-            int actCount = packet.ReadByte();
-            rawCounts[5] = actCount;
-            for (int i = 0; i < actCount; ++i)
-            {
-                int cardId = packet.ReadInt32() & 0x7fffffff;
-                int con = GetLocalPlayer(packet.ReadByte());
-                CardLocation loc = (CardLocation)packet.ReadByte();
-                int seq = packet.ReadByte();
-                int desc = packet.ReadInt32();
-
-                ClientCard card = _duel.GetCard(con, loc, seq);
-                if (card == null) continue;
-                if (card.Id == 0 && cardId > 0)
-                    card.SetId(cardId);
-                card.ActionIndex[5] = i;
-                card.ActionActivateIndex[desc] = i;
-                main.ActivableCards.Add(card);
-                main.ActivableDescs.Add(desc);
-                main.ActivableIndexes.Add(i);
-            }
-
-            main.CanBattlePhase = packet.ReadByte() != 0;
-            main.CanEndPhase = packet.ReadByte() != 0;
-            bool canShuffle = packet.ReadByte() != 0;
-
-            // 预登记合法兜底响应（优先结束回合 / 进入战阶 / 首条可执行主阶指令）
-            if (main.CanEndPhase)
-                RegisterFallbackInt(new MainPhaseAction(MainPhaseAction.MainAction.ToEndPhase).ToValue());
-            if (main.CanBattlePhase)
-                RegisterFallbackInt(new MainPhaseAction(MainPhaseAction.MainAction.ToBattlePhase).ToValue());
-            for (int k = 0; k < 6; ++k)
-            {
-                if (rawCounts[k] > 0)
-                    RegisterFallbackInt(k);
-            }
-            if (canShuffle)
-                RegisterFallbackInt(8);
-
-            MainPhaseAction chosen = _ai.OnSelectIdleCmd(main);
-            int value = chosen?.ToValue() ?? -1;
-            uint actionType = (uint)value & 0xffffu;
-            uint actionIdx = (uint)value >> 16;
-            bool isLegal = chosen != null && actionType <= 8u && !(
-                (actionType <= 5u && actionIdx >= (uint)rawCounts[actionType]) ||
-                (actionType == 6u && !main.CanBattlePhase) ||
-                (actionType == 7u && !main.CanEndPhase) ||
-                (actionType == 8u && !canShuffle));
-
-            if (!isLegal)
-            {
-                Logger.WriteErrorLine($"Invalid MainPhaseAction (value=0x{value:X8}, bp={main.CanBattlePhase}, ep={main.CanEndPhase}); using legal fallback.");
-                if (!TrySendNextFallbackResponse())
-                    SendResponseInt(new MainPhaseAction(MainPhaseAction.MainAction.ToEndPhase).ToValue());
+                Logger.WriteErrorLine("主要阶段询问不完整或没有可用命令，未提交响应。");
                 return;
             }
 
-            SendResponseInt(value);
+            // 重试顺序保持兼容。登记依据是原包，不能因本地缺卡而丢失可用命令。
+            if (options.CanEnd)
+                RegisterFallbackInt((int)ClassicIdleCommand.EndPhase);
+            if (options.CanBattle)
+                RegisterFallbackInt((int)ClassicIdleCommand.BattlePhase);
+            foreach (var choice in cards)
+            {
+                if (choice.Index == 0)
+                    RegisterFallbackInt(choice.Response);
+            }
+            if (options.CanShuffle)
+                RegisterFallbackInt((int)ClassicIdleCommand.ShuffleHand);
+
+            _duel.MainPhase = MainPhase.FromPrompt(_duel, options, cards.AsSpan());
+            int value = _ai.OnSelectIdleCmd(_duel.MainPhase)?.ToValue() ?? -1;
+            if (options.Allows(value))
+            {
+                SendResponseInt(value);
+                return;
+            }
+
+            Logger.WriteErrorLine($"Invalid MainPhaseAction (value=0x{value:X8}, bp={options.CanBattle}, ep={options.CanEnd}); using legal fallback.");
+            TrySendNextFallbackResponse();
         }
 
         private void OnSelectOption(BinaryReader packet)

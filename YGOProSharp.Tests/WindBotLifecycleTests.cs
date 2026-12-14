@@ -66,6 +66,45 @@ public sealed class WindBotLifecycleTests : IDisposable
         Assert.Equal(expected, BinaryPrimitives.ReadInt32LittleEndian(packet.AsSpan(1)));
     }
 
+    [Fact]
+    public void IdleRetryUsesOnlyAdvertisedCommandsInLegacyOrder()
+    {
+        using var bot = _service.CreateDirectClient(_info);
+        bot.Start(pumpInitialHandshake: true);
+        bot.DrainCtosPackets();
+        bot.FeedStocPacket(StocMessage.GameMsg, [(byte)GameMessage.Start, 0, 5, 0x40, 0x1f, 0, 0, 0x40, 0x1f, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0]);
+
+        int Respond(byte[] message)
+        {
+            bot.FeedStocPacket(StocMessage.GameMsg, message);
+            var packet = Assert.Single(bot.DrainCtosPackets(), p => p[0] == (byte)CtosMessage.Response);
+            return BinaryPrimitives.ReadInt32LittleEndian(packet.AsSpan(1));
+        }
+
+        // 即便本地无法定位那张卡，也要保留协议给出的特召选项。
+        Assert.Equal(7, Respond([(byte)GameMessage.SelectIdleCmd, 0, 0, 1,
+            0xe9, 3, 0, 0, 0, (byte)CardLocation.Deck, 99, 0, 0, 0, 0, 1, 1, 1]));
+        Assert.Equal(6, Respond([(byte)GameMessage.Retry]));
+        Assert.Equal(1, Respond([(byte)GameMessage.Retry]));
+        Assert.Equal(8, Respond([(byte)GameMessage.Retry]));
+        Assert.Equal(8, Respond([(byte)GameMessage.SelectIdleCmd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]));
+    }
+
+    [Fact]
+    public void EmptyAndTruncatedIdlePromptsNeverSendAnInventedEndPhase()
+    {
+        using var bot = _service.CreateDirectClient(_info);
+        bot.Start(pumpInitialHandshake: true);
+        bot.DrainCtosPackets();
+        byte[] valid = [(byte)GameMessage.SelectIdleCmd, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0];
+        bot.FeedStocPacket(StocMessage.GameMsg, valid[..^1]);
+        bot.FeedStocPacket(StocMessage.GameMsg, [(byte)GameMessage.SelectIdleCmd, .. new byte[10]]);
+        Assert.DoesNotContain(bot.DrainCtosPackets(), p => p[0] == (byte)CtosMessage.Response);
+        bot.FeedStocPacket(StocMessage.GameMsg, valid);
+        var reply = Assert.Single(bot.DrainCtosPackets(), p => p[0] == (byte)CtosMessage.Response);
+        Assert.Equal(6, BinaryPrimitives.ReadInt32LittleEndian(reply.AsSpan(1)));
+    }
+
     [Theory]
     [InlineData("error")]
     [InlineData("cancel")]

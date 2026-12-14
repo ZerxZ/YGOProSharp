@@ -6,6 +6,92 @@ public sealed class AgentTurnLifecycleTests
 {
     private static readonly byte[] Join = [(byte)StocMessage.JoinGame, 0, 0, 0, 0, 0, 0, 5];
 
+    private static List<int> CaptureResponses(InMemoryNetworkTransport server)
+    {
+        var responses = new List<int>();
+        server.DataReceived += data =>
+        {
+            if (data[0] == (byte)CtosMessage.Response)
+                responses.Add(BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(1)));
+        };
+        server.BeginReceive();
+        return responses;
+    }
+
+    [Fact]
+    public async Task IdleActionsUseGroupIndicesEvenForIdenticalEffects()
+    {
+        var (client, server) = InMemoryNetworkTransport.CreatePair();
+        using AgentDuelSession session = new("id", Guid.NewGuid(), "test", "room", "room", client,
+            () => EmptyNamedCardRepository.Instance);
+        server.BeginSend(Join);
+        byte[] card = [0xe9, 3, 0, 0, 0, (byte)CardLocation.Hand, 0];
+        byte[] effect = [0xe9, 3, 0, 0x80, 0, (byte)CardLocation.Hand, 0, 123, 0, 0, 0];
+        server.BeginSend([(byte)StocMessage.GameMsg, (byte)GameMessage.SelectIdleCmd, 0,
+            1, .. card, 0, 0, 0, 0, 2, .. effect, .. effect, 1, 1, 0]);
+        var prompt = session.GetObservation().PendingPrompt!;
+        Assert.Equal(["summon", "activate", "activate", "to_battle_phase", "to_end_phase"],
+            prompt.Choices.Select(choice => choice.Kind));
+        Assert.Equal(123, prompt.Choices[2].EffectDescription);
+        Assert.Equal(1001, prompt.Choices[2].CardCode);
+
+        var responses = CaptureResponses(server);
+        var invalid = await session.SubmitActionAsync(5, expectedPromptId: prompt.PromptId);
+        Assert.Equal("invalid_choice", invalid.StopReason);
+        Assert.Empty(responses);
+        var result = await session.SubmitActionAsync(2, expectedPromptId: prompt.PromptId, waitSettleMs: 20);
+        Assert.True(result.Success, result.Message);
+        Assert.Equal((1 << 16) | 5, Assert.Single(responses));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task IdleShuffleUsesCommandEightAndRespectsEndPhaseFlag(bool canEnd)
+    {
+        var (client, server) = InMemoryNetworkTransport.CreatePair();
+        using AgentDuelSession session = new("id", Guid.NewGuid(), "test", "room", "room", client,
+            () => EmptyNamedCardRepository.Instance);
+        server.BeginSend(Join);
+        server.BeginSend([(byte)StocMessage.GameMsg, (byte)GameMessage.SelectIdleCmd,
+            0, 0, 0, 0, 0, 0, 0, 0, (byte)(canEnd ? 1 : 0), 1]);
+        var prompt = session.GetObservation().PendingPrompt!;
+        Assert.Equal(canEnd ? 2 : 1, prompt.Choices.Count);
+        if (canEnd)
+            Assert.Equal("to_end_phase", prompt.Choices[0].Kind);
+        var shuffle = prompt.Choices[^1];
+        Assert.Equal("shuffle_hand", shuffle.Kind);
+        var responses = CaptureResponses(server);
+        var result = await session.SubmitActionAsync(shuffle.ActionIndex, expectedPromptId: prompt.PromptId, waitSettleMs: 20);
+        Assert.True(result.Success, result.Message);
+        Assert.Equal(8, Assert.Single(responses));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InvalidIdlePromptCannotReusePreviousAction(bool truncated)
+    {
+        var (client, server) = InMemoryNetworkTransport.CreatePair();
+        using AgentDuelSession session = new("id", Guid.NewGuid(), "test", "room", "room", client,
+            () => EmptyNamedCardRepository.Instance);
+        server.BeginSend(Join);
+        var responses = CaptureResponses(server);
+        byte[] valid = [(byte)StocMessage.GameMsg, (byte)GameMessage.SelectIdleCmd,
+            0, 0, 0, 0, 0, 0, 0, 0, 1, 0];
+        server.BeginSend(valid);
+        var previous = session.GetObservation().PendingPrompt!;
+        server.BeginSend(truncated ? valid[..^1] : [(byte)StocMessage.GameMsg, (byte)GameMessage.SelectIdleCmd, .. new byte[10]]);
+        var invalid = session.GetObservation();
+        Assert.Null(invalid.PendingPrompt);
+        Assert.NotNull(invalid.LastError);
+        var result = await session.SubmitActionAsync(0, expectedPromptId: previous.PromptId);
+        Assert.Equal("no_open_prompt", result.StopReason);
+        Assert.Empty(responses);
+        server.BeginSend(valid);
+        Assert.NotEqual(previous.PromptId, session.GetObservation().PendingPrompt!.PromptId);
+    }
+
     [Fact]
     public async Task CancelDuringAgentHandshakeReleasesTheOnlySlot()
     {

@@ -80,9 +80,10 @@ public readonly ref partial struct EgoBinaryWriter(ArrayBufferWriter<byte> buffe
             WriteCardRef(cards[i]);
     }
 
-    internal void WriteCardRef(EgoCard card, bool byteSequence = false)
+    internal void WriteCardRef(EgoCard card, bool byteSequence = false, bool fieldOnly = false)
     {
-        WriteUInt32(IsModern ? card.Data.Code : card.Code);
+        // Classic 将场外效果标记放在卡号最高位。现代帧由 WriteEffectDetails 单独写标记。
+        WriteUInt32(IsModern ? card.Data.Code : card.Code | (fieldOnly ? 0x80000000u : 0u));
         WriteByte((byte)card.Controller);
         WriteByte((byte)card.Location);
         // 表示形式变更与攻击对象列表的场上格位在现代协议中也只有一个字节。
@@ -96,7 +97,7 @@ public readonly ref partial struct EgoBinaryWriter(ArrayBufferWriter<byte> buffe
         for (int i = 0; i < effects.Count; i++)
         {
             EgoEffect eff = effects[i];
-            WriteCardRef(eff.Handler);
+            WriteCardRef(eff.Handler, fieldOnly: eff.IsHasProperty(EgoEffectFlag.FieldOnly));
             if (IsModern) WriteEffectDetails(eff);
             else WriteUInt32(eff.Description);
         }
