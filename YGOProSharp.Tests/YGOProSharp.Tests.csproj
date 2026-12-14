@@ -27,6 +27,7 @@
       <ProjectReference Include="..\YGOProSharp.Persistence\YGOProSharp.Persistence.csproj" />
       <ProjectReference Include="..\YGOProSharp.Protocol\YGOProSharp.Protocol.csproj" />
       <ProjectReference Include="..\YGOProSharp.Server\YGOProSharp.Server.csproj" />
+      <ProjectReference Include="../YGOProSharp.SinglePlayer/YGOProSharp.SinglePlayer.csproj" />
       <ProjectReference Include="..\YGOProSharp.Web\YGOProSharp.Web.csproj" />
       <ProjectReference Include="..\YGOProSharp.WindBot\YGOProSharp.WindBot.csproj" />
     </ItemGroup>

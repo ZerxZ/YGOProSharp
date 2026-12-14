@@ -99,14 +99,27 @@ namespace WindBot.Game
         }
 
         public GameClient(WindBotInfo Info, INamedCardRepository cardRepository, INetworkTransport customTransport)
+            : this(Info, cardRepository, customTransport, BotRuntime.Default) { }
+
+        internal BotRuntime Runtime { get; }
+        internal bool IsLocalDuel { get; }
+        internal WindBotPlayer Strategy { get; }
+        internal YGOProSharp.Core.YdkDeckData DeckData { get; }
+
+        internal GameClient(WindBotInfo Info, INamedCardRepository cardRepository, INetworkTransport customTransport, BotRuntime runtime)
         {
+            Runtime = runtime;
             ArgumentNullException.ThrowIfNull(Info);
             InstanceId = Interlocked.Increment(ref _nextInstanceId);
+            IsLocalDuel = Info.IsLocalDuel;
+            Strategy = Info.Strategy;
             Username = Info.Name;
             Deck = Info.Deck;
             DeckFile = Info.DeckFile;
+            if (Info.DeckData is { } data)
+                DeckData = data with { Main = data.Main.ToArray(), Extra = data.Extra.ToArray(), Side = data.Side.ToArray() };
             Dialog = Info.Dialog;
-            Locale = string.IsNullOrWhiteSpace(Info.Locale) ? WindBotRuntime.Locale : Info.Locale.Trim();
+            Locale = string.IsNullOrWhiteSpace(Info.Locale) ? Runtime.Locale : Info.Locale.Trim();
             Hand = Info.Hand;
             Debug = Info.Debug;
             _chat = Info.Chat;
@@ -122,9 +135,9 @@ namespace WindBot.Game
             _webSocketPath = Info.WebSocketPath;
             _webSocketFramingMode = Info.WebSocketFramingMode;
             _externalAddressHost = Info.Host;
-            _chatIntervalMilliseconds = Math.Max(0, Info.ChatIntervalMilliseconds ?? WindBotRuntime.ChatIntervalMilliseconds);
-            _duelStartChatDelayMilliseconds = Math.Max(0, Info.DuelStartChatDelayMilliseconds ?? WindBotRuntime.DuelStartChatDelayMilliseconds);
-            _maxQueuedChatMessages = Math.Max(1, Info.MaxQueuedChatMessages ?? WindBotRuntime.MaxQueuedChatMessages);
+            _chatIntervalMilliseconds = Math.Max(0, Info.ChatIntervalMilliseconds ?? Runtime.ChatIntervalMilliseconds);
+            _duelStartChatDelayMilliseconds = Math.Max(0, Info.DuelStartChatDelayMilliseconds ?? Runtime.DuelStartChatDelayMilliseconds);
+            _maxQueuedChatMessages = Math.Max(1, Info.MaxQueuedChatMessages ?? Runtime.MaxQueuedChatMessages);
         }
 
         /// <summary>
@@ -137,13 +150,13 @@ namespace WindBot.Game
         /// </summary>
         public string ResolveCardName(int cardId, string fallbackName = null)
         {
-            string effectiveLocale = string.IsNullOrWhiteSpace(Locale) ? WindBotRuntime.Locale : Locale;
+            string effectiveLocale = string.IsNullOrWhiteSpace(Locale) ? Runtime.Locale : Locale;
             if (cardId <= 0)
                 return !string.IsNullOrEmpty(fallbackName) ? fallbackName : AI.WindBotLocalization.GetFacedownMonsterName(effectiveLocale);
 
             // 1. 若在 CardDatabase 中为该 Locale 注册了专属多语种卡库，优先命中对应语种卡名
             if (!string.IsNullOrWhiteSpace(effectiveLocale) &&
-                CardDatabase.TryGetLocaleRepository(effectiveLocale, out INamedCardRepository localeRepo) &&
+                Runtime.Cards.TryGetLocaleRepository(effectiveLocale, out INamedCardRepository localeRepo) &&
                 localeRepo.TryGetCard(cardId, out NamedCard localized) &&
                 !string.IsNullOrEmpty(localized.Name))
             {
@@ -158,8 +171,8 @@ namespace WindBot.Game
                 return directCard.Name;
             }
 
-            // 3. 退回全局默认卡库
-            return CardDatabase.GetLocalizedName(cardId, effectiveLocale, fallbackName);
+            // 3. 退回当前实例的默认卡库
+            return Runtime.Cards.GetLocalizedName(cardId, effectiveLocale, fallbackName);
         }
 
         internal void SetDeckContext(string executorName)
@@ -197,6 +210,7 @@ namespace WindBot.Game
 
         public void Start()
         {
+            using var scope = Runtime.Enter();
             PrepareJoinPacket();
             CleanupRuntime();
             _disposed = false;
@@ -324,6 +338,7 @@ namespace WindBot.Game
 
         public void Tick()
         {
+            using var scope = Runtime.Enter();
             if (Connection == null)
                 return;
 
@@ -456,6 +471,7 @@ namespace WindBot.Game
 
         private void OnPacketReceived(BinaryReader reader)
         {
+            using var scope = Runtime.Enter();
             _behavior.OnPacket(reader);
         }
 
@@ -466,6 +482,7 @@ namespace WindBot.Game
 
         public void Dispose()
         {
+            using var scope = Runtime.Enter();
             if (_disposed)
                 return;
 

@@ -22,6 +22,9 @@ public sealed class WindBotDirectClient : IDisposable
     public event Action<Exception> Disconnected;
 
     public WindBotDirectClient(WindBotInfo info, INamedCardRepository cardRepository = null)
+        : this(info, cardRepository, BotRuntime.Default) { }
+
+    internal WindBotDirectClient(WindBotInfo info, INamedCardRepository cardRepository, BotRuntime runtime)
     {
         ArgumentNullException.ThrowIfNull(info);
 
@@ -30,36 +33,7 @@ public sealed class WindBotDirectClient : IDisposable
         _hostTransport.Disconnected += OnHostDisconnected;
         _hostTransport.BeginReceive();
 
-        // 纯包级直调模式无后台 Tick 循环，默认关闭聊天节流延迟以保证同步 DrainCtosPackets 即时产出。
-        WindBotInfo effectiveInfo = info;
-        if (info.ChatIntervalMilliseconds == null || info.DuelStartChatDelayMilliseconds == null)
-        {
-            effectiveInfo = new WindBotInfo
-            {
-                Name = info.Name,
-                Deck = info.Deck,
-                DeckFile = info.DeckFile,
-                Dialog = info.Dialog,
-                Locale = info.Locale,
-                Host = info.Host,
-                Port = info.Port,
-                HostInfo = info.HostInfo,
-                ExtendedJoinGame = info.ExtendedJoinGame,
-                Version = info.Version,
-                Hand = info.Hand,
-                Debug = info.Debug,
-                Chat = info.Chat,
-                ChatIntervalMilliseconds = info.ChatIntervalMilliseconds ?? 0,
-                DuelStartChatDelayMilliseconds = info.DuelStartChatDelayMilliseconds ?? 0,
-                MaxQueuedChatMessages = info.MaxQueuedChatMessages,
-                UseWebSocket = info.UseWebSocket,
-                WebSocketUseWss = info.WebSocketUseWss,
-                WebSocketPath = info.WebSocketPath,
-                WebSocketFramingMode = info.WebSocketFramingMode
-            };
-        }
-
-        Client = new GameClient(effectiveInfo, cardRepository ?? CardDatabase.Repository, _botTransport);
+        Client = new GameClient(info.ForManualPump(), cardRepository ?? runtime.Cards.Repository, _botTransport, runtime);
     }
 
     public GameClient Client { get; }

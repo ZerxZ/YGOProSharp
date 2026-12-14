@@ -1,90 +1,18 @@
-using WindBot.Game;
-using WindBot.Game.AI;
-
 namespace WindBot;
 
 public static class WindBotRuntime
 {
-    public static Random Random { get; private set; } = Random.Shared;
-    public static bool UsePreErrataEffects { get; private set; }
-    public static bool ServerMode { get; internal set; }
+    private static BotRuntime Runtime => BotRuntime.Current;
+    public static Random Random => Runtime.Random;
+    public static bool UsePreErrataEffects => Runtime.UsePreErrataEffects;
+    public static bool ServerMode { get => Runtime.ServerMode; internal set => Runtime.ServerMode = value; }
+    public static string Locale { get => Runtime.Locale; set => Runtime.Locale = value; }
+    public static int ChatIntervalMilliseconds { get => Runtime.ChatIntervalMilliseconds; set => Runtime.ChatIntervalMilliseconds = value; }
+    public static int DuelStartChatDelayMilliseconds { get => Runtime.DuelStartChatDelayMilliseconds; set => Runtime.DuelStartChatDelayMilliseconds = value; }
+    public static int MaxQueuedChatMessages { get => Runtime.MaxQueuedChatMessages; set => Runtime.MaxQueuedChatMessages = value; }
 
-    /// <summary>
-    /// 运行时默认本地化区域标识（如 <c>zh-CN</c>、<c>zh-TW</c>、<c>en-US</c>）。
-    /// </summary>
-    public static string Locale { get; set; }
-
-    /// <summary>
-    /// 运行时默认连续聊天最小间隔（毫秒）。
-    /// </summary>
-    public static int ChatIntervalMilliseconds { get; set; } = 800;
-
-    /// <summary>
-    /// 运行时默认开局聊天延迟（毫秒）。
-    /// </summary>
-    public static int DuelStartChatDelayMilliseconds { get; set; } = 4000;
-
-    /// <summary>
-    /// 运行时默认待发送聊天队列上限。
-    /// </summary>
-    public static int MaxQueuedChatMessages { get; set; } = 6;
-
-    public static void Configure(WindBotRuntimeOptions options)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-
-        Random = options.Random ?? Random.Shared;
-        UsePreErrataEffects = options.UsePreErrataEffects;
-        ServerMode = options.ServerMode;
-        Locale = string.IsNullOrWhiteSpace(options.Locale) ? null : options.Locale.Trim();
-        ChatIntervalMilliseconds = Math.Max(0, options.ChatIntervalMilliseconds);
-        DuelStartChatDelayMilliseconds = Math.Max(0, options.DuelStartChatDelayMilliseconds);
-        MaxQueuedChatMessages = Math.Max(1, options.MaxQueuedChatMessages);
-        CardDatabase.Initialize(options.CardRepository);
-        if (options.LocalizedCardRepositories != null)
-        {
-            foreach (var pair in options.LocalizedCardRepositories)
-            {
-                if (!string.IsNullOrWhiteSpace(pair.Key) && pair.Value != null)
-                    CardDatabase.RegisterLocaleRepository(pair.Key, pair.Value);
-            }
-        }
-
-        DecksManager.Init();
-
-        if (options.ExecutorProviders != null)
-        {
-            for (int i = 0; i < options.ExecutorProviders.Count; i++)
-            {
-                if (options.ExecutorProviders[i] != null)
-                    DecksManager.RegisterExecutorProvider(options.ExecutorProviders[i], options.PreferExternalDecks);
-            }
-        }
-
-        if (options.LuaRuntime != null || options.LuaScriptProvider != null || options.PreferLuaDecks || options.ThrowOnLuaScriptError)
-        {
-            DecksManager.ConfigureLua(
-                options.LuaRuntime,
-                options.LuaScriptProvider,
-                options.PreferLuaDecks,
-                options.ThrowOnLuaScriptError);
-        }
-
-        if (options.LuaDecks != null && options.LuaDecks.Count > 0)
-            DecksManager.RegisterLuaDecks(options.LuaDecks);
-
-        if (options.LuaRuntime != null || options.LuaDialogScriptProvider != null || options.PreferLuaDialogs || options.ThrowOnLuaScriptError)
-        {
-            DialogsManager.ConfigureLua(
-                options.LuaRuntime,
-                options.LuaDialogScriptProvider,
-                options.PreferLuaDialogs,
-                options.ThrowOnLuaScriptError);
-        }
-
-        if (options.LuaDialogs != null && options.LuaDialogs.Count > 0)
-            DialogsManager.RegisterLuaDialogs(options.LuaDialogs);
-    }
+    /// <summary>为直接构造的旧版客户端配置默认运行时。服务实例使用独立配置。</summary>
+    public static void Configure(WindBotRuntimeOptions options) => BotRuntime.Default.Configure(options);
 
     public static FileStream ReadFile(string directory, string filename, string extension)
     {

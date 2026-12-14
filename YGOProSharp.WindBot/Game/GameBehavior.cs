@@ -69,10 +69,12 @@ namespace WindBot.Game
             _ai = new GameAI(Game, _duel);
             try
             {
-                _ai.Executor = DecksManager.Instantiate(_ai, _duel);
+                _ai.Executor = game.Runtime.Decks.Instantiate(_ai, _duel);
                 Game.SetDeckContext(_ai.Executor.GetType().Name);
                 string deckName = Game.DeckFile ?? _ai.Executor.Deck;
-                Deck = Deck.Load(deckName, CardRepository);
+                Deck = game.DeckData == null
+                    ? Deck.Load(deckName, CardRepository)
+                    : Deck.FromData(game.DeckData, CardRepository);
                 if (Deck == null)
                 {
                     Logger.WriteErrorLine($"Failed to load deck '{deckName}'.");
@@ -390,6 +392,7 @@ namespace WindBot.Game
             int mode = packet.ReadByte();
             int duel_rule = packet.ReadByte();
             _isTag = (mode == 2);
+            _ai.IsTag = _isTag;
             _ai.Duel.IsNewRule = (duel_rule >= 4);
             _ai.Duel.IsNewRule2020 = (duel_rule >= 5);
             if (_room.Position != (int)PlayerType.Observer)

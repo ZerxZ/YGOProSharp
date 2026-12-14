@@ -10,6 +10,7 @@ YGOProSharp 通过严格的程序集单向依赖拆分核心领域、客户端�
 Cli -> Web + Mcp + Server + WindBot + Persistence + NativeApi + EgoOcg
 Web -> Mcp + AgentBridge + Server + WindBot + Persistence
 Mcp -> AgentBridge + Server + WindBot + Persistence
+SinglePlayer -> Server + AgentBridge + WindBot + Core + Abstractions
 AgentBridge / WindBot -> Core + Protocol + Abstractions
 Server -> Core + Protocol + NativeApi
 Core / Protocol / Persistence / EgoOcg -> Abstractions
@@ -25,6 +26,7 @@ NativeApi.* -> Abstractions + 对应的 Native.* 运行库
 - **`YGOProSharp.Persistence`**：唯一承载运营数据库（SQLite WAL / PostgreSQL）与多级缓存（`HybridCache` + Redis）的基础设施层，物理隔离于只读 `cards.cdb`。
 - **`YGOProSharp.AgentBridge` 与 `YGOProSharp.Mcp`**：决斗操作由 AgentBridge 通过玩家协议完成。MCP 的房间管理、DIY 和运营工具另有宿主依赖。管理权限不能扩大对局视角，工具返回值仍需单独验证。
 - **`YGOProSharp.WindBot`**：独立协议客户端库，仅依赖 `Abstractions` / `Core` / `Protocol`；统一由 `YGOProSharp.Cli` 注入 `NLuaRuntime`（Lua 5.4 沙箱）。
+- **`YGOProSharp.SinglePlayer`** 负责进程内 1v1。玩家侧使用 AgentBridge 的手动模式，Bot 侧使用独立客户端。宿主提供 `IDuelFactory` 和卡库，手动推进两个席位与嵌入式房间。详见[单机接入](../YGOProSharp.WindBot/README.md#单机对局)。
 - **`YGOProSharp.Web` & `YGOProSharp.Cli`**：ASP.NET Core 控制面与唯一命令行组合根，负责配置解析、日志装配与进程生命周期管理。
 
 ## 核心调用链摘要
@@ -59,12 +61,12 @@ AgentBridge 在允许洗手牌时追加 `shuffle_hand`，已有选项顺序保�
 
 ### 后续工作顺序
 
-下表为计划。各行可以拆成多次独立提交，先记录旧行为，再替换一个职责。
+WindBot 已先行接入单机所需的服务实例隔离、只读局面、主阶段和战斗阶段评分。调用者可显式启用 C#、Lua 或 ERS 战术，默认沿用原卡组策略。以下是剩余工作，先记录旧行为，再替换一个职责。
 
 | 顺序 | 修改范围 | 第一项交付与验收 |
 |---|---|---|
 | 1. 补齐询问与回放 | Core、Server、WindBot、AgentBridge | 依次迁移战斗、连锁、选卡。通过 [WindBotDirectClient](../YGOProSharp.WindBot/WindBotDirectClient.cs) 重放固定的席位收包，比较响应字节、重试和游标。覆盖重复效果、缺卡、强制选择、取消、截断和相邻消息。 |
-| 2. 隔离决策副作用 | WindBot | 先对主阶段生成只读快照与候选，由旧执行器实际出牌，新规则只记录建议。验证旧执行器只调用一次，旁路计算不改卡片、预选队列、随机数、台词或网络输出。 |
+| 2. 隔离决策副作用 | WindBot | 扩展到连锁与选卡。补充旁路对照，验证旧执行器只调用一次，旁路计算不改卡片、预选队列、随机数、台词或网络输出。 |
 | 3. 接入可复用战术与顾问 | WindBot、Cli、Mcp | 用一套简单卡组验证评分和复用，再引入有连续检索的卡组。分别测试开关关闭、建议过期、断线、重复、跨房间和 2v2 权限。详见下节。 |
 | 4. 分离房间和对局 | [Game](../YGOProSharp.Server/Core/Game.cs)、GameAnalyser | 先提取座位与阵营映射，再提取等待响应、超时和结算。房间独占座位，对局独占当前询问。用换先后手、换边、Tag 轮换、旁观、断线、投降和 Replay 验证。 |
 | 5. 收敛托管引擎规则 | EgoOcg | 以一次召唤为起点，拆分合法性、选择、区域变更和事件投影。Lua 与宿主走同一规则入口。固定卡库、脚本、种子和响应，逐步对照原生内核的候选、区域、LP 与事件。按 Classic、EDO、KCG 分开记录差异。 |
@@ -72,7 +74,7 @@ AgentBridge 在允许洗手牌时追加 `shuffle_hand`，已有选项顺序保�
 
 ### WindBot 的两类扩展
 
-- **本地战术**。C#、Lua、ERS 使用受限只读视图提出候选与评分。先实现可单测的本地规则。现有 `component` 和有副作用的 Executor 仍按旧顺序运行，禁止为评分反复试调用。需要后续选卡时，只在选中动作后设置一次。可从 `AI_OldSchool` 开始，使用 `AI_Yubel` 验证连续选择。
+- **本地战术**。C#、Lua、ERS 使用受限只读视图提出候选与评分。现有 `WindBotPlayer` 按候选索引返回评分结果，独立使用时可不绑定对局。现有 `component` 和有副作用的 Executor 仍按旧顺序运行，禁止为评分反复试调用。需要后续选卡时，只在选中动作后设置一次。可从 `AI_OldSchool` 开始，使用 `AI_Yubel` 验证连续选择。
 - **外部 Agent Skill**。`SKILL.md` 交给外部 MCP 客户端加载。计划由 CLI 按 Bot 实例装配建议通道，默认关闭。拟提供 `windbot_get_context` 和 `windbot_submit_advice`，只接受受限的战术目标和已注册能力。首版只影响有效期内后续匹配的决策，对局线程不等待外部请求。服务端不持有模型密钥，不发起模型请求。
 - **权限与时效**。单独授权调用者、房间、对局和 Bot 席位，召唤 Bot 不自动取得查看权。只提供该席位可见信息，排除对手暗牌、非执子队友私有信息和牌堆顺序。未来若支持当前询问的建议，再绑定局面版本、询问编号、候选标识与截止时间。非法或过期建议丢弃。外部玩家使用自己的 AgentBridge 会话，WindBot 保留自己席位的唯一发包权。
 

@@ -72,6 +72,7 @@ public sealed partial class WebControlHost : IAsyncDisposable, IDisposable
             DiyManager = _diyManager,
             NamedCardRepositoryProvider = () => _options.NamedCardRepositoryProvider?.Invoke() ?? EmptyNamedCardRepository.Instance,
             LuaRuntimeProvider = _options.LuaRuntimeProvider,
+            AvailableBotDecksProvider = _options.AvailableBotDecksProvider,
             SpawnWindBotCallback = _options.WindBotSpawner
         });
 

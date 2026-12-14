@@ -88,6 +88,7 @@ public sealed partial class AgentDuelSession : IDisposable
     private readonly Func<INamedCardRepository> _cardRepoProvider;
     private readonly CancellationTokenSource _pumpCts = new();
     private readonly Task _pumpTask;
+    private readonly bool _manualPump;
     private readonly byte[] _joinPacket;
     private readonly bool _joinAsObserver;
 
@@ -187,6 +188,22 @@ public sealed partial class AgentDuelSession : IDisposable
         uint clientVersion,
         bool joinAsObserver,
         bool extendedJoinGame)
+        : this(sessionId, ownerTokenId, playerName, roomName, joinSpec, transport, cardRepositoryProvider,
+            clientVersion, joinAsObserver, extendedJoinGame, manualPump: false) { }
+
+    /// <summary>单机玩家席位。调用方负责 Tick，不创建后台循环或等待远端结算。</summary>
+    public static AgentDuelSession CreateManual(string playerName, InMemoryNetworkTransport transport,
+        INamedCardRepository cards, uint clientVersion = 0x1362)
+    {
+        ArgumentNullException.ThrowIfNull(cards);
+        return new AgentDuelSession(Guid.NewGuid().ToString("N"), Guid.Empty, playerName, "", "", transport,
+            () => cards, clientVersion, joinAsObserver: false, extendedJoinGame: false, manualPump: true);
+    }
+
+    private AgentDuelSession(
+        string sessionId, Guid ownerTokenId, string playerName, string roomName, string joinSpec,
+        INetworkTransport transport, Func<INamedCardRepository> cardRepositoryProvider,
+        uint clientVersion, bool joinAsObserver, bool extendedJoinGame, bool manualPump)
     {
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(cardRepositoryProvider);
@@ -210,7 +227,22 @@ public sealed partial class AgentDuelSession : IDisposable
         if (transport is InMemoryNetworkTransport inMem && !inMem.IsConnected)
             inMem.Connect();
 
-        _pumpTask = Task.Run(() => RunPumpLoopAsync(_pumpCts.Token));
+        _manualPump = manualPump;
+        _pumpTask = manualPump ? Task.CompletedTask : Task.Run(() => RunPumpLoopAsync(_pumpCts.Token));
+    }
+
+    /// <summary>处理一次本地协议收发。返回本次是否读到了新的服务端消息。</summary>
+    public bool Tick()
+    {
+        if (!_manualPump)
+            throw new InvalidOperationException("只有手动模式允许显式推进。");
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            long previous = _stateRevision;
+            PumpOnceLocked();
+            return previous != _stateRevision;
+        }
     }
 
     public string SessionId { get; }
@@ -503,6 +535,9 @@ public sealed partial class AgentDuelSession : IDisposable
                 _client.Send(CtosMessage.HsStart);
             WakePumpLocked();
         }
+
+        if (_manualPump)
+            return (true, "已提交准备状态。", GetObservation(detail));
 
         // 等待服务端实际校验卡组并回传 HsPlayerChange / ErrorMsg / 开局询问，杜绝准备后读取到旧快照或漏看卡组禁限错误
         DateTime settleDeadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(350);
@@ -834,7 +869,8 @@ public sealed partial class AgentDuelSession : IDisposable
         }
 
         // 等待服务端 ocgcore 完成本次动作结算并推送后续场面移动或下一条待响应提示，彻底消除「召唤后怪兽区仍为空」滞后问题
-        await WaitPostActionSettleAsync(revBefore, Math.Clamp(waitSettleMs, 20, 4000), cancellationToken).ConfigureAwait(false);
+        if (!_manualPump)
+            await WaitPostActionSettleAsync(revBefore, Math.Clamp(waitSettleMs, 20, 4000), cancellationToken).ConfigureAwait(false);
 
         lock (_sync)
         {

@@ -198,15 +198,22 @@ public sealed class AgentTurnLifecycleTests
             SessionManager = manager, NamedCardRepositoryProvider = () => EmptyNamedCardRepository.Instance,
             ServerHost = null!, Store = null!, DiyManager = null!
         });
-        server.BeginSend(Join);
+        // 等待真实握手，避免后台发送的 PlayerInfo / JoinGame 混入后面的动作断言。
+        void RespondToJoin(byte[] data)
+        {
+            if (data[0] == (byte)CtosMessage.JoinGame)
+                server.BeginSend(Join);
+        }
+        server.DataReceived += RespondToJoin;
+        server.BeginReceive();
         var session = (await manager.CreateAndJoinSessionAsync(owner, [], 1, "test", "room")).Session!;
+        server.DataReceived -= RespondToJoin;
         server.BeginSend([(byte)StocMessage.SelectTp]);
         long old = session.GetObservation().PendingPrompt!.PromptId;
         server.BeginSend([(byte)StocMessage.SelectTp]);
         long current = session.GetObservation().PendingPrompt!.PromptId;
         Assert.NotEqual(old, current);
         var sent = new List<CtosMessage>();
-        server.BeginReceive();
         server.DataReceived += data => sent.Add((CtosMessage)data[0]);
         var outcome = await tools.DuelSubmitActionAsync(session.SessionId, expectedPromptId: old,
             steps: [new(Kind: "turn_order")], chatMessage: "test");

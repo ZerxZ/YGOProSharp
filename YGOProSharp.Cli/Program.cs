@@ -169,7 +169,8 @@ static async Task<int> RunServerAsync(CliConfiguration configuration, LogRingBuf
 
     List<string> CollectAvailableBotDeckNames()
     {
-        HashSet<string> names = new(DecksManager.GetRegisteredDeckNames(), StringComparer.OrdinalIgnoreCase);
+        var decks = GetOrCreateBotService()?.GetAvailableDeckNames() ?? DecksManager.GetRegisteredDeckNames();
+        HashSet<string> names = new(decks, StringComparer.OrdinalIgnoreCase);
         if (configuration.GetBool("EnableLuaDecks", true))
         {
             foreach (var descriptor in CliOptionsFactory.CreateLuaDeckScriptProvider(configuration).DiscoverDecks())

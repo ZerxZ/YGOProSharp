@@ -44,6 +44,28 @@ namespace WindBot.Game
                 Cards.Add(card);
         }
 
+        internal static Deck FromData(YGOProSharp.Core.YdkDeckData data, INamedCardRepository repository)
+        {
+            if (data.Main.Count is < 1 or > 60 || data.Extra.Count > 15 || data.Side.Count > 15)
+                throw new ArgumentException("内存卡组张数超出范围。", nameof(data));
+
+            Deck deck = new(repository);
+            Copy(data.Main, deck.Cards);
+            Copy(data.Extra, deck.ExtraCards);
+            Copy(data.Side, deck.SideCards);
+            return deck;
+
+            void Copy(IReadOnlyList<int> ids, IList<NamedCard> target)
+            {
+                foreach (int id in ids)
+                {
+                    if (!repository.TryGetCard(id, out var card))
+                        throw new ArgumentException($"卡库中找不到卡片 {id}。", nameof(data));
+                    target.Add(card);
+                }
+            }
+        }
+
         public static Deck Load(string name)
         {
             return Load(name, CardDatabase.Repository);

@@ -5,9 +5,35 @@ namespace WindBot
 {
     public class WindBotInfo
     {
+        /// <summary>可选的本地评分策略。未启用或没有建议时走原卡组执行器。</summary>
+        public WindBotPlayer Strategy { get; set; }
+        internal bool IsLocalDuel { get; private set; }
+
+        // 手动推进没有后台发送循环。复制配置以免修改宿主的聊天设置。
+        internal WindBotInfo ForManualPump()
+        {
+            var copy = (WindBotInfo)MemberwiseClone();
+            copy.ChatIntervalMilliseconds ??= 0;
+            copy.DuelStartChatDelayMilliseconds ??= 0;
+            return copy;
+        }
+
+        internal WindBotInfo ForLocalDuel(int version)
+        {
+            var copy = ForManualPump();
+            copy.IsLocalDuel = true;
+            copy.Name = string.IsNullOrWhiteSpace(Name) ? "WindBot" : Name;
+            copy.Version = version;
+            copy.HostInfo = string.Empty;
+            return copy;
+        }
+
         public string Name { get; set; }
         public string Deck { get; set; }
         public string DeckFile { get; set; }
+
+        /// <summary>提供内存卡组后跳过文件查找，Deck 仍用于选择执行器。</summary>
+        public YGOProSharp.Core.YdkDeckData DeckData { get; set; }
         public string Dialog { get; set; }
 
         /// <summary>

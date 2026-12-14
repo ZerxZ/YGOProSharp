@@ -13,6 +13,8 @@ namespace WindBot.Game
         public Duel Duel { get; private set; }
         public Executor Executor { get; set; }
 
+        private readonly SkillDecisions _skills;
+        internal bool IsTag { get; set; }
         private Dialogs _dialogs;
         private bool _disposed;
 
@@ -30,6 +32,8 @@ namespace WindBot.Game
             Game = game;
             Duel = duel;
 
+            if (game.Strategy != null)
+                _skills = new SkillDecisions(game.Strategy, duel);
             _dialogs = new Dialogs(game, duel);
             _activatedCards = new Dictionary<int, int>();
         }
@@ -79,7 +83,8 @@ namespace WindBot.Game
         public void OnDeckError(string card)
         {
             _dialogs.SendDeckSorry(card);
-            Thread.Sleep(1000);
+            if (!Game.IsInMemoryTransport)
+                Thread.Sleep(1000);
             _dialogs.SendSurrender();
             Game.Connection.Close();
         }
@@ -302,6 +307,8 @@ namespace WindBot.Game
         {
             _pendingAttacker = null;
             _pendingAttackTarget = null;
+            if (!IsTag && _skills?.Select(battle) is { } choice)
+                return choice;
 
             foreach (CardExecutor exec in Executor.Executors)
             {
@@ -629,6 +636,8 @@ namespace WindBot.Game
         {
             _selectingPendulumSummon = false;
             CheckSurrender();
+            if (!IsTag && _skills?.Select(main) is { } choice)
+                return choice;
             foreach (CardExecutor exec in Executor.Executors)
             {
             	if (exec.Type == ExecutorType.GoToEndPhase && main.CanEndPhase && exec.Func()) // check if should enter end phase directly

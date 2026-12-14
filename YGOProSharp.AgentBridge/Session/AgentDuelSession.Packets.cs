@@ -21,10 +21,7 @@ public sealed partial class AgentDuelSession
                 Task wakeTask;
                 lock (_sync)
                 {
-                    if (!_sentJoinHandshake && _client.IsConnected)
-                        SendInitialHandshakeLocked();
-
-                    _client.Update();
+                    PumpOnceLocked();
                     wakeTask = _pumpWakeSignal.Task;
                 }
 
@@ -47,6 +44,13 @@ public sealed partial class AgentDuelSession
                 PulseSignalLocked();
             }
         }
+    }
+
+    private void PumpOnceLocked()
+    {
+        if (!_sentJoinHandshake && _client.IsConnected)
+            SendInitialHandshakeLocked();
+        _client.Update();
     }
 
     private void HandleConnected()

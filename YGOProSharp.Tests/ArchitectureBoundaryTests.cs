@@ -150,7 +150,8 @@ public sealed class ArchitectureBoundaryTests
         string projectFile = File.ReadAllText(Path.Combine(windBotProject, "YGOProSharp.WindBot.csproj"));
         AssertDoesNotContainAny(
             projectFile,
-            ["OutputType", "StartupObject", "Microsoft.Extensions.Logging.Console"],
+            ["OutputType", "StartupObject", "Microsoft.Extensions.Logging.Console", "YGOProSharp.SinglePlayer",
+             "YGOProSharp.AgentBridge", "YGOProSharp.Server", "YGOProSharp.NativeApi", "YGOProSharp.EgoOcg"],
             "WindBot library project boundary");
 
         AssertDoesNotContainAny(

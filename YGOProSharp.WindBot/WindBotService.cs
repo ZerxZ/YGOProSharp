@@ -14,8 +14,7 @@ namespace WindBot;
 /// </summary>
 public sealed class WindBotService : IDisposable, IAsyncDisposable
 {
-    private static readonly object _configureGate = new();
-    private static WindBotService _lastConfiguredService;
+    private readonly BotRuntime _runtime = new();
 
     private readonly WindBotRuntimeOptions _options;
     private readonly ConcurrentDictionary<long, WindBotSession> _activeSessions = new();
@@ -24,7 +23,7 @@ public sealed class WindBotService : IDisposable, IAsyncDisposable
     public WindBotService(WindBotRuntimeOptions options = null)
     {
         _options = options ?? new WindBotRuntimeOptions();
-        EnsureConfigured(force: true);
+        _runtime.Configure(_options);
     }
 
     public WindBotRuntimeOptions Options => _options;
@@ -34,8 +33,14 @@ public sealed class WindBotService : IDisposable, IAsyncDisposable
     /// </summary>
     public IReadOnlyList<DecksManager.DeckCatalogItem> GetAvailableDecks()
     {
-        EnsureConfigured();
-        return DecksManager.GetRegisteredDecks();
+        ThrowIfDisposed();
+        return _runtime.Decks.GetRegisteredDecks();
+    }
+
+    public IReadOnlyList<string> GetAvailableDeckNames()
+    {
+        ThrowIfDisposed();
+        return _runtime.Decks.GetRegisteredDeckNames();
     }
 
     /// <summary>
@@ -61,8 +66,26 @@ public sealed class WindBotService : IDisposable, IAsyncDisposable
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(info);
-        EnsureConfigured();
-        return new WindBotDirectClient(info, _options.CardRepository);
+        return new WindBotDirectClient(info, _options.CardRepository, _runtime);
+    }
+
+    /// <summary>创建已启动的进程内客户端。宿主负责调用 Tick 和 Dispose，不启动后台任务。</summary>
+    public GameClient CreateLocalClient(WindBotInfo info, InMemoryNetworkTransport transport, int? version = null)
+    {
+        ThrowIfDisposed();
+        ArgumentNullException.ThrowIfNull(info);
+        ArgumentNullException.ThrowIfNull(transport);
+        var client = new GameClient(info.ForLocalDuel(version ?? info.Version), _options.CardRepository, transport, _runtime);
+        try
+        {
+            client.Start();
+            return client;
+        }
+        catch
+        {
+            client.Dispose();
+            throw;
+        }
     }
 
     /// <summary>
@@ -137,7 +160,7 @@ public sealed class WindBotService : IDisposable, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
 
         WindBotService service = new WindBotService(options.RuntimeOptions);
-        WindBotRuntime.ServerMode = true;
+        service._runtime.ServerMode = true;
         WindBotServerModeHost host = new WindBotServerModeHost(
             options.ServerPort,
             (info, token) => service.RunBotAsync(info, token),
@@ -150,12 +173,11 @@ public sealed class WindBotService : IDisposable, IAsyncDisposable
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(info);
-        EnsureConfigured();
 
         GameClient client;
         try
         {
-            client = new GameClient(info, _options.CardRepository, transport);
+            client = new GameClient(info, _options.CardRepository, transport, _runtime);
             // 先向调用方报告无法无损传输的房名，避免返回一个注定无法加入房间的后台会话。
             client.PrepareJoinPacket();
         }
@@ -233,20 +255,5 @@ public sealed class WindBotService : IDisposable, IAsyncDisposable
         await session.WaitForCompletionAsync(throwOnError: true).ConfigureAwait(false);
     }
 
-    private void EnsureConfigured(bool force = false)
-    {
-        lock (_configureGate)
-        {
-            if (force || !ReferenceEquals(_lastConfiguredService, this))
-            {
-                WindBotRuntime.Configure(_options);
-                _lastConfiguredService = this;
-            }
-        }
-    }
-
-    private void ThrowIfDisposed()
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-    }
+    private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
 }

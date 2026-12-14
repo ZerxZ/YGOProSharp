@@ -28,6 +28,7 @@ public sealed class McpRuntimeDependencies
     public required DiyPackageManager DiyManager { get; init; }
     public required Func<INamedCardRepository> NamedCardRepositoryProvider { get; init; }
     public Func<ILuaRuntime>? LuaRuntimeProvider { get; init; }
+    public Func<IReadOnlyList<string>>? AvailableBotDecksProvider { get; init; }
     public Func<Game, string?, string?, int, IReadOnlyList<string>>? SpawnWindBotCallback { get; init; }
     public Action<string, object>? PublishPublicEventCallback { get; init; }
     public PresetDeckCatalogService? PresetCatalog { get; init; }

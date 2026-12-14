@@ -85,7 +85,7 @@ public sealed class DuelLobbyAndTurnTools(McpRuntimeDependencies deps, DeckAndRe
         {
             count = presets.Length,
             presetDecks = presets,
-            windBotDecks = DecksManager.GetRegisteredDeckNames()
+            windBotDecks = deps.AvailableBotDecksProvider?.Invoke() ?? DecksManager.GetRegisteredDeckNames()
         });
     }
 

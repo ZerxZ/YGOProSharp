@@ -260,7 +260,7 @@ public sealed class DiyAndAdminTools(McpRuntimeDependencies deps, DeckAndReplayA
 
         return ToolOutcome.Ok(new
         {
-            builtInDecks = DecksManager.GetRegisteredDeckNames(),
+            builtInDecks = deps.AvailableBotDecksProvider?.Invoke() ?? DecksManager.GetRegisteredDeckNames(),
             customLuaScripts = customLua
         });
     }

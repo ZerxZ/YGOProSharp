@@ -109,7 +109,7 @@ namespace WindBot.Game.AI
                 : TryReadLocalizedJsonDialog(dialogName, effectiveLocale, out resolvedJsonName);
             bool jsonExists = jsonData != null;
 
-            if (DialogsManager.TryLoadLuaDialog(
+            if (_game.Runtime.Dialogs.TryLoadLuaDialog(
                     this,
                     _game,
                     _duel,
@@ -335,7 +335,7 @@ namespace WindBot.Game.AI
             if (staticLines == null || staticLines.Count == 0)
                 return;
 
-            string message = FormatMessage(staticLines[WindBotRuntime.Random.Next(staticLines.Count)], opts);
+            string message = FormatMessage(staticLines[_game.Runtime.Random.Next(staticLines.Count)], opts);
             if (!string.IsNullOrEmpty(message))
                 EmitChatMessage(eventKey, message);
         }
@@ -356,7 +356,7 @@ namespace WindBot.Game.AI
         {
             if (array == null || array.Count == 0)
                 return;
-            string message = FormatMessage(array[WindBotRuntime.Random.Next(array.Count)], opts);
+            string message = FormatMessage(array[_game.Runtime.Random.Next(array.Count)], opts);
             if (!string.IsNullOrEmpty(message))
                 _game.Chat(message);
         }
@@ -407,7 +407,7 @@ namespace WindBot.Game.AI
                 ? null
                 : TryReadLocalizedJsonDialog(resolvedTarget, effectiveLocale, out _);
 
-            if (DialogsManager.TryLoadLuaDialog(
+            if (_game.Runtime.Dialogs.TryLoadLuaDialog(
                     this,
                     _game,
                     _duel,
