@@ -1,0 +1,12 @@
+// 传统 OCG 接口。导出后运行时只需要内核提供的卡片 API 和常量。
+export function initial_effect(c: Card) {
+    const e = Effect.CreateEffect(c)
+    e.SetType(EFFECT_TYPE_ACTIVATE)
+    e.SetCode(EVENT_FREE_CHAIN)
+    e.SetOperation(operation)
+    c.RegisterEffect(e)
+}
+
+function operation(e: Effect, tp: int) {
+    Duel.Damage(1 - tp, 725, REASON_EFFECT)
+}

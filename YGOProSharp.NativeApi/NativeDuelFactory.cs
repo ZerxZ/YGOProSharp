@@ -28,7 +28,8 @@ public sealed unsafe class NativeDuelFactory : IDuelFactory
         lock (NativeOcgRuntime.NativeCallGate)
         {
             _runtime.EnsureInitialized();
-            using (_runtime.EnterCallScope())
+            Queue<string> diagnostics = new();
+            using (_runtime.EnterCallScope(diagnostics))
             fixed (uint* seedPtr = copy)
             {
                 IntPtr nativeHandle;
@@ -41,7 +42,7 @@ public sealed unsafe class NativeDuelFactory : IDuelFactory
                     throw NativeOcgErrors.CreateRuntimeFailure(exception);
                 }
 
-                return CreateSession(nativeHandle);
+                return CreateSession(nativeHandle, diagnostics);
             }
         }
     }
@@ -53,11 +54,12 @@ public sealed unsafe class NativeDuelFactory : IDuelFactory
         lock (NativeOcgRuntime.NativeCallGate)
         {
             _runtime.EnsureInitialized();
-            using (_runtime.EnterCallScope())
+            Queue<string> diagnostics = new();
+            using (_runtime.EnterCallScope(diagnostics))
             {
                 try
                 {
-                    return CreateSession(OcgCoreImports.CreateDuel(random.Rand()));
+                    return CreateSession(OcgCoreImports.CreateDuel(random.Rand()), diagnostics);
                 }
                 catch (Exception exception) when (NativeOcgErrors.IsNativeRuntimeFailure(exception))
                 {
@@ -67,17 +69,25 @@ public sealed unsafe class NativeDuelFactory : IDuelFactory
         }
     }
 
-    private NativeDuelSession CreateSession(IntPtr nativeHandle)
+    private NativeDuelSession CreateSession(IntPtr nativeHandle, Queue<string> diagnostics)
     {
         if (nativeHandle == IntPtr.Zero)
             throw new InvalidOperationException("Could not create native duel. Ensure YGOProSharp.Native runtime assets are available.");
 
         DuelHandle handle = new(nativeHandle);
-        NativeDuelSession session = new(_runtime, handle);
-        _runtime.Register(session);
-        // 在任何卡牌脚本与外部 PreloadScript 加载前，每局仅执行一次极低开销的 Lua 硬化引导
-        _runtime.ApplyDuelHardening(handle);
-        return session;
+        NativeDuelSession session = new(_runtime, handle, diagnostics);
+        try
+        {
+            _runtime.Register(session);
+            // 在任何卡牌脚本与外部 PreloadScript 加载前，每局仅执行一次极低开销的 Lua 硬化引导
+            _runtime.ApplyDuelHardening(handle);
+            return session;
+        }
+        catch
+        {
+            session.Dispose();
+            throw;
+        }
     }
 
     private static uint[] CreateSeedSequence(uint seed)

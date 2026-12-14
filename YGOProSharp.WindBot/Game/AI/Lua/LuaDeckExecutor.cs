@@ -4,6 +4,13 @@ using YGOProSharp.Abstractions.Scripting;
 
 namespace WindBot.Game.AI.Lua
 {
+    /// <summary>由宿主提供可选的卡组编译器，WindBot 本身只执行编译后的 Lua。</summary>
+    public interface IEraDeckCompiler
+    {
+        bool IsEraScriptAvailable { get; }
+        string CompileDeck(string source, string chunkName, ILuaScriptContext context);
+    }
+
     /// <summary>
     /// 基于泛用 Lua 抽象接口（<see cref="ILuaRuntime"/> / <see cref="ILuaScriptContext"/>）实现的 WindBot 卡组执行器。
     /// 继承自 <see cref="DefaultExecutor"/>；生命周期/决策覆写方法、内置规则映射与枚举常量表均由 <c>YGOProSharp.Generators</c> 在编译期增量生成。
@@ -90,6 +97,13 @@ namespace WindBot.Game.AI.Lua
 
             try
             {
+                if (ScriptChunkName.EndsWith(".ers", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (runtime is not IEraDeckCompiler { IsEraScriptAvailable: true } compiler)
+                        throw new NotSupportedException($"无法加载 {ScriptChunkName}，当前宿主未启用 EraScript 编译器。");
+                    scriptSource = compiler.CompileDeck(scriptSource, ScriptChunkName, _context);
+                }
+
                 Dsl = new LuaDeckDsl(this, _context, targetDeckName);
                 BindHostGlobals();
                 Dsl.BindGlobals();
@@ -435,7 +449,7 @@ namespace WindBot.Game.AI.Lua
             return function;
         }
 
-        private ILuaFunction ResolveHookObject(object callback, string hookName)
+        internal ILuaFunction ResolveHookObject(object callback, string hookName)
         {
             if (callback is ILuaFunction luaFunction)
             {

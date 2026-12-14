@@ -31,6 +31,8 @@ namespace WindBot.Game
         private string _serverHost;
         private int _serverPort;
         private short _proVersion;
+        private readonly bool _extendedJoinGame;
+        private byte[] _joinPacket;
         private readonly INamedCardRepository _cardRepository;
         private INetworkTransport _customTransport;
         private readonly bool _useWebSocket;
@@ -111,6 +113,7 @@ namespace WindBot.Game
             _serverHost = Info.Host;
             _serverPort = Info.Port;
             _roomInfo = Info.HostInfo;
+            _extendedJoinGame = Info.ExtendedJoinGame;
             _proVersion = (short)Info.Version;
             _cardRepository = cardRepository ?? EmptyNamedCardRepository.Instance;
             _customTransport = customTransport;
@@ -183,11 +186,18 @@ namespace WindBot.Game
         public void Start(INetworkTransport transport)
         {
             _customTransport = transport ?? throw new ArgumentNullException(nameof(transport));
+            _joinPacket = null;
             Start();
+        }
+
+        internal void PrepareJoinPacket()
+        {
+            _joinPacket ??= JoinGamePacket.Create(_proVersion, _roomInfo, IsInMemoryTransport || _extendedJoinGame);
         }
 
         public void Start()
         {
+            PrepareJoinPacket();
             CleanupRuntime();
             _disposed = false;
 
@@ -309,14 +319,7 @@ namespace WindBot.Game
                 Connection.Send(packet);
             }
 
-            byte[] junk = { 0xCC, 0xCC, 0x00, 0x00, 0x00, 0x00 };
-            using (BinaryWriter packet = GamePacketFactory.Create(CtosMessage.JoinGame))
-            {
-                packet.Write(_proVersion);
-                packet.Write(junk);
-                packet.WriteUnicode(_roomInfo ?? string.Empty, 20);
-                Connection.Send(packet);
-            }
+            Connection.Send(_joinPacket);
         }
 
         public void Tick()

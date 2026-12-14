@@ -1403,6 +1403,7 @@ namespace YGOProSharp.Server
             Replay.Writer.Write(StartLp);
             Replay.Writer.Write(StartHand);
             Replay.Writer.Write(DrawCount);
+            long replayOptionsPosition = Replay.Writer.BaseStream.Position;
             Replay.Writer.Write(opt);
 
             // 标准 YGOPro .yrp 与 ocgcore 装填顺序：单局 [0, 1]；2v2 Tag [0(main0), 1(tag0), 3(main1), 2(tag1)]。
@@ -1465,7 +1466,15 @@ namespace YGOProSharp.Server
             {
                 DuelStartContext duelStartContext = new(this, _duel, opt, (uint)seed);
                 OnBeforeDuelStart(this, duelStartContext);
-                opt = duelStartContext.DuelOptions;
+                if (opt != duelStartContext.DuelOptions)
+                {
+                    // 插件需在装载卡组后执行。回填录像中卡组之前的规则位，并恢复响应写入位置。
+                    opt = duelStartContext.DuelOptions;
+                    long endPosition = Replay.Writer.BaseStream.Position;
+                    Replay.Writer.BaseStream.Position = replayOptionsPosition;
+                    Replay.Writer.Write(opt);
+                    Replay.Writer.BaseStream.Position = endPosition;
+                }
             }
 
             BinaryWriter packet = GamePacketFactory.Create(GameMessage.Start);
@@ -1491,7 +1500,7 @@ namespace YGOProSharp.Server
             RefreshExtra(1);
 
             _duel.Start(opt);
-            _logger.LogInformation("Duel started. Team0Deck={Team0DeckCount}, Team1Deck={Team1DeckCount}.",
+            _logger.LogInformation("Duel started. Options={Options}, Team0Deck={Team0DeckCount}, Team1Deck={Team1DeckCount}.", opt,
                 _duel.QueryFieldCount(0, CardLocation.Deck),
                 _duel.QueryFieldCount(1, CardLocation.Deck));
 

@@ -13,6 +13,14 @@ public struct KcgPlayerOptions
     public uint StartingDrawCount;
     public uint DrawCountPerTurn;
 
+    /// <summary>
+    /// 无参构造采用标准开局参数。<c>default(KcgPlayerOptions)</c> 仍为全零，
+    /// 仅需零起手时可使用 <c>new KcgPlayerOptions(startingDrawCount: 0)</c>。
+    /// </summary>
+    public KcgPlayerOptions() : this(8000, 5, 1)
+    {
+    }
+
     public KcgPlayerOptions(uint startingLp = 8000, uint startingDrawCount = 5, uint drawCountPerTurn = 1)
     {
         StartingLp = startingLp;
@@ -20,7 +28,7 @@ public struct KcgPlayerOptions
         DrawCountPerTurn = drawCountPerTurn;
     }
 
-    public static KcgPlayerOptions Default => new(8000, 5, 1);
+    public static KcgPlayerOptions Default => new();
 }
 
 /// <summary>

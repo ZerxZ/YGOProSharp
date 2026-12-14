@@ -613,18 +613,9 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
         duel.EventBus.EnterCompoundAction();
         try
         {
-            int defSide = 1 - attacker.Controller;
             int atkSide = attacker.Controller;
-            if (_battleDamage[defSide] > 0 && !duel.IsEnded)
-            {
-                int inflicted = duel.Damage(defSide, _battleDamage[defSide], EgoReason.Battle);
-                duel.EventBus.Raise(EgoEffectCode.EventBattleDamage, defSide, attacker, EgoReason.Battle, eventValue: inflicted);
-            }
-            if (_battleDamage[atkSide] > 0 && !duel.IsEnded)
-            {
-                int inflicted = duel.Damage(atkSide, _battleDamage[atkSide], EgoReason.Battle);
-                duel.EventBus.Raise(EgoEffectCode.EventBattleDamage, atkSide, target ?? attacker, EgoReason.Battle, eventValue: inflicted);
-            }
+            ApplyToPlayer(1 - atkSide, attacker);
+            ApplyToPlayer(atkSide, target ?? attacker);
         }
         finally
         {
@@ -639,6 +630,15 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
             _damageStage = DamageStage.AfterDamage;
         else
             AfterBattleDamage();
+
+        void ApplyToPlayer(int player, EgoCard source)
+        {
+            if (_battleDamage[player] <= 0 || duel.IsEnded)
+                return;
+            int inflicted = duel.InflictBattleDamage(player, _battleDamage[player]);
+            if (inflicted > 0)
+                duel.EventBus.Raise(EgoEffectCode.EventBattleDamage, player, source, EgoReason.Battle, eventValue: inflicted);
+        }
     }
 
     private void AfterBattleDamage()

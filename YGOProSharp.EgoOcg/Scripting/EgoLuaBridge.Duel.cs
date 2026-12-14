@@ -609,14 +609,15 @@ public sealed partial class EgoLuaBridge
     [EgoLuaMethod("Duel", "GetFirstTarget", Summary = "获取当前连锁项的第一个对象卡片", Compat = EgoLuaApiCompat.All)]
     public EgoCard? DuelGetFirstTarget() => _duel.Chains.ActiveContextLink?.Context.Targets.GetFirst();
 
+    [EgoLuaMethod("Duel", "GetTargetCards", Summary = "返回当前连锁项中仍与指定效果有关联的对象", Compat = EgoLuaApiCompat.Ego)]
+    public EgoGroup DuelGetTargetCards(EgoEffect effect) =>
+        _duel.Chains.ActiveContextLink is { } link
+            ? new EgoGroup(link.Context.Targets.Where(c => c.IsRelateToEffect(effect)))
+            : new EgoGroup();
+
     [EgoLuaMethod("Duel", "GetTargetsRelateToChain", Summary = "获取当前连锁项仍有效关联的全部对象卡片集合", Compat = EgoLuaApiCompat.All)]
-    public EgoGroup DuelGetTargetsRelateToChain()
-    {
-        EgoChainLink? link = _duel.Chains.ActiveContextLink;
-        if (link is null)
-            return new EgoGroup();
-        return new EgoGroup(link.Context.Targets.Where(t => t.IsRelateToEffect(link.Effect)));
-    }
+    public EgoGroup DuelGetTargetsRelateToChain() =>
+        _duel.Chains.ActiveContextLink is { } link ? DuelGetTargetCards(link.Effect) : new EgoGroup();
 
     [EgoLuaMethod("Duel", "GetOperatedGroup", Summary = "获取最近一次规则操作实际影响的卡片集合", Compat = EgoLuaApiCompat.All)]
     public EgoGroup DuelGetOperatedGroup() => _duel.LastOperatedGroup.Clone();

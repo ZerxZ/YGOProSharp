@@ -71,16 +71,7 @@ public sealed partial class AgentDuelSession
             _client.Send(ms.ToArray());
         }
 
-        using (MemoryStream ms = new())
-        using (BinaryWriter writer = new(ms, Encoding.UTF8, leaveOpen: true))
-        {
-            writer.Write((byte)CtosMessage.JoinGame);
-            writer.Write(_clientVersion);
-            writer.Write(new byte[] { 0xCC, 0xCC, 0x00, 0x00, 0x00, 0x00 });
-            writer.WriteUnicode(JoinSpec, 20);
-            writer.Flush();
-            _client.Send(ms.ToArray());
-        }
+        _client.Send(_joinPacket);
     }
 
     private void HandleDisconnected(Exception? ex)

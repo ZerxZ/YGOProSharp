@@ -154,7 +154,12 @@ public static class CliOptionsFactory
                       ?? configuration.GetString("Engine")
                       ?? Environment.GetEnvironmentVariable("YGOPRO_OCG_ENGINE")
                       ?? "ygo").Trim().ToLowerInvariant();
-        return raw is "ego" or "egoocg" or "pure" ? "ego" : "ygo";
+        return raw switch
+        {
+            "ygo" => "ygo",
+            "ego" or "egoocg" or "pure" => "ego",
+            _ => throw new ArgumentException($"不支持的 OcgEngine 值 '{raw}'。服务端仅支持 ygo 和 ego。")
+        };
     }
 
     public static bool ShouldStartServerBot(CliConfiguration configuration)
@@ -180,6 +185,7 @@ public static class CliOptionsFactory
         info.Host = configuration.GetString("Host", info.Host);
         info.Port = configuration.GetInt("Port", info.Port);
         info.HostInfo = configuration.GetString("HostInfo", info.HostInfo);
+        info.ExtendedJoinGame = configuration.GetBool("ExtendedJoinGame", info.ExtendedJoinGame);
         info.Version = configuration.GetInt("Version", info.Version);
         info.Hand = configuration.GetInt("Hand", info.Hand);
         info.Debug = configuration.GetBool("Debug", info.Debug);
@@ -243,22 +249,16 @@ public static class CliOptionsFactory
         };
     }
 
-    private static FileSystemLuaDeckScriptProvider CreateLuaDeckScriptProvider(CliConfiguration configuration)
+    internal static FileSystemLuaDeckScriptProvider CreateLuaDeckScriptProvider(CliConfiguration configuration)
     {
         List<string> directories = new();
         AddSplitPaths(directories, configuration.GetString("LuaDeckDir"));
         AddSplitPaths(directories, configuration.GetString("LuaDeckDirs"));
 
-        if (directories.Count == 0)
-            return new FileSystemLuaDeckScriptProvider();
-
-        // 自定义目录优先，再回退集中目录 Decks/Lua（及兼容路径）
-        directories.Add(Path.Combine("Decks", "Lua"));
-        directories.Add(Path.Combine("Deck", "Lua"));
-        directories.Add(Path.Combine(AppContext.BaseDirectory, "Decks", "Lua"));
-        directories.Add(Path.Combine(AppContext.BaseDirectory, "Deck", "Lua"));
-        directories.Add("LuaDecks");
-        directories.Add(Path.Combine(AppContext.BaseDirectory, "LuaDecks"));
+        directories.AddRange(new FileSystemLuaDeckScriptProvider().SearchDirectories);
+        string root = configuration.GetString("RootPath") ?? Environment.GetEnvironmentVariable("YGOPRO_ROOT_PATH") ?? ".";
+        directories.Add(Path.Combine(root, "Decks", "Lua"));
+        directories.Add(Path.Combine(root, "windbot", "Decks", "Lua"));
         return new FileSystemLuaDeckScriptProvider(directories.Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
     }
 

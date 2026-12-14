@@ -17,16 +17,14 @@ public sealed partial class OperationalStore
         string? packageId = null,
         int limit = 100,
         CancellationToken cancellationToken = default)
+        => (await GetDiyProposalPageAsync(statusFilter, packageId, limit, 0, false, cancellationToken).ConfigureAwait(false)).Proposals;
+
+    public async Task<(IReadOnlyList<DiyProposalEntity> Proposals, int Total, int PendingCount)> GetDiyProposalPageAsync(
+        string? statusFilter, string? packageId, int limit, int offset, bool countOnly, CancellationToken cancellationToken = default)
     {
         int clamped = Math.Clamp(limit, 1, 300);
         await using OperationalDbContext db = _dbManager.CreateDbContext();
         IQueryable<DiyProposalEntity> q = db.DiyProposals.AsNoTracking();
-
-        if (!string.IsNullOrWhiteSpace(statusFilter))
-        {
-            string normStatus = statusFilter.Trim().ToLowerInvariant();
-            q = q.Where(p => p.Status == normStatus);
-        }
 
         if (!string.IsNullOrWhiteSpace(packageId))
         {
@@ -34,7 +32,17 @@ public sealed partial class OperationalStore
             q = q.Where(p => p.PackageId == normPkg);
         }
 
-        return await q.OrderByDescending(p => p.CreatedAt).Take(clamped).ToListAsync(cancellationToken).ConfigureAwait(false);
+        // 待审角标独立于所选状态和页码，计数时不加载提案里的脚本和图片。
+        int pendingCount = await q.CountAsync(p => p.Status == "pending", cancellationToken).ConfigureAwait(false);
+        string? status = statusFilter?.Trim().ToLowerInvariant();
+        if (!string.IsNullOrEmpty(status))
+            q = q.Where(p => p.Status == status);
+        int total = status == "pending" ? pendingCount : await q.CountAsync(cancellationToken).ConfigureAwait(false);
+        if (countOnly)
+            return ([], total, pendingCount);
+        var proposals = await q.OrderByDescending(p => p.CreatedAt).ThenByDescending(p => p.Id)
+            .Skip(Math.Max(offset, 0)).Take(clamped).ToListAsync(cancellationToken).ConfigureAwait(false);
+        return (proposals, total, pendingCount);
     }
 
     public async Task<DiyProposalEntity?> GetDiyProposalByIdAsync(Guid proposalId, CancellationToken cancellationToken = default)

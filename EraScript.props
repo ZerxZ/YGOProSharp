@@ -1,0 +1,11 @@
+<Project>
+    <!-- CLI 和 EgoOcg 使用同一份可选编译器，独立构建可通过 EnableLocalEraScript=false 禁用。 -->
+    <PropertyGroup>
+        <EnableLocalEraScript Condition="'$(EnableLocalEraScript)' == ''">true</EnableLocalEraScript>
+        <EraScriptRepoRoot Condition="'$(EraScriptRepoRoot)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\EraScript'))</EraScriptRepoRoot>
+        <HasLocalEraScript Condition="'$(EnableLocalEraScript)' == 'true' and Exists('$(EraScriptRepoRoot)\src\EraScript\EraScript.csproj') and Exists('$(EraScriptRepoRoot)\src\EraScript.Runtime.NLua\EraScript.Runtime.NLua.csproj')">true</HasLocalEraScript>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(HasLocalEraScript)' == 'true'">
+        <ProjectReference Include="$(EraScriptRepoRoot)\src\EraScript\EraScript.csproj" />
+    </ItemGroup>
+</Project>

@@ -228,7 +228,7 @@ public sealed partial class WebControlHost : IAsyncDisposable, IDisposable
         IServerAddressesFeature? addrFeature = app.Services.GetService<IServer>()?.Features.Get<IServerAddressesFeature>();
         BoundAddresses = addrFeature?.Addresses.ToArray() ?? [$"http://{bindHost}:{_options.Port}"];
         _logger.LogInformation(
-            "Web control plane listening on {Addresses} (PlayerPortal='/', AdminPanel='/admin', Mcp='/mcp', UnifiedPortal={UnifiedPortal}, StaticRoot={StaticRoot}).",
+            "Web control plane listening on {Addresses} (Mcp='/mcp', UnifiedPortal={UnifiedPortal}, StaticRoot={StaticRoot}).",
             string.Join(", ", BoundAddresses),
             _options.EnableUnifiedPortal,
             staticRoot ?? "<none>");

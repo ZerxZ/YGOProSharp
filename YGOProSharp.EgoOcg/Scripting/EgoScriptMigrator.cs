@@ -21,7 +21,8 @@ public sealed record EgoMigrationOptions
     public EgoCardKey? CardKey { get; init; }
     public uint? TargetCardCode { get; init; }
     public string? CardName { get; init; }
-    public bool EmbedEgoV2CompatShim { get; init; } = true;
+    /// <summary>仅为旧调用方保留。默认静态导出，无法转换时返回诊断。</summary>
+    public bool EmbedEgoV2CompatShim { get; init; }
 }
 
 public sealed record EgoMigrationReport(
@@ -65,6 +66,8 @@ public static partial class EgoScriptMigrator
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(eraSource);
         options ??= new EgoMigrationOptions();
+        if (!options.EmbedEgoV2CompatShim)
+            return ExportPureLua(eraSource, target, options);
 
         List<string> warnings = [];
         List<string> egoOnlyFeatures = [];

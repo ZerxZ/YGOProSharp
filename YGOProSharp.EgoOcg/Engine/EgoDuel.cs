@@ -48,6 +48,7 @@ public sealed partial class EgoDuel : IDisposable
     private readonly List<EgoDuelEvent> _eventLog = [];
     private readonly List<EgoCard> _stepSummoningBuffer = [];
     private readonly EgoWireEventProjector _wireProjector;
+    private EgoDuelHooks? _hooks;
 
     private uint _nextCardId = 1;
     private uint _nextEffectId = 1;
@@ -116,6 +117,21 @@ public sealed partial class EgoDuel : IDisposable
 
     public event Action<EgoDuelEvent>? EventEmitted;
 
+    /// <summary>仅属于本局的宿主钩子。未注册时不创建分发器。</summary>
+    public EgoDuelHooks Hooks
+    {
+        get
+        {
+            ThrowIfDisposed();
+            if (_hooks is null)
+            {
+                _hooks = new EgoDuelHooks(this);
+                EventBus.EventRaised += _hooks.Raise;
+            }
+            return _hooks;
+        }
+    }
+
     public EgoDuel(EgoDuelOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -147,6 +163,7 @@ public sealed partial class EgoDuel : IDisposable
         Battle = new EgoBattleResolver(this);
         EventBus = new EgoEventBus(this);
         LuaBridge = new EgoLuaBridge(this);
+        options.ConfigureHooks?.Invoke(Hooks);
         _luaRuntime?.Attach(this, LuaBridge);
     }
 
@@ -1073,6 +1090,9 @@ public sealed partial class EgoDuel : IDisposable
         int finalRule = overrideMasterRule ?? Ruleset.MasterRule;
         Ruleset = EgoDuelRuleset.From(finalFlags, finalRule);
         _started = true;
+        _hooks?.Starting();
+        if (IsEnded)
+            return;
 
         if (Options.ShuffleOnStart && !Ruleset.IsPseudoShuffle)
         {
@@ -1189,6 +1209,17 @@ public sealed partial class EgoDuel : IDisposable
                     return EgoDuelStatus.Awaiting;
 
                 _hasResponse = false;
+                if (_hooks is not null)
+                {
+                    bool accepted = _hooks.AcceptResponse(new EgoResponseRequest(_pendingPrompt, _responseInt, _responseBytes));
+                    if (IsEnded)
+                        break;
+                    if (!accepted)
+                    {
+                        RejectAndRetry(_pendingPrompt);
+                        break;
+                    }
+                }
                 HandlePendingResponse();
             }
             else if (_startup != StartupStage.None)
@@ -1285,6 +1316,7 @@ public sealed partial class EgoDuel : IDisposable
         duelEvent = MarkMoveBatch(duelEvent);
         _eventLog.Add(duelEvent);
         _wireProjector.Project(duelEvent);
+        _hooks?.Emit(duelEvent);
         EventEmitted?.Invoke(duelEvent);
     }
 
@@ -1644,6 +1676,11 @@ public sealed partial class EgoDuel : IDisposable
         if (_disposed)
             return;
         _disposed = true;
+        if (_hooks is not null)
+        {
+            EventBus.EventRaised -= _hooks.Raise;
+            _hooks.Close();
+        }
         Interactions.CancelAll();
         _luaRuntime?.Dispose();
     }

@@ -740,18 +740,21 @@ public sealed partial class WebControlHost
 
     [HttpGet("/api/v1/diy/proposals")]
     [AdminAuth(RbacPermissions.DiyView)]
-    private async Task<IResult> ListDiyProposalsAsync(string? status, string? packageId, int? limit, CancellationToken ct)
+    private async Task<IResult> ListDiyProposalsAsync(
+        string? status, string? packageId, int? limit, int? offset, bool? countOnly, CancellationToken ct)
     {
-        IReadOnlyList<DiyProposalEntity> proposals = await _store.ListDiyProposalsAsync(status, packageId, limit ?? 80, ct).ConfigureAwait(false);
-        return Results.Ok(new { proposals });
+        if (offset is < 0)
+            return Results.BadRequest(new { message = "提案列表偏移量不能为负数。" });
+        var (proposals, total, pendingCount) = await _store.GetDiyProposalPageAsync(
+            status, packageId, limit ?? 80, offset ?? 0, countOnly == true, ct).ConfigureAwait(false);
+        return Results.Ok(new { proposals, total, pendingCount });
     }
 
     [HttpGet("/api/v1/diy/proposals/{proposalId:guid}/inspect-ypk")]
     [AdminAuth(RbacPermissions.DiyView)]
     private async Task<IResult> InspectProposalStagedYpkAsync(Guid proposalId, CancellationToken ct)
     {
-        IReadOnlyList<DiyProposalEntity> list = await _store.ListDiyProposalsAsync(null, null, 200, ct).ConfigureAwait(false);
-        DiyProposalEntity? found = list.FirstOrDefault(p => p.Id == proposalId);
+        DiyProposalEntity? found = await _store.GetDiyProposalByIdAsync(proposalId, ct).ConfigureAwait(false);
         if (found is null)
             return Results.NotFound(new { message = "未找到该提案。" });
 
@@ -777,8 +780,7 @@ public sealed partial class WebControlHost
     [AdminAuth(RbacPermissions.DiyView)]
     private async Task<IResult> GetProposalStagedYpkEntryAsync(HttpContext http, Guid proposalId, string? path, int? cardId, int? alias, CancellationToken ct)
     {
-        IReadOnlyList<DiyProposalEntity> list = await _store.ListDiyProposalsAsync(null, null, 200, ct).ConfigureAwait(false);
-        DiyProposalEntity? found = list.FirstOrDefault(p => p.Id == proposalId);
+        DiyProposalEntity? found = await _store.GetDiyProposalByIdAsync(proposalId, ct).ConfigureAwait(false);
         if (found is null)
             return Results.NotFound(new { message = "未找到该提案。" });
 

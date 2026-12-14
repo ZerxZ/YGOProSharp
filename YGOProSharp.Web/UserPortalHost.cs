@@ -188,7 +188,8 @@ public sealed partial class UserPortalHost : IAsyncDisposable, IDisposable
 
         IServerAddressesFeature? addrFeature = app.Services.GetService<IServer>()?.Features.Get<IServerAddressesFeature>();
         BoundAddresses = addrFeature?.Addresses.ToArray() ?? [$"http://{bindHost}:{_options.Port}"];
-        _logger.LogInformation("User portal listening on {Addresses} (GameServerPort={GamePort}).", string.Join(", ", BoundAddresses), _serverHost.Server.Options.Port);
+        _logger.LogInformation("User portal listening on {Addresses} (GameServerPort={GamePort}, StaticRoot={StaticRoot}).",
+            string.Join(", ", BoundAddresses), _serverHost.Server.Options.Port, staticRoot ?? "<none>");
     }
 
     public async Task StopAsync(CancellationToken cancellationToken = default)

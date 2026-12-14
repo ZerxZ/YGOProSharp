@@ -1,0 +1,17 @@
+// 送墓一张其他卡作为代价，使对象无效。本回合记录标记，并询问是否回复 LP。
+component("seal")
+    add_condition("no_flag")
+    add_cost("send_grave_cost")
+    add_target("disable", {zone: "monster"})
+    add_component("register_flag", {label: 7, until_end: true})
+    add_component("recover", {amount: 300, ask: 1})
+component_end()
+
+card("星轨封印")
+    effect("ignition_mzone")
+        set_string_id(0)
+        set_hint_timing(0, "chain_end")
+        set_count_index(2, 199004104)
+        add_component("seal")
+    effect_end()
+card_end()

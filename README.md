@@ -53,12 +53,18 @@ dotnet build YGOProSharp.slnx -c Release
 # 运行测试
 dotnet run --project YGOProSharp.Tests/YGOProSharp.Tests.csproj -c Release
 
-# 启动服务端（OcgEngine 支持 ygo / ego，单端口 :7912 同时承载大厅、管理后台与 /mcp）
-dotnet run --project YGOProSharp.Cli/YGOProSharp.Cli.csproj -c Release -- server RootPath=. MultiRoom=true EnableWeb=true Port=7911 WebPort=7912
+# 从仓库根目录启动服务端，明确使用当前目录中的卡库和脚本
+dotnet run --project YGOProSharp.Cli/YGOProSharp.Cli.csproj -c Release -- server RootPath="$PWD" OcgEngine=ygo MultiRoom=true EnableWeb=true Port=7911 WebPort=7912
 
 # 启动 WindBot 客户端
-dotnet run --project YGOProSharp.Cli/YGOProSharp.Cli.csproj -c Release -- windbot DbPath=cards.cdb Host=127.0.0.1 Port=7911 Deck=AI_Yubel
+dotnet run --project YGOProSharp.Cli/YGOProSharp.Cli.csproj -c Release -- windbot DbPath="$PWD/cards.cdb" Host=127.0.0.1 Port=7911 Deck=AI_Yubel
 ```
+
+启动后打开 [大厅](http://127.0.0.1:7912/) 或 [管理后台](http://127.0.0.1:7912/admin)，MCP 入口为 `/mcp`。前端构建会生成 `YGOProSharp.Web/wwwroot/index.html`，随后 .NET 构建将静态文件复制到输出目录。也可用 `WebStaticRoot` 指定包含 `index.html` 的绝对目录。缺少前端时 API 仍可用，启动警告会提示入口路径。
+
+服务端默认使用 `OcgEngine=ygo`（Classic 原生内核），也支持 `OcgEngine=ego`（托管内核）。两者均使用 YGOPro Classic 协议。EDO 和 KCG 目前提供独立 API 包，填写 `edo`、`kcg` 或其他未知引擎名会以退出码 2 停止启动。
+
+WindBot 通过网络加入房间时，`HostInfo` 默认最多 19 个 UTF-16 单元，包含房间规则前缀。连接支持扩展房名的服务端（含本项目）时可加 `ExtendedJoinGame=true`，上限为 29 个单元。内置机器人会自动使用扩展格式，短房名仍发旧版包。
 
 Docker Compose 部署（复制 `.env.example` 为 `.env`）：
 

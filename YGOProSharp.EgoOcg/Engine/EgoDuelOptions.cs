@@ -64,6 +64,9 @@ public sealed record EgoDuelOptions
     public IEgoLuaRuntime? LuaRuntime { get; init; }
     public Action<string, EgoLogType>? LogHandler { get; init; }
 
+    /// <summary>每次创建对局时为该局注册宿主钩子。同一份配置可以用于多局。</summary>
+    public Action<EgoDuelHooks>? ConfigureHooks { get; init; }
+
     /// <summary>
     /// 是否允许脚本调用 <c>Debug.AddCard</c> / <c>Debug.SetPlayerInfo</c> 等状态改写调试接口（默认关闭，仅残局/测试可开启；<c>Debug.Message</c> 始终可用）。
     /// </summary>

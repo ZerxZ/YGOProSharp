@@ -1239,11 +1239,12 @@ public sealed partial class EraScriptEgoRuntime
             {
                 if (ctx.Get(0) is EgoGroup grp && ctx.Get(1) is LuaFunction fn)
                 {
+                    var extra = ctx.Slice(2);
                     foreach (EgoCard c in grp.ToList())
                     {
                         try
                         {
-                            _ = InvokeLuaSync(fn, [c]);
+                            _ = InvokeLuaSync(fn, [c, .. extra]);
                         }
                         catch (Exception ex)
                         {

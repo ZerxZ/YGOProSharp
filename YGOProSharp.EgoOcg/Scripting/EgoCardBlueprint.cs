@@ -995,9 +995,9 @@ public sealed class EgoCardBlueprint
 
         if (eb.CostActions.Count > 0)
         {
-            effect.Cost = ctx =>
-                eb.CostActions.All(a => a.CanExecuteAsCost(ctx)) &&
-                eb.CostActions.All(a => a.Execute(ctx));
+            bool CanPay(EgoEffectContext ctx) => eb.CostActions.All(a => a.CanExecuteAsCost(ctx));
+            effect.CostCheck = CanPay;
+            effect.Cost = ctx => CanPay(ctx) && eb.CostActions.All(a => a.Execute(ctx));
         }
 
         if (eb.OperationActions.Count > 0)

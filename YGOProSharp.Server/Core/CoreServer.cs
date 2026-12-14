@@ -848,7 +848,7 @@ namespace YGOProSharp.Server
             _logger.LogInformation("Rejected connection from {PlayerName} because maintenance mode is active.", player.Name);
         }
 
-        private static void SendJoinRejection(Player player, string message)
+        internal static void SendJoinRejection(Player player, string message)
         {
             using (BinaryWriter packet = GamePacketFactory.Create(StocMessage.Chat))
             {

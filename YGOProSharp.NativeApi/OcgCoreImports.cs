@@ -51,7 +51,8 @@ internal static unsafe partial class OcgCoreImports
 
     [LibraryImport(LibraryName, EntryPoint = "get_log_message")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
-    internal static partial void GetLogMessage(DuelHandle duel, byte* buffer);
+    // 仅在同步消息回调中借用原生指针。建局期间还没有可用的 DuelHandle。
+    internal static partial void GetLogMessage(IntPtr duel, byte* buffer);
 
     [LibraryImport(LibraryName, EntryPoint = "get_message")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]

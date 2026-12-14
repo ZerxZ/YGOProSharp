@@ -17,6 +17,7 @@ import {
   Sparkles, Video, ShieldCheck, Search, Eye, Plus, BookOpen, Radio
 } from 'lucide-react';
 import { apiFetch, setPortalCsrfToken } from './api';
+import { fetchReplayPage, replayPageSize, watchPage, type ReplayPage } from './historyQueries';
 import { QuickCopyPill, RoomConfigurator } from './RoomConfigurator';
 import {
   SmallCopy,
@@ -182,7 +183,7 @@ export function UserPortalApp({
   const [status, setStatus] = useState<LobbyStatus>('loading');
   const [connected, setConnected] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [replayUnavailable, setReplayUnavailable] = useState(false);
+  const [recentUnavailable, setRecentUnavailable] = useState(false);
   const [packagesUnavailable, setPackagesUnavailable] = useState(false);
   const lobbyRequest = useRef(0);
   const roomRequest = useRef(0);
@@ -193,8 +194,17 @@ export function UserPortalApp({
   const [selectedRoom, setSelectedRoom] = useState<any>(null);
   const [selectedReplayDetail, setSelectedReplayDetail] = useState<any>(null);
   const [loadingReplayId, setLoadingReplayId] = useState<number | null>(null);
-  const [replays, setReplays] = useState<any[]>([]);
-  const [replayFilter, setReplayFilter] = useState<string>('');
+  const replayRequest = useRef(0);
+  const [recentPage, setRecentPage] = useState<ReplayPage | null>(null);
+  const [replayQuery, setReplayQuery] = useState<{ filter: string; cursors: number[] }>({ filter: '', cursors: [] });
+  const [searchPage, setSearchPage] = useState<ReplayPage | null>(null);
+  const [searchFailed, setSearchFailed] = useState(false);
+  const { filter: replayFilter, cursors } = replayQuery;
+  const showRecent = !replayFilter.trim() && cursors.length === 0;
+  const replayPage = showRecent ? recentPage : searchPage;
+  const replayUnavailable = showRecent ? recentUnavailable : searchFailed;
+  const filteredReplays = replayPage?.replays ?? [];
+  const replayOffset = cursors.length * replayPageSize;
   const [diyPackages, setDiyPackages] = useState<any[]>([]);
   const [cards, setCards] = useState<any[] | null>(null);
   const [searching, setSearching] = useState(false);
@@ -268,7 +278,12 @@ export function UserPortalApp({
         if (current()) failed(true);
       }
     };
-    void updateList('/api/portal/replays?limit=30', 'replays', setReplays, setReplayUnavailable);
+    // 大厅广播只更新最新一页，避免把正在查看的搜索结果或历史页冲掉。
+    void fetchReplayPage('').then(page => {
+      if (!current()) return;
+      setRecentPage(page);
+      setRecentUnavailable(false);
+    }).catch(() => { if (current()) setRecentUnavailable(true); });
     void updateList('/api/portal/diy/packages', 'packages', setDiyPackages, setPackagesUnavailable);
     void apiFetch('/api/portal/overview').then(ov => {
       if (current()) setOverview(ov);
@@ -294,20 +309,49 @@ export function UserPortalApp({
     [closePanel, notify]
   );
 
+  const closeReplayDetail = () => {
+    replayRequest.current++;
+    setSelectedReplayDetail(null);
+    setLoadingReplayId(null);
+  };
+
+  const changeReplayQuery = (filter: string, cursors: number[] = []) => {
+    closeReplayDetail();
+    setSearchPage(null);
+    setSearchFailed(false);
+    setReplayQuery({ filter, cursors });
+  };
+
+  useEffect(() => {
+    if (showRecent) return;
+    return watchPage(
+      signal => fetchReplayPage(replayQuery.filter, replayQuery.cursors.at(-1), signal),
+      setSearchPage,
+      () => setSearchFailed(true),
+      replayQuery.cursors.length ? 0 : 300
+    );
+  }, [showRecent, replayQuery]);
+
   const openReplayDetail = useCallback(
     async (duelId: number) => {
+      const request = ++replayRequest.current;
       setLoadingReplayId(duelId);
       try {
-        const detail = await apiFetch(`/api/portal/replays/${duelId}/detail`);
+        const detail = replayPage?.detail?.duelId === duelId
+          ? replayPage.detail
+          : await apiFetch(`/api/portal/replays/${duelId}/detail`);
+        if (request !== replayRequest.current) return;
         setSelectedReplayDetail(detail);
-        setTimeout(() => replayTheaterRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 80);
+        setTimeout(() => {
+          if (request === replayRequest.current) replayTheaterRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }, 80);
       } catch (err) {
-        notify(err instanceof Error ? err.message : '读取赛后复盘详情失败', 'err');
+        if (request === replayRequest.current) notify(err instanceof Error ? err.message : '读取赛后复盘详情失败', 'err');
       } finally {
-        setLoadingReplayId(null);
+        if (request === replayRequest.current) setLoadingReplayId(null);
       }
     },
-    [notify]
+    [notify, replayPage?.detail]
   );
 
   useEffect(() => {
@@ -478,17 +522,6 @@ export function UserPortalApp({
     });
   }, [rooms, roomFilter, roomKeyword]);
 
-  const filteredReplays = useMemo(() => {
-    if (!replayFilter.trim()) return replays;
-    const kw = replayFilter.trim().toLowerCase();
-    return replays.filter(
-      (r) =>
-        String(r.replayCode || '').toLowerCase().includes(kw) ||
-        String(r.roomName || '').toLowerCase().includes(kw) ||
-        (r.players || []).some((p: any) => String(p.playerName || '').toLowerCase().includes(kw))
-    );
-  }, [replays, replayFilter]);
-
   const gameHost = overview?.publicGameHost || surfaceInfo.publicGameHost || window.location.hostname;
   const gamePort = overview?.gamePort || surfaceInfo.gamePort || 7911;
   const fullServerAddr = `${gameHost}:${gamePort}`;
@@ -590,7 +623,7 @@ export function UserPortalApp({
         <DuelLobby
           overview={overview} server={fullServerAddr} status={status} connected={connected} busy={busy}
           count={rooms.length} shown={filteredRooms.length} filter={roomFilter} keyword={roomKeyword}
-          replays={replays} onReplay={id => { window.location.hash = 'replays'; openReplayDetail(id); }}
+          replays={recentPage?.replays ?? []} onReplay={id => { changeReplayQuery(''); window.location.hash = 'replays'; openReplayDetail(id); }}
           onFilter={setRoomFilter} onKeyword={setRoomKeyword} onPanel={showPanel}
           onCreate={id => showPanel('create', id)} onRefresh={loadLobby}
           onCopyError={() => notify('复制失败，请长按或选中联机地址复制', 'err')}
@@ -722,7 +755,10 @@ export function UserPortalApp({
       {((tab === 'replays' && replayUnavailable) || (tab === 'diy_workshop' && packagesUnavailable)) && (
         <div className="duel-notice mb-4" role="status">
           {tab === 'replays' ? '战报列表暂时无法更新' : '扩展包列表暂时无法更新'}
-          <Button size="sm" variant="secondary" onPress={loadLobby}>重试</Button>
+          <Button size="sm" variant="secondary" onPress={() => {
+            if (tab === 'replays' && !showRecent) changeReplayQuery(replayFilter, cursors);
+            else void loadLobby();
+          }}>重试</Button>
         </div>
       )}
       <React.Suspense fallback={<div className="grid place-items-center py-16"><Spinner aria-label="正在加载工具" /></div>}>
@@ -741,7 +777,7 @@ export function UserPortalApp({
               {selectedReplayDetail && (
                 <ReplayReviewPanel
                   detail={selectedReplayDetail}
-                  onClose={() => setSelectedReplayDetail(null)}
+                  onClose={closeReplayDetail}
                   notify={notify}
                 />
               )}
@@ -761,15 +797,31 @@ export function UserPortalApp({
                   aria-label="筛选历史战报"
                   variant="secondary"
                   value={replayFilter}
-                  onChange={setReplayFilter}
+                  onChange={value => changeReplayQuery(value)}
                   className="sm:w-60"
                 >
                   <SearchField.Group>
                     <SearchField.SearchIcon />
-                    <SearchField.Input placeholder="按选手名或 R#编号 筛选..." className="text-xs" />
+                    <SearchField.Input placeholder="选手名、房间名或 R#编号" className="text-xs" />
                     <SearchField.ClearButton />
                   </SearchField.Group>
                 </SearchField>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span role="status" className="text-muted">
+                  {replayPage ? (filteredReplays.length
+                    ? `${replayFilter.trim() ? '匹配结果' : '全部战报'} · 第 ${replayOffset + 1}–${replayOffset + filteredReplays.length} 条`
+                    : '暂无匹配的历史战报') : !replayUnavailable && '正在查询战报…'}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button size="sm" variant="secondary" isDisabled={!cursors.length}
+                    onPress={() => changeReplayQuery(replayFilter, cursors.slice(0, -1))}>上一页</Button>
+                  <Button size="sm" variant="secondary" isDisabled={!replayPage?.nextBeforeId}
+                    onPress={() => {
+                      if (replayPage?.nextBeforeId) changeReplayQuery(replayFilter, [...cursors, replayPage.nextBeforeId]);
+                    }}>下一页</Button>
+                </div>
               </div>
 
               {/* 移动端卡片列表 */}
@@ -833,9 +885,6 @@ export function UserPortalApp({
                     </div>
                   </Surface>
                 ))}
-                {filteredReplays.length === 0 && (
-                  <div className="py-10 text-center text-xs text-muted">暂无匹配的历史战报记录</div>
-                )}
               </div>
 
               {/* 桌面端数据表格 */}
@@ -904,13 +953,6 @@ export function UserPortalApp({
                         </td>
                       </tr>
                     ))}
-                    {filteredReplays.length === 0 && (
-                      <tr>
-                        <td colSpan={7} className="py-10 text-center text-muted">
-                          暂无已归档的历史对局录像
-                        </td>
-                      </tr>
-                    )}
                   </tbody>
                 </table>
               </div>

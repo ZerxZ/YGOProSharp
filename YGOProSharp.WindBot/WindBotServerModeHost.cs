@@ -71,6 +71,14 @@ namespace WindBot
                             continue;
                         }
 
+                        if (JoinGamePacket.GetJoinSpecError(info.HostInfo, info.ExtendedJoinGame) is { } joinError)
+                        {
+                            context.Response.StatusCode = 400;
+                            context.Response.ContentType = "text/plain; charset=utf-8";
+                            await context.Response.OutputStream.WriteAsync(System.Text.Encoding.UTF8.GetBytes(joinError), cancellationToken).ConfigureAwait(false);
+                            continue;
+                        }
+
                         if (!IsAllowedOutboundHost(info.Host))
                         {
                             context.Response.StatusCode = 403;
@@ -203,6 +211,13 @@ namespace WindBot
             string password = query["password"];
             if (password != null)
                 info.HostInfo = password;
+
+            if (query["extendedjoingame"] is { } rawExtended)
+            {
+                if (!bool.TryParse(rawExtended, out bool extended))
+                    return null;
+                info.ExtendedJoinGame = extended;
+            }
 
             string rawHand = query["hand"];
             if (rawHand != null)

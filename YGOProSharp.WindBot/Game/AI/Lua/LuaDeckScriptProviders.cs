@@ -1,10 +1,30 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using YGOProSharp.Abstractions.Scripting;
 
 namespace WindBot.Game.AI.Lua
 {
+    internal static class DeckScriptNames
+    {
+        internal static bool HasExtension(string name) =>
+            name.EndsWith(".lua", StringComparison.OrdinalIgnoreCase) ||
+            name.EndsWith(".ers", StringComparison.OrdinalIgnoreCase);
+
+        // 显式指定后缀时必须精确匹配。同目录有同名脚本时保留旧 Lua 的优先级。
+        internal static IEnumerable<string> Candidates(string name)
+        {
+            if (HasExtension(name))
+            {
+                yield return name;
+                yield break;
+            }
+            yield return name + ".lua";
+            yield return name + ".ers";
+        }
+    }
+
     /// <summary>
     /// 基于内存字典的 Lua 卡组脚本提供者，适用于单元测试、热重载、嵌入式资源或 Unity TextAsset 桥接。
     /// </summary>
@@ -43,7 +63,7 @@ namespace WindBot.Game.AI.Lua
             if (string.IsNullOrWhiteSpace(scriptName))
                 return false;
 
-            return _scripts.Remove(NormalizeKey(scriptName));
+            return DeckScriptNames.Candidates(scriptName.Trim().Replace('\\', '/')).Any(_scripts.Remove);
         }
 
         public bool TryGetScriptSource(string scriptName, out string source, out string chunkName)
@@ -53,32 +73,28 @@ namespace WindBot.Game.AI.Lua
             if (string.IsNullOrWhiteSpace(scriptName))
                 return false;
 
-            string key = NormalizeKey(scriptName);
-            if (!_scripts.TryGetValue(key, out string found))
+            string key = scriptName.Trim().Replace('\\', '/');
+            foreach (string candidate in DeckScriptNames.Candidates(key))
             {
-                string fileName = Path.GetFileNameWithoutExtension(scriptName.Trim());
-                if (string.IsNullOrWhiteSpace(fileName) || !_scripts.TryGetValue(fileName, out found))
-                    return false;
-
-                key = fileName;
+                string path = _scripts.ContainsKey(candidate) ? candidate : Path.GetFileName(candidate);
+                if (!_scripts.TryGetValue(path, out string found))
+                    continue;
+                source = found;
+                chunkName = path;
+                return true;
             }
-
-            source = found;
-            chunkName = key.EndsWith(".lua", StringComparison.OrdinalIgnoreCase) ? key : key + ".lua";
-            return true;
+            return false;
         }
 
         private static string NormalizeKey(string scriptName)
         {
             string trimmed = scriptName.Trim().Replace('\\', '/');
-            if (trimmed.EndsWith(".lua", StringComparison.OrdinalIgnoreCase))
-                trimmed = trimmed[..^4];
-            return trimmed;
+            return DeckScriptNames.HasExtension(trimmed) ? trimmed : trimmed + ".lua";
         }
     }
 
     /// <summary>
-    /// 基于文件系统的 Lua 卡组脚本提供者。不依赖任何第三方库，按候选目录查找 <c>.lua</c> 脚本。
+    /// 按候选目录查找 Lua / EraScript 卡组脚本。
     /// </summary>
     public sealed class FileSystemLuaDeckScriptProvider : ILuaScriptSourceProvider
     {
@@ -123,7 +139,7 @@ namespace WindBot.Game.AI.Lua
         }
 
         /// <summary>
-        /// 扫描搜索目录下的所有 <c>.lua</c> 文件，生成对应的 <see cref="LuaDeckDescriptor"/> 列表。
+        /// 扫描搜索目录下的卡组脚本，生成对应的 <see cref="LuaDeckDescriptor"/> 列表。
         /// </summary>
         public IReadOnlyList<LuaDeckDescriptor> DiscoverDecks(
             string level = "Normal",
@@ -138,7 +154,8 @@ namespace WindBot.Game.AI.Lua
                 if (!Directory.Exists(directory))
                     continue;
 
-                foreach (string filePath in Directory.EnumerateFiles(directory, "*.lua", searchOption))
+                foreach (string filePath in Directory.EnumerateFiles(directory, "*.lua", searchOption)
+                    .Concat(Directory.EnumerateFiles(directory, "*.ers", searchOption)))
                 {
                     string deckName = Path.GetFileNameWithoutExtension(filePath);
                     if (string.IsNullOrWhiteSpace(deckName) || !seen.Add(deckName))
@@ -147,7 +164,7 @@ namespace WindBot.Game.AI.Lua
                     result.Add(new LuaDeckDescriptor(
                         name: deckName,
                         file: deckName,
-                        scriptName: filePath,
+                        scriptName: Path.GetFullPath(filePath),
                         level: level,
                         allowOverride: allowOverride));
                 }
@@ -161,16 +178,11 @@ namespace WindBot.Game.AI.Lua
             if (scriptName.Contains("..", StringComparison.Ordinal))
                 return null;
 
-            string withExtension = scriptName.EndsWith(".lua", StringComparison.OrdinalIgnoreCase)
-                ? scriptName
-                : scriptName + ".lua";
-
             if (Path.IsPathRooted(scriptName))
             {
-                if (File.Exists(scriptName) && IsWithinSearchDirectories(scriptName))
-                    return Path.GetFullPath(scriptName);
-                if (File.Exists(withExtension) && IsWithinSearchDirectories(withExtension))
-                    return Path.GetFullPath(withExtension);
+                foreach (string path in DeckScriptNames.Candidates(scriptName))
+                    if (File.Exists(path) && IsWithinSearchDirectories(path))
+                        return Path.GetFullPath(path);
                 return null;
             }
 
@@ -179,13 +191,12 @@ namespace WindBot.Game.AI.Lua
                 if (string.IsNullOrWhiteSpace(directory))
                     continue;
 
-                string direct = Path.Combine(directory, scriptName);
-                if (File.Exists(direct) && IsWithinDirectory(direct, directory))
-                    return Path.GetFullPath(direct);
-
-                string extended = Path.Combine(directory, withExtension);
-                if (File.Exists(extended) && IsWithinDirectory(extended, directory))
-                    return Path.GetFullPath(extended);
+                foreach (string candidate in DeckScriptNames.Candidates(scriptName))
+                {
+                    string path = Path.Combine(directory, candidate);
+                    if (File.Exists(path) && IsWithinDirectory(path, directory))
+                        return Path.GetFullPath(path);
+                }
             }
 
             return null;

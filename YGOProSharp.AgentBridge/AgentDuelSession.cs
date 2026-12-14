@@ -88,7 +88,7 @@ public sealed partial class AgentDuelSession : IDisposable
     private readonly Func<INamedCardRepository> _cardRepoProvider;
     private readonly CancellationTokenSource _pumpCts = new();
     private readonly Task _pumpTask;
-    private readonly short _clientVersion;
+    private readonly byte[] _joinPacket;
     private readonly bool _joinAsObserver;
 
     private TaskCompletionSource<bool> _turnSignal = CreateSignal();
@@ -171,6 +171,22 @@ public sealed partial class AgentDuelSession : IDisposable
         Func<INamedCardRepository> cardRepositoryProvider,
         uint clientVersion = 0x1362,
         bool joinAsObserver = false)
+        : this(sessionId, ownerTokenId, playerName, roomName, joinSpec, transport, cardRepositoryProvider,
+            clientVersion, joinAsObserver, extendedJoinGame: false)
+    {
+    }
+
+    public AgentDuelSession(
+        string sessionId,
+        Guid ownerTokenId,
+        string playerName,
+        string roomName,
+        string joinSpec,
+        INetworkTransport transport,
+        Func<INamedCardRepository> cardRepositoryProvider,
+        uint clientVersion,
+        bool joinAsObserver,
+        bool extendedJoinGame)
     {
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(cardRepositoryProvider);
@@ -182,7 +198,8 @@ public sealed partial class AgentDuelSession : IDisposable
         JoinSpec = joinSpec;
         CreatedAtUtc = DateTime.UtcNow;
         _cardRepoProvider = cardRepositoryProvider;
-        _clientVersion = unchecked((short)clientVersion);
+        _joinPacket = JoinGamePacket.Create(unchecked((short)clientVersion), joinSpec,
+            extendedJoinGame || transport is InMemoryNetworkTransport);
         _joinAsObserver = joinAsObserver;
 
         _client = new YGOClient(transport);

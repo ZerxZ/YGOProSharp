@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 using YGOProSharp.Abstractions.Ocg;
 
 namespace YGOProSharp.NativeApi;
@@ -20,6 +21,7 @@ public sealed unsafe class NativeOcgRuntime : IOcgRuntime
 
     private static bool s_callbacksBound;
     private static NativeOcgRuntime? s_scopedRuntime;
+    private static Queue<string>? s_creationDiagnostics;
     private static NativeOcgRuntime? s_lastInitializedRuntime;
 
     private readonly Dictionary<IntPtr, WeakReference<NativeDuelSession>> _duels = new();
@@ -80,25 +82,29 @@ public sealed unsafe class NativeOcgRuntime : IOcgRuntime
             DisposeCore();
     }
 
-    internal CallScope EnterCallScope()
+    internal CallScope EnterCallScope(Queue<string>? creationDiagnostics = null)
     {
-        NativeOcgRuntime? previous = s_scopedRuntime;
+        CallScope scope = new(s_scopedRuntime, s_creationDiagnostics);
         s_scopedRuntime = this;
-        return new CallScope(previous);
+        s_creationDiagnostics = creationDiagnostics;
+        return scope;
     }
 
     internal readonly struct CallScope : IDisposable
     {
         private readonly NativeOcgRuntime? _previous;
+        private readonly Queue<string>? _previousDiagnostics;
 
-        public CallScope(NativeOcgRuntime? previous)
+        public CallScope(NativeOcgRuntime? previous, Queue<string>? previousDiagnostics)
         {
             _previous = previous;
+            _previousDiagnostics = previousDiagnostics;
         }
 
         public void Dispose()
         {
             s_scopedRuntime = _previous;
+            s_creationDiagnostics = _previousDiagnostics;
         }
     }
 
@@ -166,15 +172,32 @@ public sealed unsafe class NativeOcgRuntime : IOcgRuntime
 
     private static uint DispatchMessageHandler(IntPtr duelPtr, uint messageType)
     {
-        NativeDuelSession? duel = null;
         lock (NativeCallGate)
         {
-            if (s_globalDuels.TryGetValue(duelPtr, out WeakReference<NativeDuelSession>? weak))
-                weak.TryGetTarget(out duel);
+            if (s_globalDuels.TryGetValue(duelPtr, out WeakReference<NativeDuelSession>? weak)
+                && weak.TryGetTarget(out NativeDuelSession? duel))
+            {
+                duel.OnMessage(ReadLogMessage(duelPtr));
+            }
+            else if (s_creationDiagnostics is not null)
+            {
+                // create_duel / create_duel_v2 在返回句柄前同步加载三份基础脚本。
+                // 每次建局单独暂存，嵌套调用离开后由 CallScope 恢复外层队列。
+                NativeDuelSession.BufferDiagnostic(s_creationDiagnostics, ReadLogMessage(duelPtr));
+            }
         }
-
-        duel?.OnMessage(messageType);
         return 0;
+    }
+
+    private static string ReadLogMessage(IntPtr duelPtr)
+    {
+        // 当前内核 strbuffer 为 256 字节，沿用兼容旧运行库的接收容量，在下次写入前复制文本。
+        Span<byte> bytes = stackalloc byte[OcgCoreConstants.FieldInfoLength];
+        bytes.Clear();
+        fixed (byte* buffer = bytes)
+            OcgCoreImports.GetLogMessage(duelPtr, buffer);
+        int end = bytes.IndexOf((byte)0);
+        return Encoding.UTF8.GetString(end < 0 ? bytes : bytes[..end]);
     }
 
     private uint OnCardReader(uint code, OcgCardData* data)

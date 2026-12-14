@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using YGOProSharp.Abstractions.Scripting;
 
 namespace WindBot.Game.AI.Lua
@@ -29,6 +30,8 @@ namespace WindBot.Game.AI.Lua
         private string _currentDeckScope;
         private bool _hasMatchedDeckScope;
         private bool _activeScope = true;
+        private readonly Dictionary<string, ILuaFunction> _components = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _applying = new(StringComparer.Ordinal);
 
         private readonly Dictionary<string, object> _registeredHooks =
             new(StringComparer.OrdinalIgnoreCase);
@@ -73,6 +76,8 @@ namespace WindBot.Game.AI.Lua
             _executor = executor ?? throw new ArgumentNullException(nameof(executor));
             _context = context ?? throw new ArgumentNullException(nameof(context));
             _targetDeckName = string.IsNullOrWhiteSpace(targetDeckName) ? null : targetDeckName.Trim();
+            if (_targetDeckName != null && DeckScriptNames.HasExtension(_targetDeckName))
+                _targetDeckName = Path.GetFileNameWithoutExtension(_targetDeckName);
         }
 
         internal IReadOnlyDictionary<string, object> RegisteredHooks => _registeredHooks;
@@ -87,6 +92,8 @@ namespace WindBot.Game.AI.Lua
             // 作用域与元数据（类似 xmake 的 target / target_end / set_*）
             _context.SetGlobal("deck", (LuaDslAction1)Deck);
             _context.SetGlobal("deck_end", (LuaDslAction0)DeckEnd);
+            _context.SetGlobal("component", (LuaDslAction2)DefineComponent);
+            _context.SetGlobal("add_component", (LuaDslAction2)AddComponent);
             _context.SetGlobal("set_deckfile", (LuaDslAction1)SetDeckFile);
             _context.SetGlobal("set_level", (LuaDslAction1)SetLevel);
             _context.SetGlobal("set_override", (LuaDslAction1)SetOverride);
@@ -116,6 +123,34 @@ namespace WindBot.Game.AI.Lua
 
             // 生命周期与决策钩子（由 YGOProSharp.Generators 从 Executor 虚方法编译期自动生成绑定）
             BindGeneratedHooks();
+        }
+
+        private void DefineComponent(object name, object apply)
+        {
+            if (!_activeScope)
+                return;
+            if (name is not string key || string.IsNullOrWhiteSpace(key) || apply == null ||
+                _components.ContainsKey(key))
+                throw new ArgumentException($"无效或重复的卡组组件 '{name}'。");
+            _components.Add(key, _executor.ResolveHookObject(apply, key));
+        }
+
+        private void AddComponent(object name, object options = null)
+        {
+            if (!_activeScope)
+                return;
+            if (name is not string key || !_components.TryGetValue(key, out ILuaFunction apply))
+                throw new ArgumentException($"未知卡组组件 '{name}'。");
+            if (_applying.Count >= 32 || !_applying.Add(key))
+                throw new InvalidOperationException($"卡组组件嵌套过深或存在循环引用 '{key}'。");
+            try
+            {
+                apply.Call(options);
+            }
+            finally
+            {
+                _applying.Remove(key);
+            }
         }
 
         public void Deck(object name)

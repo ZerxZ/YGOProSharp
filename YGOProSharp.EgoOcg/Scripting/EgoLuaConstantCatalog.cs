@@ -28,6 +28,28 @@ namespace YGOProSharp.EgoOcg.Scripting;
 [EgoLuaExternalEnum(typeof(DuelPhase), "Phase", "PHASE_")]
 public static partial class EgoLuaConstantCatalog
 {
+    // 托管引擎内部的计次位与各原生内核的 Lua 约定不同，声明和虚拟机共用同一个转换入口。
+    internal static ulong ScriptValue(EgoLuaConstantSpec spec, EgoLuaApiTarget target)
+    {
+        bool modern = target is EgoLuaApiTarget.EdoCompat or EgoLuaApiTarget.KcgCompat;
+        if (spec.GroupName == "DeclareOpcode")
+            return EgoDeclaration.WireValue(spec.Value, modern);
+        if (spec.LuaName == "ATTRIBUTE_ALL" && target is EgoLuaApiTarget.YgoCompat or EgoLuaApiTarget.EdoCompat)
+            return 0x7f;
+        if (spec.GroupName == "EffectCountCode")
+        {
+            if (modern)
+                return spec.Value >> 28;
+            return (EgoEffectCountFlag)spec.Value switch
+            {
+                EgoEffectCountFlag.Chain => 0x40000000,
+                EgoEffectCountFlag.Single => 1,
+                _ => spec.Value
+            };
+        }
+        return spec.Value;
+    }
+
     public static IEnumerable<EgoLuaConstantSpec> FilterByTarget(EgoLuaApiTarget target)
     {
         return target switch
@@ -83,8 +105,13 @@ public static partial class EgoLuaConstantCatalog
     public static string FormatEffectType(EgoEffectType type) =>
         FormatBitmask("EffectType", (ulong)type, "EFFECT_TYPE_ACTIVATE");
 
-    public static string FormatEffectCode(EgoEffectCode code) =>
-        FormatValue("EffectCode", (ulong)code, "EVENT_FREE_CHAIN");
+    public static string FormatEffectCode(EgoEffectCode code)
+    {
+        uint phase = (uint)code & 0xFFF;
+        if (phase > 0 && ((uint)code & ~0xFFFu) == (uint)EgoEffectCode.EventPhase)
+            return "EVENT_PHASE+" + FormatValue("Phase", phase, phase.ToString());
+        return FormatValue("EffectCode", (ulong)code, "EVENT_FREE_CHAIN");
+    }
 
     public static string FormatLocation(CardLocation location) =>
         FormatBitmask("Location", (ulong)location, "LOCATION_ONFIELD");

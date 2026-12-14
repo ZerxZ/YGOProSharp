@@ -9,6 +9,7 @@ using YGOProSharp.EgoOcg.Engine;
 using YGOProSharp.Mcp;
 using YGOProSharp.NativeApi;
 using YGOProSharp.Persistence;
+using YGOProSharp.Protocol;
 using YGOProSharp.Protocol.Enums;
 using YGOProSharp.Server;
 using YGOProSharp.Server.Addons;
@@ -36,7 +37,7 @@ try
 {
     if (args.Length == 0)
     {
-        logger.LogError("Missing command. Usage: YGOProSharp.Cli server Key=Value ... | YGOProSharp.Cli reset-admin [DbConnectionString=...] [AdminUser=admin] [NewPassword=...] | YGOProSharp.Cli windbot Key=Value ...");
+        logger.LogError("Missing command. Usage: YGOProSharp.Cli server Key=Value ... | YGOProSharp.Cli reset-admin [DbConnectionString=...] [AdminUser=admin] [NewPassword=...] | YGOProSharp.Cli windbot Key=Value ... | YGOProSharp.Cli export-ocg Input=c123.ers [Target=ygo|edo|kcg]");
         return 2;
     }
 
@@ -60,6 +61,7 @@ try
         "server" => await RunServerAsync(configuration, sharedLogBuffer, shutdown.Token).ConfigureAwait(false),
         "reset-admin" or "reset-password" => await RunResetAdminFromConsoleAsync(configuration, shutdown.Token).ConfigureAwait(false),
         "windbot" => await RunWindBotAsync(configuration, shutdown.Token).ConfigureAwait(false),
+        "export-ocg" => OcgExportCommand.Run(configuration),
         "mcp" => await RunMcpStdioAsync(configuration, shutdown.Token).ConfigureAwait(false),
         _ => UnknownCommand(command)
     };
@@ -79,6 +81,17 @@ finally
 static async Task<int> RunServerAsync(CliConfiguration configuration, LogRingBuffer logRingBuffer, CancellationToken cancellationToken)
 {
     ILogger logger = AppLog.CreateLogger("YGOProSharp.Cli.Server");
+    string ocgEngine;
+    try
+    {
+        ocgEngine = CliOptionsFactory.ResolveOcgEngine(configuration);
+    }
+    catch (ArgumentException ex)
+    {
+        logger.LogError("{ConfigurationError}", ex.Message);
+        return 2;
+    }
+
     ServerOptions baseOptions = CliOptionsFactory.CreateServerOptions(configuration);
 
     if (configuration.Has("Rule") && !configuration.Has("Region"))
@@ -157,19 +170,14 @@ static async Task<int> RunServerAsync(CliConfiguration configuration, LogRingBuf
     List<string> CollectAvailableBotDeckNames()
     {
         HashSet<string> names = new(DecksManager.GetRegisteredDeckNames(), StringComparer.OrdinalIgnoreCase);
-        string[] luaDirs =
-        [
-            Path.Combine("Decks", "Lua"),
-            Path.Combine(AppContext.BaseDirectory, "Decks", "Lua"),
-            Path.Combine(baseOptions.RootPath, "Decks", "Lua"),
-            Path.Combine(baseOptions.RootPath, "windbot", "Decks", "Lua")
-        ];
-        foreach (string dir in luaDirs)
+        if (configuration.GetBool("EnableLuaDecks", true))
         {
-            if (!Directory.Exists(dir))
-                continue;
-            foreach (string file in Directory.EnumerateFiles(dir, "*.lua", SearchOption.TopDirectoryOnly))
-                names.Add(Path.GetFileNameWithoutExtension(file));
+            foreach (var descriptor in CliOptionsFactory.CreateLuaDeckScriptProvider(configuration).DiscoverDecks())
+            {
+                if (NLuaRuntime.Instance.IsEraScriptAvailable ||
+                    !descriptor.ScriptName.EndsWith(".ers", StringComparison.OrdinalIgnoreCase))
+                    names.Add(descriptor.Name);
+            }
         }
 
         return names.OrderBy(static n => n, StringComparer.OrdinalIgnoreCase).ToList();
@@ -358,11 +366,20 @@ static async Task<int> RunServerAsync(CliConfiguration configuration, LogRingBuf
         JoinAccessValidator = joinValidator
     };
 
-    string ocgEngine = CliOptionsFactory.ResolveOcgEngine(configuration);
-    using IOcgRuntime runtime = ocgEngine == "ego" ? new EgoOcgRuntime() : new NativeOcgRuntime();
-    logger.LogInformation("Starting YGOProSharp server (OcgEngine={OcgEngine}).", ocgEngine);
+    using IOcgRuntime runtime = ocgEngine switch
+    {
+        "ego" => new EgoOcgRuntime(),
+        "ygo" => new NativeOcgRuntime(),
+        _ => throw new InvalidOperationException($"未注册的 OCG 内核 '{ocgEngine}'。")
+    };
 
     await using YGOProSharpServerHost serverHost = YGOProSharpServerHost.Create(options, runtime);
+    // Classic 的 ocgapi 没有版本查询接口，托管程序集版本与原生内核版本分开标注。
+    logger.LogInformation(
+        "OCG 已初始化 (OcgEngine={OcgEngine}, Runtime={Runtime}, ManagedVersion={ManagedVersion}, {VersionInfo}, Protocol=YGOPro Classic, ClientVersion=0x{ClientVersion:X4}).",
+        ocgEngine, runtime.GetType().Name, runtime.GetType().Assembly.GetName().Version,
+        runtime is EgoOcgRuntime ? $"CompatibleApiVersion={EgoOcgRuntime.GetVersion()}" : "NativeVersion=unavailable",
+        options.ClientVersion);
     activeHost = serverHost;
     if (serverHost.Server.PresetDecks.Count == 0)
     {
@@ -451,6 +468,13 @@ static async Task<int> RunServerAsync(CliConfiguration configuration, LogRingBuf
 static async Task<int> RunWindBotAsync(CliConfiguration configuration, CancellationToken cancellationToken)
 {
     ILogger logger = AppLog.CreateLogger("YGOProSharp.Cli.WindBot");
+    WindBotInfo? bot = configuration.GetBool("ServerMode", false) ? null : CliOptionsFactory.CreateWindBotInfo(configuration);
+    if (bot is not null && JoinGamePacket.GetJoinSpecError(bot.HostInfo, bot.ExtendedJoinGame) is { } joinError)
+    {
+        logger.LogError("{JoinError}", joinError);
+        return 2;
+    }
+
     List<string> databasePaths = CliOptionsFactory.ResolveWindBotDatabasePaths(configuration);
     if (databasePaths.Count == 0)
     {
@@ -462,7 +486,7 @@ static async Task<int> RunWindBotAsync(CliConfiguration configuration, Cancellat
     INamedCardRepository cardRepository = databaseManager.LoadNamedCards(databasePaths);
     WindBotRuntimeOptions runtimeOptions = CliOptionsFactory.CreateWindBotRuntimeOptions(configuration, cardRepository);
 
-    if (configuration.GetBool("ServerMode", false))
+    if (bot is null)
     {
         logger.LogInformation("Starting WindBot server mode.");
         await WindBotService.RunServerModeAsync(
@@ -473,7 +497,7 @@ static async Task<int> RunWindBotAsync(CliConfiguration configuration, Cancellat
 
     logger.LogInformation("Starting WindBot client.");
     WindBotService service = new WindBotService(runtimeOptions);
-    await service.RunBotAsync(CliOptionsFactory.CreateWindBotInfo(configuration), cancellationToken).ConfigureAwait(false);
+    await service.RunBotAsync(bot, cancellationToken).ConfigureAwait(false);
     logger.LogInformation("WindBot client stopped.");
     return 0;
 }
@@ -539,7 +563,7 @@ static async Task<int> RunResetAdminFromConsoleAsync(CliConfiguration configurat
 static int UnknownCommand(string command)
 {
     AppLog.CreateLogger("YGOProSharp.Cli")
-        .LogError("Unknown command '{Command}'. Usage: YGOProSharp.Cli server Key=Value ... | YGOProSharp.Cli reset-admin DbConnectionString=... | YGOProSharp.Cli windbot Key=Value ... | YGOProSharp.Cli mcp Endpoint=http://127.0.0.1:7912/mcp Token=ygp_mcp_...", command);
+        .LogError("Unknown command '{Command}'. Usage: YGOProSharp.Cli server Key=Value ... | YGOProSharp.Cli reset-admin DbConnectionString=... | YGOProSharp.Cli windbot Key=Value ... | YGOProSharp.Cli mcp Endpoint=http://127.0.0.1:7912/mcp Token=ygp_mcp_... | YGOProSharp.Cli export-ocg Input=c123.ers [Target=ygo|edo|kcg]", command);
     return 2;
 }
 

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using NLua;
+using WindBot.Game.AI.Lua;
 using YGOProSharp.Abstractions.Scripting;
 
 namespace YGOProSharp.Cli;
@@ -9,7 +10,7 @@ namespace YGOProSharp.Cli;
 /// 基于 NLua（Lua 5.4）实现的 <see cref="ILuaRuntime"/> 适配器，供 <c>YGOProSharp.Cli</c> 组合根装配给 WindBot。
 /// 每个脚本执行上下文持有独立的 <see cref="NLua.Lua"/> 实例，生命周期结束时随执行器一起释放。
 /// </summary>
-public sealed class NLuaRuntime : ILuaRuntime
+public sealed partial class NLuaRuntime : ILuaRuntime, IEraDeckCompiler
 {
     public static NLuaRuntime Instance { get; } = new();
 

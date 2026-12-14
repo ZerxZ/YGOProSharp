@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Text;
 using YGOProSharp.Abstractions.Ocg;
 using YGOProSharp.Abstractions.Ocg.Enums;
 
@@ -14,17 +13,19 @@ public sealed class NativeDuelSession : IDuelSession
     private readonly DuelHandle _handle;
     private readonly byte[] _messageBuffer = new byte[OcgCoreConstants.MaxNativeMessageLength];
     private readonly byte[] _queryBuffer = new byte[OcgCoreConstants.MaxQueryResultLength];
-    private readonly byte[] _logBuffer = new byte[OcgCoreConstants.FieldInfoLength];
+    private readonly Queue<string> _earlyDiagnostics;
     private readonly byte[] _responseBuffer = new byte[OcgCoreConstants.MaxResponseLength];
 
     private DuelMessageAnalyzer? _analyzer;
     private Action<string>? _errorHandler;
+    private bool _replayingDiagnostics;
     private bool _disposed;
 
-    internal NativeDuelSession(NativeOcgRuntime runtime, DuelHandle handle)
+    internal NativeDuelSession(NativeOcgRuntime runtime, DuelHandle handle, Queue<string> earlyDiagnostics)
     {
         _runtime = runtime;
         _handle = handle;
+        _earlyDiagnostics = earlyDiagnostics;
     }
 
     internal IntPtr NativeHandle => _handle.DangerousGetHandle();
@@ -36,7 +37,40 @@ public sealed class NativeDuelSession : IDuelSession
 
     public void SetErrorHandler(Action<string> errorHandler)
     {
-        _errorHandler = errorHandler;
+        ArgumentNullException.ThrowIfNull(errorHandler);
+        lock (NativeOcgRuntime.NativeCallGate)
+        {
+            ThrowIfDisposed();
+            _errorHandler = errorHandler;
+            if (_replayingDiagnostics || _earlyDiagnostics.Count == 0)
+                return;
+            _replayingDiagnostics = true;
+        }
+
+        // 仅一个调用方负责回放。处理器可重入、更换、释放会话或产生新诊断。
+        try
+        {
+            while (true)
+            {
+                string? message;
+                lock (NativeOcgRuntime.NativeCallGate)
+                {
+                    if (_errorHandler is null || !_earlyDiagnostics.TryDequeue(out message))
+                    {
+                        _replayingDiagnostics = false;
+                        return;
+                    }
+                    errorHandler = _errorHandler;
+                }
+                errorHandler(message);
+            }
+        }
+        catch
+        {
+            lock (NativeOcgRuntime.NativeCallGate)
+                _replayingDiagnostics = false;
+            throw;
+        }
     }
 
     public void InitPlayers(int startLp, int startHand, int drawCount)
@@ -256,33 +290,33 @@ public sealed class NativeDuelSession : IDuelSession
                 return;
 
             _disposed = true;
+            _errorHandler = null;
+            _earlyDiagnostics.Clear();
             // 释放 handle 前先 unregister，避免滞后的 native callback 解析到已释放 session。
             _runtime.Unregister(NativeHandle);
             _handle.Dispose();
         }
     }
 
-    internal unsafe void OnMessage(uint messageType)
+    // 由 NativeOcgRuntime 在 NativeCallGate 内同步调用。
+    internal void OnMessage(string message)
     {
-        byte[] snapshot;
-        lock (NativeOcgRuntime.NativeCallGate)
-        {
-            if (_disposed)
-                return;
+        if (_errorHandler is null)
+            BufferDiagnostic(_earlyDiagnostics, message);
+        else if (_replayingDiagnostics)
+            _earlyDiagnostics.Enqueue(message);
+        else
+            _errorHandler(message);
+    }
 
-            Array.Clear(_logBuffer);
-            fixed (byte* buffer = _logBuffer)
-                OcgCoreImports.GetLogMessage(_handle, buffer);
-
-            ReadOnlySpan<byte> messageBytes = _logBuffer;
-            int terminator = messageBytes.IndexOf((byte)0);
-            if (terminator >= 0)
-                messageBytes = messageBytes[..terminator];
-
-            snapshot = messageBytes.ToArray();
-        }
-
-        _errorHandler?.Invoke(Encoding.UTF8.GetString(snapshot));
+    // 处理器可选，不能让长期未订阅的对局无限累积日志。保留最早的启动错误和一次截断提示。
+    internal static void BufferDiagnostic(Queue<string> diagnostics, string message)
+    {
+        const int limit = 64;
+        if (diagnostics.Count < limit)
+            diagnostics.Enqueue(message);
+        else if (diagnostics.Count == limit)
+            diagnostics.Enqueue($"原生内核诊断缓冲已满，仅保留前 {limit} 条。");
     }
 
     public static bool TryCopyResponse(ReadOnlySpan<byte> response, Span<byte> destination)

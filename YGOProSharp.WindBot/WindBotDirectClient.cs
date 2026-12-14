@@ -44,6 +44,7 @@ public sealed class WindBotDirectClient : IDisposable
                 Host = info.Host,
                 Port = info.Port,
                 HostInfo = info.HostInfo,
+                ExtendedJoinGame = info.ExtendedJoinGame,
                 Version = info.Version,
                 Hand = info.Hand,
                 Debug = info.Debug,

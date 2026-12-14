@@ -803,6 +803,21 @@ public sealed partial class EraScriptEgoRuntime
                     }
                 }
                 uint flag = ctx.GetUInt32(3);
+                // 经典 SetCountLimit 把 0x40000000 用作连锁限制，低 28 位为 1 时独立计次。
+                // 表形式属于现代接口，即使在 Classic 对局中也保留原始卡密和子索引。
+                if (_duel!.Options.Profile == Engine.EgoApiProfile.Classic && ctx.Get(2) is not LuaTable)
+                {
+                    if ((code & 0x40000000U) != 0)
+                    {
+                        code &= ~0x40000000U;
+                        flag |= (uint)EgoEffectCountFlag.Chain;
+                    }
+                    if ((code & 0x0FFFFFFFU) == 1)
+                    {
+                        code &= 0xF0000000U;
+                        flag |= (uint)EgoEffectCountFlag.Single;
+                    }
+                }
                 eff.SetCountLimit(count, code, flag, hoptIndex);
                 return HostReturn.Zero;
             });

@@ -242,7 +242,7 @@ public sealed record EgoComposerDocument
         return eb;
     }
 
-    private static (EgoEffectType Type, EgoEffectCode Code, CardLocation Range, EgoEffectFlag Prop) ResolveSlotHeader(string trigger) =>
+    internal static (EgoEffectType Type, EgoEffectCode Code, CardLocation Range, EgoEffectFlag Prop) ResolveSlotHeader(string trigger, bool strict = false) =>
         trigger.Trim().ToLowerInvariant() switch
         {
             "on_summon" => (EgoEffectType.Single | EgoEffectType.TriggerOptional, EgoEffectCode.EventSummonSuccess, 0, EgoEffectFlag.Delay),
@@ -258,6 +258,14 @@ public sealed record EgoComposerDocument
             "quick_free_chain" => (EgoEffectType.QuickOptional, EgoEffectCode.FreeChain, CardLocation.MonsterZone, EgoEffectFlag.None),
             "when_chaining" => (EgoEffectType.QuickOptional, EgoEffectCode.EventChainActivated, CardLocation.MonsterZone, EgoEffectFlag.None),
             "counter_activate" => (EgoEffectType.Activate, EgoEffectCode.EventChainActivated, 0, EgoEffectFlag.None),
+            "activate" => (EgoEffectType.Activate, EgoEffectCode.FreeChain, 0, EgoEffectFlag.None),
+            "ignition" => (EgoEffectType.Ignition, EgoEffectCode.FreeChain, CardLocation.MonsterZone, 0),
+            "quick" => (EgoEffectType.QuickOptional, EgoEffectCode.FreeChain, CardLocation.MonsterZone, 0),
+            "trigger" => (EgoEffectType.Single | EgoEffectType.TriggerOptional, EgoEffectCode.None, 0, 0),
+            "field_trigger" => (EgoEffectType.Field | EgoEffectType.TriggerOptional, EgoEffectCode.None, CardLocation.MonsterZone, 0),
+            "continuous" => (EgoEffectType.Continuous | EgoEffectType.Field, EgoEffectCode.None, CardLocation.MonsterZone, 0),
+            "single_continuous" => (EgoEffectType.Continuous | EgoEffectType.Single, EgoEffectCode.None, 0, 0),
+            _ when strict => throw new InvalidDataException($"未知效果种类 '{trigger}'。"),
             _ => (EgoEffectType.Activate, EgoEffectCode.FreeChain, 0, EgoEffectFlag.None)
         };
 

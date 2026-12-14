@@ -13,6 +13,7 @@ using YGOProSharp.EgoOcg.Formats;
 
 #if EGOCG_HAS_ERASCRIPT
 using EraScript;
+using EraScript.Ast;
 using EraScript.CodeGen;
 using EraScript.Diagnostics;
 using EraScript.LuaInterop;
@@ -158,7 +159,6 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
     private LuaTable? _duelLibTable;
     private LuaTable? _debugLibTable;
     private (LuaTable ScriptTable, uint CardCode)? _activeGetIdContext;
-    private EgoCardKey? _activeEraCardKey;
     private Func<CancellationToken, ValueTask<HostReturn>>? _pendingAsyncOp;
 
     private int _execScopeDepth;
@@ -219,15 +219,59 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
             .Select(static d => $"[{d.Severity}:{d.Code}] L{d.Span.Line}: {d.Message}")
             .ToArray();
 
-        return new EgoEraCompileResult(res.Success, res.LuaCode ?? string.Empty, diagnostics);
+        return new EgoEraCompileResult(res.Success, res.Success ? EmitOcgLua(res, emitOptions) : string.Empty, diagnostics);
     }
 
-    private static HostTypeCatalog BuildEgoCatalog(EgoLuaApiTarget target)
+    // LuaLS 的宿主表将静态函数和实例方法合在一起。仅为实例接收者补回方法信息，
+    // 使 e.SetType(...) 发射为 e:SetType(...)，同时保留 Effect.CreateEffect(c) 等静态调用。
+    internal static string EmitOcgLua(EraCompileResult result, EraEmitOptions options, EraScriptFile? rewritten = null)
+    {
+        // 常见卡脚把入口写在最前。Lua 的 local function 从声明处才可见，
+        // 因此在后面只有辅助函数时，将入口移到这些函数之后。
+        var source = rewritten ?? result.Ast!;
+        if (source.Declarations.OfType<FunctionDecl>().FirstOrDefault(f => f.Name == "initial_effect") is { } start &&
+            source.Declarations[^1] != start)
+        {
+            var ordered = source.Declarations.ToList();
+            if (ordered.Skip(ordered.IndexOf(start) + 1).All(d => d is FunctionDecl))
+            {
+                ordered.Remove(start);
+                ordered.Add(start);
+                rewritten = source with { Declarations = ordered };
+            }
+        }
+        TypeCheckResult types = result.TypeInfo!;
+        Dictionary<string, InterfaceType> interfaces = new(StringComparer.Ordinal);
+        var expressions = new Dictionary<EraExpr, EraType>(types.ExprTypes);
+        foreach (var (expr, type) in types.ExprTypes)
+        {
+            if (type.UnwrapNullable() is not HostObjectType { Name: "Card" or "Effect" or "Group" } host ||
+                expr is IdentExpr ident && ident.Name == host.Name)
+                continue;
+            if (!interfaces.TryGetValue(host.Name, out InterfaceType? instance))
+            {
+                var methods = new Dictionary<string, FunctionType>(StringComparer.Ordinal);
+                foreach (var spec in EgoLuaApiGenerator.ScriptMethods)
+                    if (spec.Library == host.Name && spec.IsInstanceMethod &&
+                        host.Members.GetValueOrDefault(spec.LuaName) is FunctionType fn)
+                        methods[spec.LuaName] = fn;
+                interfaces.Add(host.Name, instance = new InterfaceType(host.Name, methods));
+            }
+            expressions[expr] = instance;
+        }
+        if (interfaces.Count == 0 && rewritten is null)
+            return result.LuaCode;
+        TypeCheckResult bound = new(types.Diagnostics, expressions, types.Classes, types.Records,
+            types.ComptimeValues, types.UsingBindings, types.TypeHints, types.Functions, types.TopLevelSymbols, types.Exports);
+        return LuaEmitter.Emit(rewritten ?? result.Ast!, bound, options).LuaCode;
+    }
+
+    internal static HostTypeCatalog BuildEgoCatalog(EgoLuaApiTarget target)
     {
         HostTypeCatalog catalog = HostTypeCatalog.CreateStandalone()
             .RegisterConfigKind(EgoErcLoader.RegisteredConfigKinds);
 
-        LuaAnnotationLoader.LoadFromSource(catalog, EgoV2ApiDeclarations.GenerateV2LuaLsDeclarations(), "ego/ego-v2.d.lua");
+        LuaAnnotationLoader.LoadFromSource(catalog, EgoV2ApiDeclarations.GenerateCompilerDeclarations(), "ego/ego-v2.d.lua");
         foreach (string hookName in EgoV2ApiDeclarations.RegisteredHookNames)
             catalog.RegisterHookAttribute(hookName, defaultContextTypeName: "EffectContext", isKojoHook: false);
 
@@ -258,15 +302,7 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
     public bool ExecuteCardEraScript(EgoCardKey cardKey, string scriptName, ReadOnlySpan<byte> scriptBytes)
     {
         ThrowIfDisposed();
-        _activeEraCardKey = cardKey;
-        try
-        {
-            return ExecuteScriptCore(scriptName, scriptBytes, explicitCardKey: cardKey);
-        }
-        finally
-        {
-            _activeEraCardKey = null;
-        }
+        return ExecuteScriptCore(scriptName, scriptBytes, explicitCardKey: cardKey);
     }
 
     public bool ExecuteScript(string scriptName, ReadOnlySpan<byte> scriptBytes)
@@ -274,15 +310,7 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
         ThrowIfDisposed();
         uint extracted = TryExtractCardCode(scriptName);
         EgoCardKey? inferredKey = extracted != 0 ? EgoCardKey.FromLegacyCode(extracted) : (EgoCardKey?)null;
-        _activeEraCardKey = inferredKey;
-        try
-        {
-            return ExecuteScriptCore(scriptName, scriptBytes, explicitCardKey: inferredKey);
-        }
-        finally
-        {
-            _activeEraCardKey = null;
-        }
+        return ExecuteScriptCore(scriptName, scriptBytes, explicitCardKey: inferredKey);
     }
 
     public bool InvokeCardInitialEffect(EgoCard card)
@@ -498,6 +526,10 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
                 return;
             _disposed = true;
             _pendingAsyncOp = null;
+            foreach (var script in _dslCards.Values)
+                script.Dispose();
+            _dslCards.Clear();
+            _sharedComponents.Clear();
             _makeCbFn.Dispose();
             _ensureProxyFn.Dispose();
             _updateCardCodeFn.Dispose();
@@ -547,7 +579,13 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
                 _lua["self_code"] = (long)cardCode;
             }
 
+            // Duel.LoadScript 可嵌套执行，内层组件库不能取代外层卡片的注册上下文。
+            var previousContext = _activeGetIdContext;
+            var previousDsl = _currentDsl;
+            var previousHooks = _loadingHooks;
             _activeGetIdContext = (scriptTable, cardCode);
+            _currentDsl = new EgoCardDsl(cardCode, _sharedComponents);
+            _loadingHooks = [];
             EnterExecutionScope();
             try
             {
@@ -558,14 +596,15 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
                     HostTypeCatalog catalog = BuildEgoCatalog(EgoLuaApiTarget.EgoUnified);
                     EraCompiler compiler = new(catalog);
                     compiler.DiagnosticOptions.EnableLuaCompatHints = false;
-                    EraCompileResult compiled = compiler.Compile(source, scriptName, emitOptions: EraEmitOptions.ForTarget(LuaTarget.Lua54));
+                    var emit = EraEmitOptions.ForTarget(LuaTarget.Lua54);
+                    EraCompileResult compiled = compiler.Compile(source, scriptName, emitOptions: emit);
                     if (!compiled.Success)
                     {
                         foreach (EraDiagnostic diag in compiled.Diagnostics.Where(static d => d.Severity == DiagnosticSeverity.Error))
                             _duel.Log($"EraScript [{diag.Code}] {scriptName}:{diag.Span.Line} {diag.Message}", EgoLogType.Error);
                         return false;
                     }
-                    luaSourceToRun = compiled.LuaCode!;
+                    luaSourceToRun = EmitOcgLua(compiled, emit);
 #else
                     _duel.Log($"EraScript compiler is not available ({scriptName}).", EgoLogType.Error);
                     return false;
@@ -580,6 +619,7 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
                 if (_budgetExceeded)
                     throw new TimeoutException($"Script execution timed out ({scriptName}).");
 
+                EgoLuaCard? blueprint = _currentDsl.Finish();
                 LuaTable? exportedModule = returns.Length > 0 ? returns[0] as LuaTable : null;
 
                 if (cardCode != 0 && _lua[$"c{cardCode}"] is LuaTable globalCardTbl)
@@ -590,12 +630,28 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
 
                 if (explicitCardKey is { IsEmpty: false } v2Key)
                 {
+                    if (blueprint is not null)
+                    {
+                        // 与导出的卡脚共用原生 Lua 回调。选卡通过已有协程挂起，不在宿主中代选第一张卡。
+                        string initializer = EgoCardLuaGenerator.GenerateLua(blueprint, EgoLuaApiTarget.EdoCompat, initializer: true);
+                        var script = (LuaFunction)_lua.DoString(initializer, $"{scriptName}.components.lua")[0];
+                        if (_dslCards.Remove(v2Key, out var previous))
+                            previous.Dispose();
+                        _dslCards[v2Key] = script;
+                    }
+                    if (_loadingHooks.Count > 0)
+                        _cardV2Hooks[v2Key] = _loadingHooks;
                     LuaFunction? setupFn = (exportedModule?["setup"] as LuaFunction) ?? (_lua["setup"] as LuaFunction);
                     if (setupFn is not null)
                     {
                         _cardV2SetupFunctions[v2Key] = setupFn;
                         _lua["setup"] = null;
                     }
+                }
+                else
+                {
+                    foreach (var (name, actions) in _currentDsl.Components)
+                        _sharedComponents[name] = actions;
                 }
 
                 LuaFunction? initFn = (exportedModule?["initial_effect"] as LuaFunction)
@@ -631,11 +687,13 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
             finally
             {
                 ExitExecutionScope();
-                _activeGetIdContext = null;
+                _currentDsl = previousDsl;
+                _loadingHooks = previousHooks;
+                _activeGetIdContext = previousContext;
                 if (cardCode != 0)
                 {
-                    _lua["self_table"] = null;
-                    _lua["self_code"] = null;
+                    _lua["self_table"] = previousContext?.ScriptTable;
+                    _lua["self_code"] = previousContext?.CardCode;
                 }
             }
         }
@@ -1013,11 +1071,14 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
 
     private void InstallGeneratedConstants()
     {
+        EgoLuaApiTarget target = _duel!.Options.Profile switch
+        {
+            EgoApiProfile.Edo => EgoLuaApiTarget.EdoCompat,
+            EgoApiProfile.Kcg => EgoLuaApiTarget.KcgCompat,
+            _ => EgoLuaApiTarget.YgoCompat
+        };
         foreach (EgoLuaConstantSpec spec in EgoLuaConstantCatalog.All)
-            _lua[spec.LuaName] = unchecked((long)(spec.GroupName == "DeclareOpcode"
-                ? EgoDeclaration.WireValue(spec.Value, _duel!.Options.Profile != EgoApiProfile.Classic)
-                : spec.Value));
-        _lua["SUMMON_VALUE_SELF"] = 1L;
+            _lua[spec.LuaName] = unchecked((long)EgoLuaConstantCatalog.ScriptValue(spec, target));
     }
 
     private void InstallGeneratedLibraries()

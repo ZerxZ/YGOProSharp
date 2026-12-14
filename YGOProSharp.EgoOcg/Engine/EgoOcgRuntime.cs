@@ -29,6 +29,8 @@ public sealed class EgoOcgRuntime(Func<IEgoLuaRuntime?>? luaRuntimeFactory = nul
     public EgoScriptRegistry ScriptRegistry { get; } = new();
     public EgoContentCatalog ContentCatalog { get; } = new();
     public EgoContentLayout ContentLayout { get; set; } = EgoContentLayout.Default;
+    /// <summary>所有建局入口共用的注册器。每局先注册运行时钩子，再注册该局自有钩子。</summary>
+    public Action<EgoDuelHooks>? ConfigureHooks { get; init; }
     public IDuelFactory DuelFactory => this;
 
     public void Initialize(OcgRuntimeOptions options)
@@ -144,6 +146,7 @@ public sealed class EgoOcgRuntime(Func<IEgoLuaRuntime?>? luaRuntimeFactory = nul
                 CardReader = options.CardReader ?? _cardReader,
                 ScriptReader = options.ScriptReader ?? _scriptReader,
                 ScriptRegistry = options.ScriptRegistry ?? ScriptRegistry,
+                ConfigureHooks = ConfigureHooks + options.ConfigureHooks,
                 LuaRuntime = lua
             });
         }

@@ -339,9 +339,12 @@ namespace YGOProSharp.Server
             packet.ReadInt32();//gameid
             packet.ReadInt16();
 
-            string password = packet.Remaining >= 2
-                ? packet.ReadUnicodeAutoLength(30)
-                : string.Empty;
+            if (!JoinGamePacket.TryReadJoinSpec(packet.ReadRemainingBytes(), out string password))
+            {
+                CoreServer.SendJoinRejection(this, "房间参数过长或 UTF-16 编码无效。");
+                _ = DisconnectAfterFlushAsync(SendDrainTimeout);
+                return;
+            }
             JoinPassword = password;
 
             if (_server is not null)

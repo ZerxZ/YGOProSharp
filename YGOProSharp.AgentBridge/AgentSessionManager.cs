@@ -28,13 +28,17 @@ public sealed class AgentSessionManager : IDisposable
 
     public event Action<AgentThoughtNotification>? OnThoughtPublished;
 
+    /// <summary>外部服务端支持长房名握手时启用。内存直连自动启用。</summary>
+    public bool ExtendedJoinGame { get; init; }
+
     public static string ExtractTargetRoomName(string joinSpecOrRoomName)
     {
         if (string.IsNullOrWhiteSpace(joinSpecOrRoomName))
             return string.Empty;
 
         string trimmed = joinSpecOrRoomName.Trim();
-        int hashIdx = trimmed.LastIndexOf('#');
+        // 服务端只把首个 # 之前的内容作为规则前缀。
+        int hashIdx = trimmed.IndexOf('#');
         return hashIdx >= 0 ? trimmed[(hashIdx + 1)..].Trim() : trimmed;
     }
 
@@ -50,6 +54,8 @@ public sealed class AgentSessionManager : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         string joinSpec = string.IsNullOrWhiteSpace(joinSpecOrRoomName) ? string.Empty : joinSpecOrRoomName.Trim();
+        if (JoinGamePacket.GetJoinSpecError(joinSpec, extended: true) is { } joinError)
+            return (false, joinError, null);
         string targetRoom = ExtractTargetRoomName(joinSpec);
         if (string.IsNullOrWhiteSpace(targetRoom))
             return (false, "必须指定要加入的房间名称或主机密码（例如 Arena01 或 RD#Arena01）。", null);
@@ -77,6 +83,12 @@ public sealed class AgentSessionManager : IDisposable
             INetworkTransport transport = _transportFactory();
             try
             {
+                if (!ExtendedJoinGame && transport is not InMemoryNetworkTransport &&
+                    JoinGamePacket.GetJoinSpecError(joinSpec, extended: false) is { } legacyError)
+                {
+                    transport.Dispose();
+                    return (false, legacyError, null);
+                }
                 session = new AgentDuelSession(
                     sessionId,
                     ownerTokenId,
@@ -86,7 +98,8 @@ public sealed class AgentSessionManager : IDisposable
                     transport,
                     _cardRepositoryProvider,
                     _clientVersion,
-                    joinAsObserver);
+                    joinAsObserver,
+                    ExtendedJoinGame);
             }
             catch
             {

@@ -17,9 +17,37 @@ public sealed partial class EraScriptEgoRuntime
 
     private readonly Dictionary<EgoCardKey, LuaFunction> _cardV2SetupFunctions = [];
     private readonly Dictionary<EgoCardKey, List<V2HookRegistration>> _cardV2Hooks = [];
+    private readonly Dictionary<EgoCardKey, LuaFunction> _dslCards = [];
+    private readonly Dictionary<string, EgoLuaComponent[]> _sharedComponents = new(StringComparer.Ordinal);
+    private EgoCardDsl? _currentDsl;
+    private List<V2HookRegistration>? _loadingHooks;
 
     private void InstallV2HookInterceptor()
     {
+        foreach (string command in EgoCardDsl.Commands)
+        {
+            _lua[command] = CreateLuaCallback(ctx =>
+            {
+                if (_currentDsl is null)
+                    throw new InvalidOperationException($"{command} 只能在加载脚本时调用。");
+                for (int i = 0; i < ctx.Count; i++)
+                {
+                    if (ctx.Get(i) is not LuaTable table)
+                        continue;
+                    var fields = new Dictionary<string, object?>(StringComparer.Ordinal);
+                    foreach (object key in table.Keys)
+                    {
+                        if (key is not string name)
+                            throw new InvalidDataException("组件配置需要具名字段。");
+                        fields.Add(name, table[key]);
+                    }
+                    ctx.Args[i] = fields;
+                }
+                _currentDsl.Apply(command, ctx.Args);
+                return HostReturn.Zero;
+            });
+        }
+
         _lua["__era_register_hook"] = CreateLuaCallback(ctx =>
         {
             string attrName = ctx.GetString(0) ?? string.Empty;
@@ -27,17 +55,11 @@ public sealed partial class EraScriptEgoRuntime
             LuaTable? argsTbl = ctx.Get(2) as LuaTable;
             LuaFunction? handler = ctx.Get(3) as LuaFunction;
 
-            if (handler is null || _activeEraCardKey is not { IsEmpty: false } cardKey)
+            if (handler is null || _loadingHooks is null)
                 return HostReturn.Zero;
 
             Dictionary<string, object?> options = ReadLuaDictionary(argsTbl);
-            if (!_cardV2Hooks.TryGetValue(cardKey, out List<V2HookRegistration>? list))
-            {
-                list = [];
-                _cardV2Hooks[cardKey] = list;
-            }
-
-            list.Add(new V2HookRegistration(attrName, fnName, options, handler));
+            _loadingHooks.Add(new V2HookRegistration(attrName, fnName, options, handler));
             return HostReturn.Zero;
         });
     }
@@ -45,6 +67,25 @@ public sealed partial class EraScriptEgoRuntime
     private bool InvokeV2InitialHooksAndSetup(EgoCard card)
     {
         bool invokedAny = false;
+
+        if (_dslCards.TryGetValue(card.CardKey, out var script) ||
+            _dslCards.TryGetValue(EgoCardKey.FromLegacyCode(card.OriginalCode), out script))
+        {
+            EnterExecutionScope();
+            try
+            {
+                _ = InvokeLuaSync(script, [card]);
+                invokedAny = true;
+            }
+            catch (Exception ex)
+            {
+                _duel?.Log($"[LuaError] 初始化卡片组件 ({card.CardKey})：{ExtractLuaMessage(ex)}", EgoLogType.Error);
+            }
+            finally
+            {
+                ExitExecutionScope();
+            }
+        }
 
         if (TryGetV2Hooks(card, out List<V2HookRegistration>? hooks) && hooks is { Count: > 0 })
         {
@@ -128,6 +169,8 @@ public sealed partial class EraScriptEgoRuntime
                 if (specTbl is not null)
                 {
                     Dictionary<string, object?> opts = ReadLuaDictionary(specTbl);
+                    if (!expectsEventName && opts.GetValueOrDefault("event") is string eventName)
+                        code = ParseEventCode(eventName);
                     EgoEffectType resolvedType = defaultType;
                     if (expectsEventName && ReadBoolOption(opts, "forced"))
                         resolvedType = EgoEffectType.Single | EgoEffectType.TriggerForced;
@@ -543,7 +586,7 @@ public sealed partial class EraScriptEgoRuntime
         _cardV2SetupFunctions.TryGetValue(card.CardKey, out setupFn) ||
         _cardV2SetupFunctions.TryGetValue(EgoCardKey.FromLegacyCode(card.OriginalCode), out setupFn);
 
-    private static EgoEffectCode ParseEventCode(string eventName) => eventName.Trim().ToLowerInvariant() switch
+    internal static EgoEffectCode ParseEventCode(string eventName, bool strict = false) => eventName.Trim().ToLowerInvariant() switch
     {
         "summon" or "summon_success" => EgoEffectCode.EventSummonSuccess,
         "spsummon" or "special_summon" or "spsummon_success" => EgoEffectCode.EventSpSummonSuccess,
@@ -551,10 +594,11 @@ public sealed partial class EraScriptEgoRuntime
         "attack" or "attack_announce" => EgoEffectCode.EventAttackAnnounce,
         "to_grave" or "grave" => EgoEffectCode.EventToGrave,
         "destroyed" or "destroy" => EgoEffectCode.EventDestroyed,
+        _ when strict => (EgoEffectCode)EgoComponentArgs.Constant(eventName, "EVENT_"),
         _ => EgoEffectCode.FreeChain
     };
 
-    private static CardLocation ParseLocationRange(string range) => range.Trim().ToLowerInvariant() switch
+    internal static CardLocation ParseLocationRange(string range, bool strict = false) => range.Trim().ToLowerInvariant() switch
     {
         "hand" => CardLocation.Hand,
         "monster" or "mzone" => CardLocation.MonsterZone,
@@ -562,6 +606,7 @@ public sealed partial class EraScriptEgoRuntime
         "grave" or "gy" => CardLocation.Grave,
         "banished" or "removed" => CardLocation.Removed,
         "field" or "onfield" => CardLocation.Onfield,
+        _ when strict => throw new InvalidDataException($"未知生效区域 '{range}'。"),
         _ => CardLocation.Onfield
     };
 

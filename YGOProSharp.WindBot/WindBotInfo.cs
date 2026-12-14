@@ -19,6 +19,10 @@ namespace WindBot
         public string Host { get; set; }
         public int Port { get; set; }
         public string HostInfo { get; set; }
+        /// <summary>
+        /// 外部服务端支持 30 单元 CTOS_JOIN_GAME 时可启用。内存直连自动启用，短房名始终按旧格式发送。
+        /// </summary>
+        public bool ExtendedJoinGame { get; set; }
         public int Version { get; set; }
         public int Hand { get; set; }
         public bool Debug { get; set; }

@@ -16,6 +16,16 @@ public sealed partial class EgoDuel
             return 0;
 
         EgoPlayerField field = GetPlayerField(player);
+        if (_hooks is not null)
+        {
+            count = _hooks.Draw(new EgoAmountRequest(player, count, reason,
+                Chains.ActiveContextLink?.TriggerPlayer ?? player, Chains.ReasonEffect, false));
+            if (IsEnded || count <= 0)
+            {
+                LastOperatedGroup = new EgoGroup();
+                return 0;
+            }
+        }
         List<EgoCard> drawn = new(Math.Min(count, field.MainDeck.Count));
         bool exhausted = false;
         for (int i = 0; i < count; i++)
@@ -76,7 +86,11 @@ public sealed partial class EgoDuel
     public int Recover(int player, int amount, EgoReason reason, bool isStep = false, int reasonPlayer = -1) =>
         PrepareLpChange(player, amount, reason, true, isStep, reasonPlayer);
 
-    private int PrepareLpChange(int player, int amount, EgoReason reason, bool recover, bool isStep, int reasonPlayer)
+    internal int InflictBattleDamage(int player, int amount) =>
+        PrepareLpChange(player, amount, EgoReason.Battle, false, false, -1, fromBattleStep: true);
+
+    private int PrepareLpChange(int player, int amount, EgoReason reason, bool recover, bool isStep, int reasonPlayer,
+        bool fromBattleStep = false)
     {
         if (IsEnded || amount <= 0 || (uint)player > 1U)
             return 0;
@@ -98,6 +112,16 @@ public sealed partial class EgoDuel
                 return 0;
         }
 
+        if (_hooks is not null)
+        {
+            amount = _hooks.ChangeLp(new EgoAmountRequest(player, amount, reason, reasonPlayer, Chains.ReasonEffect, isStep), recover);
+            // EVENT_DAMAGE 的永续效果已经可以查询战伤，须在发事件之前同步最终值。
+            // 普通脚本自行传入 REASON_BATTLE 时不能改写当前战斗的伤害槽。
+            if (fromBattleStep)
+                Battle.ChangeBattleDamage(player, amount, check: false);
+            if (IsEnded || amount <= 0)
+                return 0;
+        }
         LpStep step = new(player, amount, reason, recover, Chains.ReasonEffect, reasonPlayer);
         if (isStep)
             _pendingLpChanges.Add(step);

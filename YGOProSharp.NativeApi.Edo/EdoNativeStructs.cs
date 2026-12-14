@@ -13,6 +13,14 @@ public struct EdoPlayerOptions
     public uint StartingDrawCount;
     public uint DrawCountPerTurn;
 
+    /// <summary>
+    /// 无参构造采用标准开局参数。<c>default(EdoPlayerOptions)</c> 仍为全零，
+    /// 仅需零起手时可使用 <c>new EdoPlayerOptions(startingDrawCount: 0)</c>。
+    /// </summary>
+    public EdoPlayerOptions() : this(8000, 5, 1)
+    {
+    }
+
     public EdoPlayerOptions(uint startingLp = 8000, uint startingDrawCount = 5, uint drawCountPerTurn = 1)
     {
         StartingLp = startingLp;
@@ -20,7 +28,7 @@ public struct EdoPlayerOptions
         DrawCountPerTurn = drawCountPerTurn;
     }
 
-    public static EdoPlayerOptions Default => new(8000, 5, 1);
+    public static EdoPlayerOptions Default => new();
 }
 
 /// <summary>

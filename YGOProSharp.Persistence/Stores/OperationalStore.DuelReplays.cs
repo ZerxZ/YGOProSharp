@@ -1,4 +1,6 @@
+using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using YGOProSharp.Abstractions.Logging;
@@ -122,8 +124,18 @@ public sealed partial class OperationalStore
 
         if (!string.IsNullOrWhiteSpace(playerFilter))
         {
-            string kw = playerFilter.Trim();
-            q = q.Where(r => r.RoomName.Contains(kw) || r.Players.Any(p => p.PlayerName.Contains(kw)));
+            // SQLite 的 lower 只转换 ASCII。遇到带大小写的非 ASCII 字母时，
+            // 使用 EF SQLite 的 REGEXP 做忽略大小写的字面量匹配，仍在分页前筛选。
+            string kw = playerFilter.Trim().ToLowerInvariant();
+            if (db.Database.IsSqlite() && kw.EnumerateRunes().Any(static c => !c.IsAscii && Rune.ToUpperInvariant(c) != c))
+            {
+                string pattern = "(?i)" + Regex.Escape(kw);
+                q = q.Where(r => Regex.IsMatch(r.RoomName, pattern) || r.Players.Any(p => Regex.IsMatch(p.PlayerName, pattern)));
+            }
+            else
+            {
+                q = q.Where(r => r.RoomName.ToLower().Contains(kw) || r.Players.Any(p => p.PlayerName.ToLower().Contains(kw)));
+            }
         }
 
         return await q.OrderByDescending(r => r.Id).Take(clamped).ToListAsync(cancellationToken).ConfigureAwait(false);

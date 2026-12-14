@@ -690,14 +690,15 @@ internal sealed class ServerTestFakeDuelSession : IDuelSession
 {
     public List<string> PreloadedScripts { get; } = new();
     public List<(int CardId, int Owner, CardLocation Location)> AddedCards { get; } = new();
-    public bool Started { get; private set; }
+    public bool Started => StartOptions.HasValue;
+    public int? StartOptions { get; private set; }
 
     public void SetAnalyzer(DuelMessageAnalyzer analyzer) { }
     public void SetErrorHandler(Action<string> errorHandler) { }
     public void InitPlayers(int startLp, int startHand, int drawCount) { }
     public void AddCard(int cardId, int owner, CardLocation location) => AddedCards.Add((cardId, owner, location));
     public void AddTagCard(int cardId, int owner, CardLocation location) => AddedCards.Add((cardId, owner, location));
-    public void Start(int options) => Started = true;
+    public void Start(int options) => StartOptions = options;
     public int Process() => 0;
     public void SetResponse(int response) { }
     public void SetResponse(ReadOnlySpan<byte> response) { }

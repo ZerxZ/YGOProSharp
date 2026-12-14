@@ -1,11 +1,13 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
+    <Import Project="../EraScript.props" />
     <PropertyGroup>
         <OutputType>Exe</OutputType>
         <TargetFramework>net10.0</TargetFramework>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
         <PackageLicenseFile>LICENSE</PackageLicenseFile>
+        <DefineConstants Condition="'$(HasLocalEraScript)' == 'true'">$(DefineConstants);CLI_HAS_ERASCRIPT</DefineConstants>
     </PropertyGroup>
 
     <ItemGroup>
@@ -31,6 +33,7 @@
 
     <ItemGroup>
         <None Include="../LICENSE" Pack="true" PackagePath="" />
+        <EmbeddedResource Condition="'$(HasLocalEraScript)' == 'true'" Include="../YGOProSharp.WindBot/lua-api/windbot-deck.lua" LogicalName="windbot-deck.lua" />
     </ItemGroup>
 
 </Project>

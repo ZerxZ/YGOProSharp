@@ -126,9 +126,9 @@ remain with their respective authors.
     License: Apache License 2.0 (@heroui/react, @heroui/styles) / Apache License 2.0 (Adobe React Aria) / MIT License (@heroui/react-mcp)
     Copyright (c) HeroUI Inc. and Adobe Inc.
 
-18. EraScript (optional typed Lua superset compiler & NLua runtime integration for YGOProSharp.EgoOcg)
+18. EraScript (optional typed Lua superset compiler for EgoOcg and WindBot)
     Source: https://github.com/ZerxZ/EraScript
-    Role: optional conditional script compiler/runtime integration (EraScript / EraScript.Runtime.NLua, plus transitive MIT library Pidgin by Benjamin Hodgson) for compiling and executing .ers and .lua card scripts in YGOProSharp.EgoOcg
+    Role: optional compiler/runtime integration (EraScript / EraScript.Runtime.NLua, plus transitive MIT library Pidgin by Benjamin Hodgson) for EgoOcg card scripts, OCG Lua export and CLI-hosted WindBot deck scripts
     License: MIT License
     Copyright (c) 2026 EraScript Contributors, Benjamin Hodgson (Pidgin)
 

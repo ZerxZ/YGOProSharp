@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using YGOProSharp.Abstractions.Logging;
 using YGOProSharp.Persistence;
 using YGOProSharp.Persistence.Security;
 
@@ -402,25 +403,32 @@ public static class WebSecurityExtensions
 
     public static string? ResolveStaticFilesDirectory(string? configuredRoot)
     {
+        string? configured = string.IsNullOrWhiteSpace(configuredRoot) ? null : Path.GetFullPath(configuredRoot);
         string[] candidates =
         [
-            configuredRoot ?? string.Empty,
             Path.Combine(AppContext.BaseDirectory, "wwwroot"),
             Path.Combine(Directory.GetCurrentDirectory(), "YGOProSharp.Web", "wwwroot"),
             Path.Combine(Directory.GetCurrentDirectory(), "web", "dist"),
             Path.Combine(Directory.GetCurrentDirectory(), "wwwroot")
         ];
 
-        foreach (string candidate in candidates)
-        {
-            if (string.IsNullOrWhiteSpace(candidate))
-                continue;
-            string full = Path.GetFullPath(candidate);
-            if (Directory.Exists(full) && File.Exists(Path.Combine(full, "index.html")))
-                return full;
-        }
+        if (configured is not null && File.Exists(Path.Combine(configured, "index.html")))
+            return configured;
 
-        return null;
+        string? resolved = candidates.FirstOrDefault(root => File.Exists(Path.Combine(root, "index.html")));
+        if (resolved is null)
+        {
+            AppLog.CreateLogger("YGOProSharp.Web.StaticFiles").LogWarning(
+                "未找到 Web 前端入口 {IndexPath}，网页不可用，API 仍可使用。在仓库根目录依次运行 npm --prefix web ci、npm --prefix web run build 并重新构建 .NET 项目，或将 WebStaticRoot 指向包含 index.html 的目录。",
+                Path.Combine(configured ?? candidates[0], "index.html"));
+        }
+        else if (configured is not null)
+        {
+            AppLog.CreateLogger("YGOProSharp.Web.StaticFiles").LogWarning(
+                "WebStaticRoot 下未找到 {IndexPath}，已自动使用 {StaticRoot}。",
+                Path.Combine(configured, "index.html"), resolved);
+        }
+        return resolved;
     }
 
     private static bool IsMutatingMethod(string method) =>

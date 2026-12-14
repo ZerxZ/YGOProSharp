@@ -1,6 +1,7 @@
 using YGOProSharp.EgoOcg.Core;
 using YGOProSharp.EgoOcg.Engine;
 using YGOProSharp.EgoOcg.Protocol;
+using YGOProSharp.EgoOcg.Scripting;
 
 namespace YGOProSharp.Tests;
 
@@ -20,6 +21,51 @@ public sealed class EgoOcgNativeSpellTests
             c:RegisterEffect(e)
         end
         """;
+
+    [Theory]
+    [InlineData(EgoApiProfile.Edo, "hook")]
+    [InlineData(EgoApiProfile.Kcg, "hook")]
+    [InlineData(EgoApiProfile.Edo, "typed")]
+    [InlineData(EgoApiProfile.Kcg, "typed")]
+    [InlineData(EgoApiProfile.Edo, "component")]
+    [InlineData(EgoApiProfile.Kcg, "component")]
+    public void ExportedEraSpellResolvesOnNativeCore(EgoApiProfile profile, string style)
+    {
+        Assert.SkipUnless(EraScriptEgoRuntimeFactory.IsAvailable, "未启用 EraScript 编译器。");
+        var target = profile == EgoApiProfile.Edo ? EgoLuaApiTarget.EdoCompat : EgoLuaApiTarget.KcgCompat;
+        string source = style switch
+        {
+            "typed" => File.ReadAllText(Path.Combine(FindRepositoryRoot(), "examples", "scripts", "c99004102.ers")),
+            "component" => """
+                component("opening")
+                    add_condition("phase", {phase: "main1"})
+                    add_condition("has_card", {zone: "hand", type: "monster", count: 4})
+                    add_component("damage", 725)
+                component_end()
+                card()
+                    effect("activate")
+                        set_once_per_duel(true)
+                        add_component("opening")
+                    effect_end()
+                card_end()
+                """,
+            _ => """
+                @Activate()
+                function apply(ctx: EffectContext) { ctx.opponent.damage(725) }
+                """
+        };
+        var result = EgoScriptMigrator.ExportPureLua(source, target, new() { TargetCardCode = Spell });
+        Assert.True(result.Success, string.Join("\n", result.Diagnostics));
+        // 测试内核没有加载标准 constant.lua 和 utility.lua，只提供该卡用到的 OCG 定义。
+        const string standard = """
+            local EFFECT_TYPE_ACTIVATE, EVENT_FREE_CHAIN, REASON_EFFECT = 0x10, 1002, 0x40
+            local CATEGORY_DAMAGE = 0x80000
+            local PHASE_MAIN1, TYPE_MONSTER, LOCATION_HAND, EFFECT_COUNT_CODE_DUEL = 4, 1, 2, 2
+            local function GetID() return c98501012, 98501012 end
+            """;
+        NativeLuaDuel.Run(profile, EgoCardData.CreateSimpleSpell(Spell), standard + "\n" + result.OutputCode,
+            [CardLocation.Hand, CardLocation.SpellZone, CardLocation.Grave], duel => Play(duel, damage: true));
+    }
 
     [Theory]
     [InlineData(EgoApiProfile.Edo, false)]

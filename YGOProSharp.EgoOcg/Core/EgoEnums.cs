@@ -826,7 +826,7 @@ public enum EgoLuaApiCompat
 public enum EgoKcgAttribute : uint
 {
     Hades = 0x80,
-    All = 0xFF
+    [EgoLuaConstant(Compat = EgoLuaApiCompat.All)] All = 0xFF
 }
 
 [EgoLuaConstantGroup("Hint", "HINT_", Compat = EgoLuaApiCompat.Kcg | EgoLuaApiCompat.Ego)]

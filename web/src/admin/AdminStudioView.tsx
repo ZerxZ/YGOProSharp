@@ -35,6 +35,7 @@ import {
   XCircle
 } from 'lucide-react';
 import { apiFetch, apiUploadWithProgress, AuthUser, hasPerm, UploadProgressInfo } from '../api';
+import { clampProposalOffset, proposalPageSize, proposalPath, watchPage, type ProposalPage } from '../historyQueries';
 import { DeckSixDimRadarSection } from '../portal/DeckSixDimRadarSection';
 import { CodeMirrorEditor } from '../components/CodeMirrorEditor';
 import {
@@ -128,7 +129,14 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
   const [sandboxResult, setSandboxResult] = useState<any>(null);
   const [sandboxRunning, setSandboxRunning] = useState(false);
 
-  const [proposals, setProposals] = useState<any[]>([]);
+  const [proposalQuery, setProposalQuery] = useState({ pendingOnly: true, offset: 0 });
+  const [proposalPage, setProposalPage] = useState<ProposalPage | null>(null);
+  const [proposalFailed, setProposalFailed] = useState(false);
+  const [pendingProposalCount, setPendingProposalCount] = useState<number | null>(null);
+  const proposals = proposalPage?.proposals ?? [];
+  const canViewProposals = hasPerm(user, 'diy:view');
+  const viewingProposals = workspace === 'proposals';
+  const inspectorSequence = useRef(0);
   const [reviewComment, setReviewComment] = useState('');
 
   const [poolDecks, setPoolDecks] = useState<any[]>([]);
@@ -153,21 +161,48 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
   const [explorerModalReport, setExplorerModalReport] = useState<YpkInspectionReport | null>(null);
   const [explorerModalResolver, setExplorerModalResolver] = useState<YpkEntryResolver | null>(null);
 
+  useEffect(() => () => { inspectorSequence.current++; }, [proposalQuery, workspace]);
+
+  useEffect(() => {
+    setProposalPage(null);
+    setProposalFailed(false);
+    if (!canViewProposals) {
+      setPendingProposalCount(null);
+      return;
+    }
+    const { pendingOnly, offset } = proposalQuery;
+    const path = viewingProposals ? proposalPath(pendingOnly, offset) : '/api/v1/diy/proposals?status=pending&countOnly=true';
+    return watchPage(
+      async signal => {
+        const page = await apiFetch<ProposalPage>(path, { signal });
+        if (!Array.isArray(page?.proposals) || !Number.isInteger(page.total) || !Number.isInteger(page.pendingCount))
+          throw new Error('提案列表格式错误');
+        return page;
+      },
+      page => {
+        setPendingProposalCount(page.pendingCount);
+        if (!viewingProposals) return;
+        const validOffset = clampProposalOffset(offset, page.total);
+        if (validOffset !== offset) setProposalQuery({ pendingOnly, offset: validOffset });
+        else setProposalPage(page);
+      },
+      () => setProposalFailed(true)
+    );
+  }, [proposalQuery, viewingProposals, canViewProposals]);
+
   const loadAll = useCallback(async () => {
     const sequence = ++catalogSequence.current;
     try {
       if (hasPerm(user, 'diy:view')) {
-        const [d, cf, pr] = await Promise.all([
+        const [d, cf] = await Promise.all([
           apiFetch('/api/v1/diy/packages'),
-          apiFetch('/api/v1/diy/conflicts'),
-          apiFetch('/api/v1/diy/proposals?limit=50')
+          apiFetch('/api/v1/diy/conflicts')
         ]);
         if (sequence !== catalogSequence.current) return;
         const available = d.packages || [];
         setPackages(available);
         setTrash(d.trash || []);
         setConflicts(cf);
-        setProposals(pr.proposals || []);
         const current = editor.snapshot();
         if (!current.pending && !available.some((p: any) => p.manifest.id === current.packageId))
           editor.selectPackage(available[0]?.manifest.id ?? '');
@@ -286,6 +321,7 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
     try {
       if (!await editor.write(studio, 'proposal')) return;
       notify('已提交至提案审批中心');
+      setProposalQuery({ pendingOnly: true, offset: 0 });
       setWorkspace('proposals');
       await loadAll();
     } catch (err) {
@@ -358,6 +394,7 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
         body: JSON.stringify({ approve, comment: reviewComment })
       });
       setReviewComment('');
+      setProposalQuery(current => ({ ...current }));
       notify(res.message || (approve ? '提案已批准并热重载生效' : '提案已驳回'));
       return selectedPkgId;
     };
@@ -462,28 +499,32 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
   };
 
   const openInstalledPkgInspector = async (pkgId: string) => {
+    const sequence = ++inspectorSequence.current;
     try {
       const res = await apiFetch<{ report: YpkInspectionReport }>(
         `/api/v1/diy/packages/${encodeURIComponent(pkgId)}/inspect`
       );
+      if (sequence !== inspectorSequence.current) return;
       setExplorerModalTitle(`受管 DIY 包文件树与可视化透视 · ${pkgId}`);
       setExplorerModalReport(res.report);
       setExplorerModalResolver(createInstalledPackageResolver('/api/v1', pkgId));
     } catch (err) {
-      notify(err instanceof Error ? err.message : '读取包内部文件清单失败', 'err');
+      if (sequence === inspectorSequence.current) notify(err instanceof Error ? err.message : '读取包内部文件清单失败', 'err');
     }
   };
 
   const openProposalYpkInspector = async (proposalId: string, title: string) => {
+    const sequence = ++inspectorSequence.current;
     try {
       const res = await apiFetch<{ report: YpkInspectionReport }>(
         `/api/v1/diy/proposals/${encodeURIComponent(proposalId)}/inspect-ypk`
       );
+      if (sequence !== inspectorSequence.current) return;
       setExplorerModalTitle(`待审 .ypk 提案全包透视 · ${title}`);
       setExplorerModalReport(res.report);
       setExplorerModalResolver(createProposalYpkResolver(proposalId));
     } catch (err) {
-      notify(err instanceof Error ? err.message : '读取待审 .ypk 详情失败', 'err');
+      if (sequence === inspectorSequence.current) notify(err instanceof Error ? err.message : '读取待审 .ypk 详情失败', 'err');
     }
   };
 
@@ -531,7 +572,6 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
     });
   }, [pkgCards, explorerFilter, cardFilter]);
 
-  const pendingProposalCount = proposals.filter((p) => p.status === 'pending').length;
   const adminYpkPreviewResolver = useMemo(
     () => (ypkPreviewToken ? createPreviewTokenResolver('/api/v1', ypkPreviewToken) : null),
     [ypkPreviewToken]
@@ -552,6 +592,7 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
         resolver={explorerModalResolver}
         accent="indigo"
         onClose={() => {
+          inspectorSequence.current++;
           setExplorerModalReport(null);
           setExplorerModalResolver(null);
         }}
@@ -574,7 +615,7 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
               <Tabs.Tab id="proposals" className="text-xs px-3 gap-1.5">
                 <FileCheck2 className="w-3.5 h-3.5" />
                 <span>提案审批中心</span>
-                {pendingProposalCount > 0 && (
+                {pendingProposalCount !== null && pendingProposalCount > 0 && (
                   <Chip size="sm" variant="soft" color="warning" className="h-4 px-1.5 text-[10px] font-bold">
                     {pendingProposalCount}
                   </Chip>
@@ -1343,7 +1384,8 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
       )}
 
       {/* ==================== 工作面 2：可视化提案审批中心 ==================== */}
-      {workspace === 'proposals' && (
+      {workspace === 'proposals' && !canViewProposals && <p className="text-sm text-muted">当前账号没有查看 DIY 提案的权限。</p>}
+      {workspace === 'proposals' && canViewProposals && (
         <Card className="rounded-xl p-4 sm:p-5 space-y-4 text-xs animate-fade-in">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
@@ -1361,6 +1403,32 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
               placeholder="统一填写可选审批意见备注..."
               className="w-full sm:w-72 text-xs"
             />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant={proposalQuery.pendingOnly ? 'primary' : 'secondary'}
+                aria-pressed={proposalQuery.pendingOnly} onPress={() => setProposalQuery({ pendingOnly: true, offset: 0 })}>
+                待审阅 {pendingProposalCount !== null && `(${pendingProposalCount})`}
+              </Button>
+              <Button size="sm" variant={proposalQuery.pendingOnly ? 'secondary' : 'primary'}
+                aria-pressed={!proposalQuery.pendingOnly} onPress={() => setProposalQuery({ pendingOnly: false, offset: 0 })}>
+                全部提案
+              </Button>
+              <Button size="sm" variant="ghost" onPress={() => setProposalQuery(current => ({ ...current }))}>
+                <RefreshCw className="w-3.5 h-3.5" /> 刷新
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span role="status" className="text-muted">
+                {proposalFailed ? '加载失败，请刷新重试' : !proposalPage ? '正在加载提案…' :
+                  proposalPage.total > 0 ? `第 ${proposalQuery.offset + 1}–${proposalQuery.offset + proposals.length} 条，共 ${proposalPage.total} 条` : '共 0 条'}
+              </span>
+              <Button size="sm" variant="secondary" isDisabled={proposalQuery.offset === 0}
+                onPress={() => setProposalQuery({ ...proposalQuery, offset: proposalQuery.offset - proposalPageSize })}>上一页</Button>
+              <Button size="sm" variant="secondary" isDisabled={!proposalPage || proposalQuery.offset + proposalPageSize >= proposalPage.total}
+                onPress={() => setProposalQuery({ ...proposalQuery, offset: proposalQuery.offset + proposalPageSize })}>下一页</Button>
+            </div>
           </div>
 
           <div className="space-y-3">
@@ -1494,8 +1562,8 @@ export function StudioView({ user, notify }: { user: AuthUser; notify: (t: strin
               );
             })}
 
-            {proposals.length === 0 && (
-              <div className="py-12 text-center text-muted">当前暂无待审阅或历史 DIY 提案</div>
+            {proposalPage && proposals.length === 0 && (
+              <div className="py-12 text-center text-muted">{proposalQuery.pendingOnly ? '暂无待审阅提案' : '暂无 DIY 提案'}</div>
             )}
           </div>
         </Card>

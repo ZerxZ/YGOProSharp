@@ -152,7 +152,18 @@ public sealed class WindBotService : IDisposable, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(info);
         EnsureConfigured();
 
-        GameClient client = new GameClient(info, _options.CardRepository, transport);
+        GameClient client;
+        try
+        {
+            client = new GameClient(info, _options.CardRepository, transport);
+            // 先向调用方报告无法无损传输的房名，避免返回一个注定无法加入房间的后台会话。
+            client.PrepareJoinPacket();
+        }
+        catch
+        {
+            transport?.Dispose();
+            throw;
+        }
         WindBotSession session = new WindBotSession(
             info,
             client,

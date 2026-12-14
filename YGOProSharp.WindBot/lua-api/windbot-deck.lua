@@ -5,7 +5,7 @@
 ---
 --- 面向 xmake 声明式 DSL、模块返回式（`return M`）与全局函数式三种写法，
 --- 兼容 XLua / NLua / MoonSharp / Lua-CSharp。
---- 仅用于编辑器补全与静态类型检查，不参与运行时加载。
+--- 供编辑器补全和 CLI 的 EraScript 编译器读取，声明本身不作为脚本执行。
 
 -- =============================================================================
 -- 枚举常量表（由 LuaDeckExecutor.BindHostGlobals 自动注入）
@@ -659,6 +659,16 @@ function deck(name) end
 
 --- 结束当前 `deck(...)` 作用域，恢复顶层公共作用域。
 function deck_end() end
+
+--- 定义可复用的规则组。组件仅在本次执行器内可见。
+---@param name string
+---@param apply fun(options:any)
+function component(name, apply) end
+
+--- 在当前卡组作用域展开规则组。
+---@param name string
+---@param options? any
+function add_component(name, options) end
 
 --- 声明该卡组关联的默认 `.ydk` 卡组文件名（不含扩展名）。
 ---@param fileName string

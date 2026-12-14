@@ -5,8 +5,7 @@ using YGOProSharp.EgoOcg.Core;
 namespace YGOProSharp.EgoOcg.Scripting;
 
 /// <summary>
-/// 自动 Lua / EraScript API 声明与文档生成器（完全由 Roslyn 编译期生成的
-/// <see cref="EgoLuaConstantCatalog.All"/> 与 <see cref="EgoLuaBridge.GeneratedMethods"/> 驱动，零硬编码、零反射）。
+/// 由编译期常量、托管桥接方法和 Lua 专用回调签名生成 Lua / EraScript API 声明与文档。
 /// </summary>
 public static class EgoLuaApiGenerator
 {
@@ -26,7 +25,7 @@ public static class EgoLuaApiGenerator
 
     public static string GenerateLuaLsDeclarations(EgoLuaApiTarget target = EgoLuaApiTarget.EgoUnified)
     {
-        IReadOnlyList<EgoLuaMethodSpec> methods = FilterByTarget(EgoLuaBridge.GeneratedMethods, target);
+        IReadOnlyList<EgoLuaMethodSpec> methods = FilterByTarget(ScriptMethods, target);
         StringBuilder sb = new(16384);
 
         string title = target switch
@@ -82,7 +81,7 @@ public static class EgoLuaApiGenerator
                     EgoLuaParamSpec p = m.Parameters[i];
                     string safeName = SanitizeLuaParamName(p.Name);
                     sb.Append("---@param ").Append(safeName);
-                    if (p.IsOptional) sb.Append('?');
+                    if (p.IsOptional && p.Name != "...") sb.Append('?');
                     sb.Append(' ').AppendLine(p.LuaType);
                     luaParamNames.Add(safeName);
                 }
@@ -97,12 +96,68 @@ public static class EgoLuaApiGenerator
             }
         }
 
+        sb.AppendLine("""
+            ---@class aux
+            aux = {}
+            ---@param code integer
+            ---@param index integer
+            ---@return integer
+            function aux.Stringid(code, index) end
+            ---@param group Group
+            ---@return function
+            function aux.Next(group) end
+            ---@return boolean
+            function aux.TRUE(...) end
+            ---@return boolean
+            function aux.FALSE(...) end
+            ---@param value any
+            ---@return string
+            function aux.GetValueType(value) end
+            ---@param e Effect
+            ---@param re Effect
+            ---@param rp integer
+            ---@return boolean
+            function aux.tgoval(e, re, rp) end
+            """);
         return sb.ToString();
+    }
+
+    // 带 Lua 回调的 API 会被 InstallDuelAndGroupCallbacks 覆盖。类型检查应匹配脚本调用，
+    // 保持纯托管 bridge 的便捷签名不变。
+    internal static readonly IReadOnlyList<EgoLuaMethodSpec> ScriptMethods = BuildScriptMethods();
+
+    private static List<EgoLuaMethodSpec> BuildScriptMethods()
+    {
+        EgoLuaParamSpec rest = new("...", "any", true);
+        List<EgoLuaMethodSpec> methods = [];
+        foreach (var method in EgoLuaBridge.GeneratedMethods)
+        {
+            IReadOnlyList<EgoLuaParamSpec> args = method.Parameters;
+            switch (method.Library, method.LuaName)
+            {
+                case ("Duel", "GetMatchingGroup" or "GetMatchingGroupCount" or "GetFirstMatchingCard"
+                    or "IsExistingMatchingCard" or "IsExistingTarget"):
+                    args = [new("filter", "any", false), .. args, new("ex", "any", true), rest];
+                    break;
+                case ("Duel", "SelectMatchingCard" or "SelectTarget" or "GetTargetCount" or "GetChainInfo"
+                    or "CheckReleaseGroup" or "SelectReleaseGroup" or "CheckReleaseGroupEx" or "SelectReleaseGroupEx" or "DiscardHand"):
+                case ("Group", "Filter" or "FilterCount" or "FilterSelect" or "IsExists"):
+                    args = [.. args, rest];
+                    break;
+                case ("Effect", "SetCountLimit"):
+                    args = [args[0], args[1], new("code", "integer|table", true), args[3]];
+                    break;
+            }
+            methods.Add(method with { Parameters = args });
+        }
+        methods.Add(new("Group", "ForEach", "", "依次调用回调，额外参数跟在当前卡片之后。", "nil",
+            EgoLuaApiCompat.All, true, [new("group", "Group", false), new("callback", "function", false), rest]));
+        return methods;
     }
 
     public static string GenerateApiCoverageMarkdown()
     {
-        IReadOnlyList<EgoLuaMethodSpec> all = EgoLuaBridge.GeneratedMethods;
+        IReadOnlyList<EgoLuaMethodSpec> all = ScriptMethods;
         StringBuilder sb = new(8192);
         sb.AppendLine("# EgoOcg 自动生成 Lua / EraScript API 覆盖矩阵");
         sb.AppendLine();
@@ -175,9 +230,7 @@ public static class EgoLuaApiGenerator
             foreach (EgoLuaConstantSpec spec in group)
             {
                 sb.AppendLine("---@type integer");
-                ulong value = spec.GroupName == "DeclareOpcode"
-                    ? EgoDeclaration.WireValue(spec.Value, target is EgoLuaApiTarget.EdoCompat or EgoLuaApiTarget.KcgCompat)
-                    : spec.Value;
+                ulong value = EgoLuaConstantCatalog.ScriptValue(spec, target);
                 sb.Append(spec.LuaName).Append(" = 0x")
                   .Append(value.ToString("X", CultureInfo.InvariantCulture))
                   .AppendLine();

@@ -13,17 +13,21 @@ namespace YGOProSharp.Web;
 public sealed partial class UserPortalHost
 {
     [HttpGet("/api/portal/replays", Group = "PortalCore")]
-    private async Task<IResult> ListPortalReplaysAsync(int? limit, string? player, CancellationToken ct)
+    private async Task<IResult> ListPortalReplaysAsync(int? limit, string? player, long? beforeId, CancellationToken ct)
     {
+        if (beforeId is <= 0)
+            return Results.BadRequest(new { message = "战报游标必须是正整数。" });
+        int pageSize = Math.Clamp(limit ?? 30, 1, 100);
         IReadOnlyList<DuelRecordEntity> list = await _store.ListDuelRecordsAsync(
-            Math.Clamp(limit ?? 30, 1, 100),
-            beforeId: null,
+            pageSize + 1,
+            beforeId,
             playerFilter: player,
             cancellationToken: ct).ConfigureAwait(false);
 
         return Results.Ok(new
         {
-            replays = list.Select(static r => new
+            nextBeforeId = list.Count > pageSize ? list[pageSize - 1].Id : (long?)null,
+            replays = list.Take(pageSize).Select(static r => new
             {
                 r.Id,
                 replayCode = $"R#{r.Id}",

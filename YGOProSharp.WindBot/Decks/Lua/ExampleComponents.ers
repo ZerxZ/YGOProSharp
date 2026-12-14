@@ -1,0 +1,14 @@
+// 两张通常召唤的怪兽共用一组规则。
+function attacker(id: int) {
+    on_summon(id)
+    on_repos(id)
+}
+
+component("attacker", attacker)
+deck("ExampleComponents")
+    set_deckfile("AI_OldSchool")
+    add_component("attacker", 43096270)
+    add_component("attacker", 69247929)
+    on_goto_battle()
+    on_goto_end()
+deck_end()
