@@ -1,0 +1,67 @@
+using System.Collections.Immutable;
+using YGOProSharp.Abstractions.Ocg.Enums;
+using YGOProSharp.Core;
+using YGOProSharp.Core.Cards;
+
+namespace WindBot.Game;
+
+/// <summary>将协议候选和本地卡片投影到当前席位。隐藏信息不能从旧对象补回。</summary>
+internal sealed class BotPerspective(Duel duel, INamedCardRepository cards)
+{
+    internal BotObservation Observe(BotChainWindow? chain = null, BotCardSelection? selection = null)
+    {
+        var self = duel.Fields[0];
+        var opponent = duel.Fields[1];
+        return new(duel.Turn, duel.Phase, self.LifePoints, opponent.LifePoints,
+            [.. self.Hand.Where(c => c is { Id: > 0 }).Select(c => c.Id)], opponent.Hand.Count,
+            Monsters(self), Monsters(opponent)) { Chain = chain, Selection = selection };
+    }
+
+    private static ImmutableArray<BotMonster> Monsters(ClientField field) =>
+        [.. field.MonsterZone.Where(card => card != null).Select(card => card.IsFaceup()
+            ? new BotMonster(card.Id, card.Attack, card.Defense, (CardPosition)card.Position)
+            : new BotMonster(null, null, null, (CardPosition)card.Position))];
+
+    internal static BotAction Describe(ClientCard card, BotActionKind kind, int? description = null)
+    {
+        bool visible = card.Location != CardLocation.Deck &&
+            (card.Controller == 0 || (card.IsFaceup() && card.Location is CardLocation.MonsterZone or CardLocation.SpellZone));
+        if (!visible)
+            return new(kind);
+        int? attack = card.Location == CardLocation.MonsterZone ? card.Attack : card.Data?.Attack;
+        return new(kind, card.Id, attack, description, kind == BotActionKind.Attack && card.CanDirectAttack);
+    }
+
+    internal BotAction Chain(ClassicChainEffect effect)
+    {
+        int side = duel.GetLocalPlayer(effect.Controller);
+        var card = effect.Location == CardLocation.MonsterZone ? duel.GetCard(side, effect.Location, effect.Sequence) : null;
+        bool faceUp = ((CardPosition)effect.SubSequence & CardPosition.FaceUp) != 0;
+        bool visible = effect.Location != CardLocation.Deck && (side == 0 || effect.Location == CardLocation.Grave
+            || faceUp && effect.Location is CardLocation.MonsterZone or CardLocation.SpellZone or CardLocation.Removed);
+        return PromptCard(BotActionKind.Chain, side, effect.Location, effect.Code, visible, card, effect.Description)
+            with { IsForced = effect.Forced };
+    }
+
+    internal BotAction SelectCard(ClassicCardCandidate entry)
+    {
+        int side = duel.GetLocalPlayer(entry.Controller);
+        var loc = entry.Location;
+        bool faceUp = ((CardPosition)entry.Parameter & CardPosition.FaceUp) != 0;
+        bool visible = side == 0 || loc == CardLocation.Grave || (loc & CardLocation.Overlay) != 0
+            || faceUp && loc is CardLocation.MonsterZone or CardLocation.SpellZone or CardLocation.Removed or CardLocation.Extra;
+        var card = loc == CardLocation.MonsterZone ? duel.GetCard(side, loc, entry.Sequence) : null;
+        return PromptCard(BotActionKind.SelectCard, side, loc, entry.Code, visible, card);
+    }
+
+    private BotAction PromptCard(BotActionKind kind, int side, CardLocation location, int code,
+        bool visible, ClientCard card, int? description = null)
+    {
+        var action = new BotAction(kind) { Location = location, IsOpponent = side != 0 };
+        if (!visible || code <= 0)
+            return action;
+        int? attack = location == CardLocation.MonsterZone && card?.Id == code
+            ? card.Attack : cards.TryGetCard(code, out var data) ? data.Attack : null;
+        return action with { CardCode = code, Attack = attack, Description = description };
+    }
+}

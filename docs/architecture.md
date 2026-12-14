@@ -59,14 +59,16 @@ NativeApi.* -> Abstractions + 对应的 Native.* 运行库
 
 AgentBridge 在允许洗手牌时追加 `shuffle_hand`，已有选项顺序保留。洗手牌可用时，原先看起来只有一个动作的询问可能需要显式选择。主阶段询问被截断或没有任何命令时，两个客户端都放弃作答，AgentBridge 还会作废旧询问。主阶段和战斗阶段的发动选项将卡号最高位与卡号分开。EDO 和 KCG 现代帧仍有各自的编码。
 
+[ClassicChainPrompt](../YGOProSharp.Core/ClassicChainPrompt.cs) 和 [ClassicCardPrompt](../YGOProSharp.Core/ClassicCardPrompt.cs) 统一读取连锁、普通选卡、解放和逐步选卡。Server 直接读取候选并遮蔽暗牌，WindBot 和 AgentBridge 在完整解码后再使用候选。两组逐步选卡保留加入与撤回的原始索引。覆盖截断、相邻消息与玩家视角的测试见 [ClassicSelectionPromptTests](../YGOProSharp.Tests/ClassicSelectionPromptTests.cs)。
+
 ### 后续工作顺序
 
-WindBot 已先行接入单机所需的服务实例隔离、只读局面、主阶段和战斗阶段评分。调用者可显式启用 C#、Lua 或 ERS 战术，默认沿用原卡组策略。以下是剩余工作，先记录旧行为，再替换一个职责。
+WindBot 已先行接入单机所需的服务实例隔离、只读局面、主阶段、战斗阶段、连锁和选卡评分。调用者可显式启用 C#、Lua 或 ERS 战术，默认沿用原卡组策略。以下是剩余工作，先记录旧行为，再替换一个职责。
 
 | 顺序 | 修改范围 | 第一项交付与验收 |
 |---|---|---|
-| 1. 补齐询问与回放 | Core、Server、WindBot、AgentBridge | 依次迁移战斗、连锁、选卡。通过 [WindBotDirectClient](../YGOProSharp.WindBot/WindBotDirectClient.cs) 重放固定的席位收包，比较响应字节、重试和游标。覆盖重复效果、缺卡、强制选择、取消、截断和相邻消息。 |
-| 2. 隔离决策副作用 | WindBot | 扩展到连锁与选卡。补充旁路对照，验证旧执行器只调用一次，旁路计算不改卡片、预选队列、随机数、台词或网络输出。 |
+| 1. 补齐询问与回放 | Core、Server、WindBot、AgentBridge | 迁移战斗阶段、选和和位置询问。通过 [WindBotDirectClient](../YGOProSharp.WindBot/WindBotDirectClient.cs) 重放固定的席位收包，比较响应字节、重试和游标。覆盖重复效果、缺卡、强制选择、取消、截断和相邻消息。 |
+| 2. 隔离决策副作用 | WindBot | 用现有 `StrategyPreview` 回放连续检索与多段连锁，验证战术未消耗对局随机数或改变台词。已有测试覆盖原执行器调用次数、预选队列、协议响应与 Tag 隔离。 |
 | 3. 接入可复用战术与顾问 | WindBot、Cli、Mcp | 用一套简单卡组验证评分和复用，再引入有连续检索的卡组。分别测试开关关闭、建议过期、断线、重复、跨房间和 2v2 权限。详见下节。 |
 | 4. 分离房间和对局 | [Game](../YGOProSharp.Server/Core/Game.cs)、GameAnalyser | 先提取座位与阵营映射，再提取等待响应、超时和结算。房间独占座位，对局独占当前询问。用换先后手、换边、Tag 轮换、旁观、断线、投降和 Replay 验证。 |
 | 5. 收敛托管引擎规则 | EgoOcg | 以一次召唤为起点，拆分合法性、选择、区域变更和事件投影。Lua 与宿主走同一规则入口。固定卡库、脚本、种子和响应，逐步对照原生内核的候选、区域、LP 与事件。按 Classic、EDO、KCG 分开记录差异。 |

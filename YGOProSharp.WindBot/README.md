@@ -55,9 +55,37 @@ BotAction[] actions = [new(BotActionKind.EndPhase), new(BotActionKind.Summon, 10
 var decision = player.Decide(board, actions); // ActionIndex 为 1
 ```
 
-把同一个 `player` 传给 `WindBotInfo.Strategy` 即可在 1v1 主阶段和战斗阶段启用评分。每个 `BotSkill` 对一个候选返回整数或 `null`。采用最高分，平分保留候选顺序。所有战术都放弃或抛出异常时，接入层调用原卡组执行器。独立调用时，无建议返回 `null`，战术异常直接交给宿主处理。Tag、连锁、选卡和后续代价仍由旧执行器处理。复杂展开需要预选目标时，建议让相关战术返回 `null`。
+把 `player` 传给 `WindBotInfo.Strategy` 即可在 1v1 启用评分。每个 `BotSkill` 对一个候选返回整数或 `null`。采用最高分，平分保留候选顺序。没有完整建议或发生异常时，接入层调用原卡组执行器。独立调用时，无建议返回 `null`，异常交给宿主处理。
 
-Lua 和 ERS 战术通过 `LuaBotSkill` 使用宿主注入的沙箱。每个实例拥有独立脚本上下文。只传基础值，脚本可以返回带 `score` 的表或定义同名全局函数。以 `.ers` 结尾的文件由支持 `IEraDeckCompiler` 的运行时先编译。示例中的 `runtime` 是宿主提供的 `ILuaRuntime`。
+### 连锁、选卡和预览
+
+先用 `StrategyPreview` 观察建议。保留回调时，实际响应始终交给原卡组执行器。要让战术接管它能回答的询问，将回调设为 `null` 再创建客户端。
+
+```csharp
+using WindBot;
+using WindBot.Game.AI;
+
+var suggestions = new List<BotSuggestion>();
+var opponent = new WindBotInfo
+{
+    Deck = "AI_Yubel",
+    Strategy = new WindBotPlayer(
+        BotSkills.ChainEffect(1001, description: 456),
+        BotSkills.PreferCard(1002, HintMsg.AddToHand)),
+    StrategyPreview = suggestions.Add
+};
+```
+
+示例卡号和效果描述是测试值。预览回调在对局线程上同步执行，请保持简短。战术和回调应只读取入参，避免操作客户端、修改共享状态或消耗对局随机数。
+
+- **连锁**使用 `BotActionKind.Chain` 和 `PassChain`。从 `board.Chain` 读取时点、连锁长度与放弃权限，`action.IsForced` 标记必发项。有必发项时不提供放弃。唯一必发项直接确认。
+- **选卡**使用 `WindBotPlayer.DecideCards`。设置 `board.Selection`，仅传入 `SelectCard` 候选。返回原列表索引，`null` 表示放弃建议，空数组表示主动取消或结束。默认选满足下限的最少张数，下限为零且有建议时选一张。评分不足时不擅自补齐。只有允许取消或结束时才会询问 `CancelSelection` 或 `FinishSelection`。停止分数高于最佳卡片或可选张数不足且明确给出了停止分数时停止。
+- **逐步选卡**每次只选一张，`Selection.SelectedCount` 表示已选张数。战术不主动撤回。牌堆检索只提供当前询问明示的卡片，按卡号排序，不传牌堆位置。
+- **原执行器**保留已预选的卡片和素材、攻击目标、灵摆召唤、解放权重与选和等专用规则。Tag 不启用战术。测试样例见 [WindBotPromptSkillTests](../YGOProSharp.Tests/WindBotPromptSkillTests.cs)。
+
+### Lua 和 ERS
+
+Lua 和 ERS 战术通过 `LuaBotSkill` 使用宿主注入的沙箱。每个实例拥有独立脚本上下文。只传基础值，脚本以全局函数或模块表形式提供以下任一评分函数，返回整数或 `nil`。以 `.ers` 结尾的文件由支持 `IEraDeckCompiler` 的运行时先编译。示例中的 `runtime` 是宿主提供的 `ILuaRuntime`。
 
 ```csharp
 using var skill = new LuaBotSkill(runtime, """
@@ -65,9 +93,17 @@ using var skill = new LuaBotSkill(runtime, """
         if kind == "Summon" and attack then return attack end
         return nil
     end
+    function score_chain(kind, code, description, forced, timing, canPass, length, lastByOpponent, location, opponent)
+        if kind == "Chain" and code == 1001 and description == 456 then return 90 end
+    end
+    function score_card(kind, code, hint, min, max, canCancel, stepwise, canFinish, selectedCount, location, opponent, attack)
+        if kind == "SelectCard" and hint == 506 and code == 1002 then return 100 end
+    end
     """);
 var strategy = new WindBotPlayer(skill.Score, BotSkills.DirectAttack);
 ```
+
+连锁和选卡优先调用各自的专用函数。缺少专用函数时使用 `score`。专用函数返回 `nil` 即放弃，保证每个候选只调用一次脚本。隐藏的卡号、攻击力和效果描述均为 `nil`。
 
 每个 `WindBotService` 独立持有卡库、语言、卡组与对话注册表。用 `service.GetAvailableDeckNames()` 查询实例目录。旧静态入口保留默认配置，旧卡组的静态查询只在当前客户端的同步调用期间切换上下文。新扩展应显式接收需要的数据。不要在后台任务中依赖这项兼容行为。
 

@@ -63,10 +63,8 @@ namespace YGOProSharp.Server
                     return 1;
                 case GameMessage.SelectCard:
                 case GameMessage.SelectTribute:
-                    OnSelectCard(cmsg);
-                    return 1;
                 case GameMessage.SelectUnselect:
-                    OnSelectUnselect(cmsg);
+                    OnSelectCard(cmsg);
                     return 1;
                 case GameMessage.SelectChain:
                     return OnSelectChain(cmsg);
@@ -421,100 +419,71 @@ namespace YGOProSharp.Server
         private void OnSelectCard(CoreMessage msg)
         {
             using BinaryWriter packet = GamePacketFactory.Create(msg.Message);
+            var reader = msg.Reader;
             bool isTribute = msg.Message == GameMessage.SelectTribute;
-
-            int player = msg.Reader.ReadByte();
-            packet.Write((byte)player);
-            packet.Write(msg.Reader.ReadSpan(3));
-
-            int count = msg.Reader.ReadByte();
-            packet.Write((byte)count);
-
-            for (int i = 0; i < count; i++)
-            {
-                int code = msg.Reader.ReadInt32();
-                int pl = msg.Reader.ReadByte();
-                int loc = msg.Reader.ReadByte();
-                int seq = msg.Reader.ReadByte();
-                int posOrParam = msg.Reader.ReadByte();
-                bool mask = isTribute
-                    ? Game.IsCardHiddenFromPlayer(player, pl, loc, seq)
-                    : ShouldMaskSelectCardCode(player, pl, loc, posOrParam);
-                packet.Write(mask ? 0 : code);
-                packet.Write((byte)pl);
-                packet.Write((byte)loc);
-                packet.Write((byte)seq);
-                packet.Write((byte)posOrParam);
-            }
+            bool stepwise = msg.Message == GameMessage.SelectUnselect;
+            byte player = reader.ReadByte();
+            packet.Write(player);
+            packet.Write(reader.ReadSpan(stepwise ? 4 : 3));
+            WriteCandidates();
+            if (stepwise)
+                WriteCandidates();
 
             Game.WaitForResponse(player);
-            if ((uint)player < (uint)Game.CurPlayers.Length)
+            if (player < Game.CurPlayers.Length)
                 Game.CurPlayers[player]?.Send(packet);
-        }
 
-        private void OnSelectUnselect(CoreMessage msg)
-        {
-            using BinaryWriter packet = GamePacketFactory.Create(msg.Message);
-
-            int player = msg.Reader.ReadByte();
-            packet.Write((byte)player);
-            packet.Write(msg.Reader.ReadSpan(4));
-
-            int count = msg.Reader.ReadByte();
-            packet.Write((byte)count);
-
-            for (int i = 0; i < count; i++)
+            void WriteCandidates()
             {
-                int code = msg.Reader.ReadInt32();
-                int pl = msg.Reader.ReadByte();
-                int loc = msg.Reader.ReadByte();
-                int seq = msg.Reader.ReadByte();
-                int pos = msg.Reader.ReadByte();
-                packet.Write(ShouldMaskSelectCardCode(player, pl, loc, pos) ? 0 : code);
-                packet.Write((byte)pl);
-                packet.Write((byte)loc);
-                packet.Write((byte)seq);
-                packet.Write((byte)pos);
+                byte count = reader.ReadByte();
+                packet.Write(count);
+                for (int i = 0; i < count; i++)
+                {
+                    var card = ClassicCardCandidate.Read(reader);
+                    int loc = (int)card.Location;
+                    bool mask = isTribute
+                        ? Game.IsCardHiddenFromPlayer(player, card.Controller, loc, card.Sequence)
+                        : ShouldMaskSelectCardCode(player, card.Controller, loc, card.Parameter);
+                    packet.Write(mask ? 0 : card.Code);
+                    packet.Write(card.Controller);
+                    packet.Write((byte)loc);
+                    packet.Write(card.Sequence);
+                    packet.Write(card.Parameter);
+                }
             }
-
-            count = msg.Reader.ReadByte();
-            packet.Write((byte)count);
-
-            for (int i = 0; i < count; i++)
-            {
-                int code = msg.Reader.ReadInt32();
-                int pl = msg.Reader.ReadByte();
-                int loc = msg.Reader.ReadByte();
-                int seq = msg.Reader.ReadByte();
-                int pos = msg.Reader.ReadByte();
-                packet.Write(ShouldMaskSelectCardCode(player, pl, loc, pos) ? 0 : code);
-                packet.Write((byte)pl);
-                packet.Write((byte)loc);
-                packet.Write((byte)seq);
-                packet.Write((byte)pos);
-            }
-
-            Game.WaitForResponse(player);
-            if ((uint)player < (uint)Game.CurPlayers.Length)
-                Game.CurPlayers[player]?.Send(packet);
         }
 
         private int OnSelectChain(CoreMessage msg)
         {
-            int player = msg.Reader.ReadByte();
-            int count = msg.Reader.ReadByte();
-            // spe_count (1) + hint1 (4) + hint2 (4) = 9 字节；每条连锁项为 14 字节。
-            msg.Reader.Skip(9 + count * 14);
-
-            if (count > 0)
+            var header = msg.Reader.ReadSpan(ClassicChainPrompt.HeaderSize);
+            byte player = header[0];
+            int count = header[1];
+            if (count == 0)
             {
-                Game.WaitForResponse(player);
-                SendToPlayer(msg, player);
-                return 1;
+                Game.SetResponse(-1);
+                return 0;
             }
 
-            Game.SetResponse(-1);
-            return 0;
+            // 与选卡相同，保留原始候选数和索引。效果描述也可能编码暗牌卡号。
+            using var packet = GamePacketFactory.Create(msg.Message);
+            packet.Write(header);
+            for (int i = 0; i < count; ++i)
+            {
+                var effect = ClassicChainEffect.Read(msg.Reader);
+                bool hidden = ShouldMaskSelectCardCode(player, effect.Controller, (int)effect.Location, effect.SubSequence);
+                packet.Write(effect.Flag);
+                packet.Write(effect.Forced);
+                packet.Write(hidden ? 0 : effect.Code);
+                packet.Write(effect.Controller);
+                packet.Write((byte)effect.Location);
+                packet.Write(effect.Sequence);
+                packet.Write(effect.SubSequence);
+                packet.Write(hidden ? 0 : effect.Description);
+            }
+            Game.WaitForResponse(player);
+            if (player < Game.CurPlayers.Length)
+                Game.CurPlayers[player]?.Send(packet);
+            return 1;
         }
 
         private void OnSelectPlace(CoreMessage msg)

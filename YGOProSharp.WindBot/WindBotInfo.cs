@@ -7,6 +7,8 @@ namespace WindBot
     {
         /// <summary>可选的本地评分策略。未启用或没有建议时走原卡组执行器。</summary>
         public WindBotPlayer Strategy { get; set; }
+        /// <summary>设置后只观察战术建议。实际出牌完全由原卡组执行器决定。</summary>
+        public Action<BotSuggestion> StrategyPreview { get; set; }
         internal bool IsLocalDuel { get; private set; }
 
         // 手动推进没有后台发送循环。复制配置以免修改宿主的聊天设置。

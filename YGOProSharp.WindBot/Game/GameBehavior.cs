@@ -1625,67 +1625,93 @@ namespace WindBot.Game
             SendResponseInt(value);
         }
 
-        private void InternalOnSelectCard(BinaryReader packet,
-            Func<IList<ClientCard>, int, int, int, bool, IList<ClientCard>> func, bool isTribute = false)
+        private void InternalOnSelectCard(BinaryReader packet, bool isTribute)
         {
-            packet.ReadByte(); // player
-            bool cancelable = packet.ReadByte() != 0;
-            int min = packet.ReadByte();
-            int max = packet.ReadByte();
-
-            IList<ClientCard> cards = new List<ClientCard>();
-            IList<int> candidateIndexes = new List<int>();
-            int count = packet.ReadByte();
-            for (int i = 0; i < count; ++i)
+            int hint = _select_hint;
+            _select_hint = 0;
+            if (!ClassicCardPrompt.TryRead(packet, stepwise: false, out var prompt))
             {
-                int id = packet.ReadInt32();
-                int player = GetLocalPlayer(packet.ReadByte());
-                CardLocation loc = (CardLocation)packet.ReadByte();
-                int seq = packet.ReadByte();
-                int param = packet.ReadByte();
-                ClientCard card;
-                if (((int)loc & (int)CardLocation.Overlay) != 0)
-                {
-                    card = new ClientCard(id, CardLocation.Overlay, -1);
-                    CardLocation ownerLoc = loc ^ CardLocation.Overlay;
-                    ClientCard ownerCard = _duel.GetCard(player, ownerLoc, seq);
-                    if (ownerCard != null)
-                        card.OwnTargets.Add(ownerCard);
-                }
-                else
-                {
-                    card = _duel.GetCard(player, loc, seq);
-                    if (card == null)
-                        card = new ClientCard(id, loc, seq);
-                }
-                card.Controller = player;
-                if (card.Id == 0 || card.Location == CardLocation.Deck)
-                    card.SetId(id);
-                if (isTribute)
-                {
-                    card.OpParam1 = 1;
-                    card.OpParam2 = param;
-                }
-                cards.Add(card);
-                candidateIndexes.Add(i);
+                Logger.WriteErrorLine("选卡询问不完整，未提交响应。");
+                return;
             }
 
-            RegisterCardSelectionFallbacks(cards, candidateIndexes, min, max, cancelable, isTribute);
+            var cards = ResolveCandidates(prompt, isTribute);
+            int min = prompt.Min;
+            int max = prompt.Max;
+            bool cancelable = prompt.Cancelable;
+            RegisterCardSelectionFallbacks(cards, min, max, cancelable, isTribute);
 
-            if (_select_hint == 575 && cancelable) // HINTMSG_FIELD_FIRST
+            if (hint == 575 && cancelable) // HINTMSG_FIELD_FIRST
             {
-                _select_hint = 0;
                 SendResponseInt(-1);
                 return;
             }
 
-            IList<ClientCard> selected = func(cards, min, max, _select_hint, cancelable);
-            _select_hint = 0;
+            if (!isTribute && TrySubmitSkillSelection(prompt, hint, stepwise: false))
+                return;
 
-            SendCardSelectionResponse(cards, candidateIndexes, selected, min, max, cancelable, isTribute);
+            var selected = isTribute
+                ? _ai.OnSelectTribute(cards, min, max, hint, cancelable)
+                : _ai.OnSelectCard(cards, min, max, hint, cancelable);
+            SendCardSelectionResponse(cards, selected, min, max, cancelable, isTribute);
         }
 
-        private void RegisterCardSelectionFallbacks(IList<ClientCard> cards, IList<int> candidateIndexes,
+        private List<ClientCard> ResolveCandidates(ClassicCardPrompt prompt, bool isTribute)
+        {
+            var cards = new List<ClientCard>(prompt.Cards.Length);
+            foreach (var entry in prompt.Cards)
+            {
+                int player = GetLocalPlayer(entry.Controller);
+                var loc = entry.Location;
+                ClientCard card;
+                if ((loc & CardLocation.Overlay) != 0)
+                {
+                    card = new ClientCard(entry.Code, CardLocation.Overlay, -1);
+                    var owner = _duel.GetCard(player, loc & ~CardLocation.Overlay, entry.Sequence);
+                    if (owner != null)
+                        card.OwnTargets.Add(owner);
+                }
+                else if (loc == CardLocation.Deck)
+                {
+                    // 检索询问的序号只在该次选择中有效，不能写回牌堆顺序。
+                    card = new ClientCard(entry.Code, loc, entry.Sequence, 0) { Owner = player };
+                }
+                else
+                {
+                    card = _duel.GetCard(player, loc, entry.Sequence) ?? new ClientCard(entry.Code, loc, entry.Sequence, 0) { Owner = player };
+                    if (card.Id == 0)
+                        card.SetId(entry.Code);
+                }
+                card.Controller = player;
+                if (isTribute)
+                {
+                    card.OpParam1 = 1;
+                    card.OpParam2 = entry.Parameter;
+                }
+                cards.Add(card);
+            }
+            return cards;
+        }
+
+        private bool TrySubmitSkillSelection(ClassicCardPrompt prompt, int hint, bool stepwise)
+        {
+            if (_ai.SelectWithSkills(prompt, hint, stepwise) is not { } selected)
+                return false;
+
+            if (selected.IsEmpty)
+                SendResponseInt(-1);
+            else
+            {
+                byte[] response = new byte[selected.Length + 1];
+                response[0] = (byte)selected.Length;
+                for (int i = 0; i < selected.Length; ++i)
+                    response[i + 1] = (byte)selected[i];
+                SendResponseBytes(response);
+            }
+            return true;
+        }
+
+        private void RegisterCardSelectionFallbacks(IList<ClientCard> cards,
             int min, int max, bool cancelable, bool isTribute)
         {
             if (cancelable)
@@ -1703,12 +1729,12 @@ namespace WindBot.Game
             }
 
             if (legalSelection != null && legalSelection.Count > 0 && legalSelection.Count <= 63)
-                RegisterFallbackBytes(EncodeCardSelection(cards, candidateIndexes, legalSelection));
+                RegisterFallbackBytes(EncodeCardSelection(cards, legalSelection));
             else if (cards.Count > 0 && max > 0)
-                RegisterFallbackBytes([1, (byte)candidateIndexes[0]]);
+                RegisterFallbackBytes([1, 0]);
         }
 
-        private static byte[] EncodeCardSelection(IList<ClientCard> cards, IList<int> candidateIndexes, IList<ClientCard> selected)
+        private static byte[] EncodeCardSelection(IList<ClientCard> cards, IList<ClientCard> selected)
         {
             int count = Math.Min(selected.Count, 63);
             byte[] result = new byte[count + 1];
@@ -1716,9 +1742,9 @@ namespace WindBot.Game
             for (int i = 0; i < count; ++i)
             {
                 int cardIndex = cards.IndexOf(selected[i]);
-                if (cardIndex < 0 || cardIndex >= candidateIndexes.Count)
+                if (cardIndex < 0)
                     continue;
-                result[++written] = (byte)candidateIndexes[cardIndex];
+                result[++written] = (byte)cardIndex;
             }
             result[0] = (byte)written;
             if (written == count)
@@ -1729,7 +1755,7 @@ namespace WindBot.Game
             return trimmed;
         }
 
-        private void SendCardSelectionResponse(IList<ClientCard> cards, IList<int> candidateIndexes,
+        private void SendCardSelectionResponse(IList<ClientCard> cards,
             IList<ClientCard> selected, int min, int max, bool cancelable, bool isTribute = false)
         {
             bool validCount = selected != null
@@ -1782,184 +1808,95 @@ namespace WindBot.Game
                 return;
             }
 
-            SendResponseBytes(EncodeCardSelection(cards, candidateIndexes, selected));
+            SendResponseBytes(EncodeCardSelection(cards, selected));
         }
 
         private void OnSelectUnselectCard(BinaryReader packet)
         {
-            packet.ReadByte(); // player
-            bool finishable = packet.ReadByte() != 0;
-            bool cancelable = packet.ReadByte() != 0 || finishable;
-            packet.ReadByte(); // min, display only
-            packet.ReadByte(); // max, display only
-
-            IList<ClientCard> cards = new List<ClientCard>();
-            IList<int> candidateIndexes = new List<int>();
-            int count = packet.ReadByte();
-            for (int i = 0; i < count; ++i)
+            if (!ClassicCardPrompt.TryRead(packet, stepwise: true, out var prompt))
             {
-                int id = packet.ReadInt32();
-                int player = GetLocalPlayer(packet.ReadByte());
-                CardLocation loc = (CardLocation)packet.ReadByte();
-                int seq = packet.ReadByte();
-                packet.ReadByte(); // pos
-                ClientCard card;
-                if (((int)loc & (int)CardLocation.Overlay) != 0)
-                    card = new ClientCard(id, CardLocation.Overlay, -1);
-                else
-                {
-                    card = _duel.GetCard(player, loc, seq);
-                    if (card == null)
-                        card = new ClientCard(id, loc, seq);
-                }
-                card.Controller = player;
-                if (card.Id == 0 || card.Location == CardLocation.Deck)
-                    card.SetId(id);
-                cards.Add(card);
-                candidateIndexes.Add(i);
-            }
-            int count2 = packet.ReadByte();
-            // The second group contains cards that an interactive client may click to undo
-            // an earlier selection. The bot only advances through the still-valid first group
-            // and does not backtrack here, so these cards are consumed but not exposed to the AI.
-            for (int i = 0; i < count2; ++i)
-            {
-                int id = packet.ReadInt32();
-                int player = GetLocalPlayer(packet.ReadByte());
-                CardLocation loc = (CardLocation)packet.ReadByte();
-                int seq = packet.ReadByte();
-                packet.ReadByte(); // pos
-                ClientCard card;
-                if (((int)loc & (int)CardLocation.Overlay) != 0)
-                    card = new ClientCard(id, CardLocation.Overlay, -1);
-                else
-                    card = _duel.GetCard(player, loc, seq);
-                if (card == null) continue;
-                if (card.Id == 0 || card.Location == CardLocation.Deck)
-                    card.SetId(id);
-            }
-            bool rawProtocolCancelable = cancelable;
-            // Protocol cancellation abandons the entire selection rather than undoing one card.
-            // WindBot never intentionally takes that path; this flag is only useful to the bot
-            // as the shared finish response after a card has already been selected.
-            if (count2 == 0) cancelable = false;
-
-            if (rawProtocolCancelable)
-                RegisterFallbackInt(-1);
-            if (cards.Count > 0)
-                RegisterFallbackBytes([1, 0]);
-            else if (count2 > 0)
-                RegisterFallbackBytes([1, (byte)count]);
-
-            // Unlike OnSelectCard, we don't reset _select_hint here.
-            // Lua helpers such as SelectSubGroup use this hint message repeatedly for one selection.
-
-            int selectionMin = finishable ? 0 : 1;
-            if (cards.Count == 0)
-            {
-                if (rawProtocolCancelable)
-                    SendResponseInt(-1);
-                else if (count2 > 0)
-                    SendResponseBytes([1, (byte)count]);
-                else
-                    SendResponseInt(-1);
+                _select_hint = 0;
+                Logger.WriteErrorLine("逐步选卡询问不完整，未提交响应。");
                 return;
             }
-            IList<ClientCard> selected = _ai.OnSelectCard(cards, selectionMin, 1, _select_hint, cancelable);
-            SendCardSelectionResponse(cards, candidateIndexes, selected, selectionMin, 1, cancelable);
+
+            var cards = ResolveCandidates(prompt, isTribute: false);
+            int count = cards.Count;
+            int selectedCount = prompt.Selected.Length;
+            bool canStop = prompt.Cancelable || prompt.Finishable;
+            if (canStop)
+                RegisterFallbackInt(-1);
+            if (count > 0)
+                RegisterFallbackBytes([1, 0]);
+            else if (selectedCount > 0)
+                RegisterFallbackBytes([1, (byte)count]);
+
+            // 没有可加入的卡时，只能结束选择，或撤回第一张已选卡。
+            if (count == 0)
+            {
+                if (canStop || selectedCount == 0)
+                    SendResponseInt(-1);
+                else
+                    SendResponseBytes([1, 0]);
+                return;
+            }
+
+            // SelectSubGroup 等脚本在连续多轮选择中沿用同一提示。
+            if (TrySubmitSkillSelection(prompt, _select_hint, stepwise: true))
+                return;
+
+            int min = prompt.Finishable ? 0 : 1;
+            bool cancelable = canStop && selectedCount > 0;
+            var selected = _ai.OnSelectCard(cards, min, 1, _select_hint, cancelable);
+            SendCardSelectionResponse(cards, selected, min, 1, cancelable);
         }
 
-        private void OnSelectCard(BinaryReader packet)
-        {
-            InternalOnSelectCard(packet, _ai.OnSelectCard);
-        }
+        private void OnSelectCard(BinaryReader packet) => InternalOnSelectCard(packet, isTribute: false);
 
         private void OnSelectChain(BinaryReader packet)
         {
-            packet.ReadByte(); // player
-            int count = packet.ReadByte();
-            packet.ReadByte(); // specount
-            int hint1 = packet.ReadInt32(); // hint1
-            int hint2 = packet.ReadInt32(); // hint2
-
-            // TODO: use ChainInfo?
-            IList<ClientCard> cards = new List<ClientCard>();
-            IList<int> descs = new List<int>();
-            IList<bool> forces = new List<bool>();
-            int firstForcedIndex = -1;
-
-            for (int i = 0; i < count; ++i)
+            if (!ClassicChainPrompt.TryRead(packet, out var prompt))
             {
-                packet.ReadByte(); // flag
-                bool forced = packet.ReadByte() != 0;
+                Logger.WriteErrorLine("连锁询问不完整，未提交响应。");
+                return;
+            }
 
-                int id = packet.ReadInt32();
-                int con = GetLocalPlayer(packet.ReadByte());
-                int loc = packet.ReadByte();
-                int seq = packet.ReadByte();
-                int sseq = packet.ReadByte();
-
-                int desc = packet.ReadInt32();
-                if (desc == 221) // trigger effect
-                {
-                    desc = 0;
-                }
-
-                ClientCard card = _duel.GetCard(con, loc, seq, sseq);
+            int count = prompt.Effects.Length;
+            var cards = new List<ClientCard>(count);
+            var descs = new List<int>(count);
+            var forces = new List<bool>(count);
+            foreach (var effect in prompt.Effects)
+            {
+                int con = GetLocalPlayer(effect.Controller);
+                var loc = effect.Location;
+                var card = loc == CardLocation.Deck ? null
+                    : _duel.GetCard(con, (int)loc, effect.Sequence, effect.SubSequence);
                 if (card == null)
                 {
-                    CardLocation fallbackLoc = (loc & (int)CardLocation.Overlay) != 0
-                        ? CardLocation.Overlay
-                        : (CardLocation)loc;
-                    card = new ClientCard(id, fallbackLoc, seq, 0)
-                    {
-                        Controller = con
-                    };
+                    var fallback = (loc & CardLocation.Overlay) != 0 ? CardLocation.Overlay : loc;
+                    card = new ClientCard(effect.Code, fallback, effect.Sequence, 0) { Controller = con };
                 }
                 else if (card.Id == 0)
-                {
-                    card.SetId(id);
-                }
-
-                if (forced && firstForcedIndex < 0)
-                    firstForcedIndex = i;
+                    card.SetId(effect.Code);
 
                 cards.Add(card);
-                descs.Add(desc);
-                forces.Add(forced);
+                descs.Add(effect.Description == 221 ? 0 : effect.Description);
+                forces.Add(effect.Forced);
             }
 
-            if (firstForcedIndex >= 0)
-                RegisterFallbackInt(firstForcedIndex);
-            else
-                RegisterFallbackInt(-1);
-            if (cards.Count > 0)
+            int firstForced = forces.IndexOf(true);
+            RegisterFallbackInt(firstForced);
+            if (count > 0)
                 RegisterFallbackInt(0);
-
-            if (cards.Count == 0)
+            if (count == 0 || count == 1 && firstForced == 0)
             {
-                SendResponseInt(-1);
+                SendResponseInt(firstForced);
                 return;
             }
 
-            if (cards.Count == 1 && forces[0])
-            {
-                SendResponseInt(0);
-                return;
-            }
-
-            int selected = _ai.OnSelectChain(cards, descs, forces, hint1 | hint2);
-            if (firstForcedIndex >= 0)
-            {
-                if (selected < 0 || selected >= cards.Count)
-                    selected = firstForcedIndex;
-            }
-            else if (selected < -1 || selected >= cards.Count)
-            {
-                selected = -1;
-            }
-
-            SendResponseInt(selected);
+            int selected = _ai.SelectChainWithSkills(prompt)
+                ?? _ai.OnSelectChain(cards, descs, forces, prompt.Hint1 | prompt.Hint2);
+            SendResponseInt(selected >= 0 && selected < count ? selected : firstForced);
         }
 
         private void OnSelectCounter(BinaryReader packet)
@@ -2367,7 +2304,7 @@ namespace WindBot.Game
 
         private void OnSelectTribute(BinaryReader packet)
         {
-            InternalOnSelectCard(packet, _ai.OnSelectTribute, true);
+            InternalOnSelectCard(packet, isTribute: true);
         }
 
         private void OnSelectYesNo(BinaryReader packet)

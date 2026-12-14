@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 namespace WindBot;
 
 /// <summary>只对单个候选评分。返回 null 表示这项战术不适用。</summary>
@@ -23,13 +25,51 @@ public sealed class WindBotPlayer
         BotDecision? best = null;
         for (int index = 0; index < candidates.Length; ++index)
         {
-            foreach (var skill in _skills)
-            {
-                if (skill(board, candidates[index]) is not int score)
-                    continue;
-                if (best is null || score > best.Value.Score)
-                    best = new BotDecision(index, score);
-            }
+            if (Score(board, candidates[index]) is int score && (best is null || score > best.Value.Score))
+                best = new BotDecision(index, score);
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// 仅传入 SelectCard 候选。按分数降序选择满足下限的最少张数，平分保留输入顺序。
+    /// null 表示交给原执行器，空数组表示明确取消或完成。不会为凑数选中未评分的卡。
+    /// </summary>
+    public ImmutableArray<int>? DecideCards(BotObservation board, ReadOnlySpan<BotAction> candidates)
+    {
+        ArgumentNullException.ThrowIfNull(board);
+        if (board.Selection is not { } selection)
+            throw new ArgumentException("选卡需要提供 Selection。", nameof(board));
+        if (selection.Min < 0 || selection.Max < selection.Min)
+            throw new ArgumentOutOfRangeException(nameof(board), "选卡数量范围无效。");
+
+        var ranked = new List<BotDecision>();
+        for (int i = 0; i < candidates.Length; ++i)
+        {
+            if (candidates[i].Kind != BotActionKind.SelectCard)
+                throw new ArgumentException("只能传入选卡候选。", nameof(candidates));
+            if (Score(board, candidates[i]) is int score)
+                ranked.Add(new(i, score));
+        }
+        int? stopScore = selection.StopKind is { } stop ? Score(board, new(stop)) : null;
+        int take = selection.Stepwise ? 1 : Math.Max(1, selection.Min);
+        if (ranked.Count < take || (!selection.Stepwise && take > selection.Max))
+            return stopScore.HasValue ? ImmutableArray<int>.Empty : null;
+
+        ranked.Sort(static (a, b) => a.Score != b.Score
+            ? b.Score.CompareTo(a.Score) : a.ActionIndex.CompareTo(b.ActionIndex));
+        if (stopScore > ranked[0].Score)
+            return ImmutableArray<int>.Empty;
+        return [.. ranked.Take(take).Select(choice => choice.ActionIndex)];
+    }
+
+    private int? Score(BotObservation board, BotAction action)
+    {
+        int? best = null;
+        foreach (var skill in _skills)
+        {
+            if (skill(board, action) is int score && (best is null || score > best.Value))
+                best = score;
         }
         return best;
     }

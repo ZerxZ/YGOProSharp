@@ -9,6 +9,8 @@ public sealed class LuaBotSkill : IDisposable
     private readonly ILuaScriptContext _context;
     private readonly ILuaTable _module;
     private readonly ILuaFunction _score;
+    private readonly ILuaFunction _chain;
+    private readonly ILuaFunction _selection;
     private bool _disposed;
 
     public LuaBotSkill(ILuaRuntime runtime, string source, string fileName = "skill.lua")
@@ -21,8 +23,11 @@ public sealed class LuaBotSkill : IDisposable
         {
             string lua = DeckScriptSource.ToLua(runtime, _context, source, fileName);
             _module = _context.DoString(lua, fileName) as ILuaTable;
-            if (_module?.TryGetFunction("score", out _score) != true && !_context.TryGetFunction("score", out _score))
-                throw new InvalidDataException($"{fileName} 未定义 score 函数。");
+            _score = FindFunction("score");
+            _chain = FindFunction("score_chain");
+            _selection = FindFunction("score_card");
+            if (_score == null && _chain == null && _selection == null)
+                throw new InvalidDataException($"{fileName} 未定义 score、score_chain 或 score_card 函数。");
         }
         catch
         {
@@ -31,12 +36,30 @@ public sealed class LuaBotSkill : IDisposable
         }
     }
 
+    private ILuaFunction FindFunction(string name)
+    {
+        if (_module != null && _module.TryGetFunction(name, out var method))
+            return method;
+        return _context.TryGetFunction(name, out var global) ? global : null;
+    }
+
     public int? Score(BotObservation board, BotAction action)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var value = _score.Call(action.Kind.ToString(), action.CardCode, action.Attack,
-            action.CanDirectAttack, action.Description, board.LifePoints, board.OpponentLifePoints,
-            board.Turn, board.Phase.ToString(), board.OpponentMonsters.Length);
+        // 每个候选只调用一个函数。专用函数主动放弃时不再重复调用通用函数。
+        string kind = action.Kind.ToString();
+        object value;
+        if (_chain != null && board.Chain is { } chain)
+            value = _chain.Call(kind, action.CardCode, action.Description, action.IsForced, chain.Timing,
+                chain.CanPass, chain.ChainLength, chain.LastByOpponent, action.Location?.ToString(), action.IsOpponent);
+        else if (_selection != null && board.Selection is { } selection)
+            value = _selection.Call(kind, action.CardCode, selection.Hint, selection.Min, selection.Max,
+                selection.CanCancel, selection.Stepwise, selection.CanFinish, selection.SelectedCount,
+                action.Location?.ToString(), action.IsOpponent, action.Attack);
+        else
+            value = _score?.Call(kind, action.CardCode, action.Attack, action.CanDirectAttack, action.Description,
+                board.LifePoints, board.OpponentLifePoints, board.Turn, board.Phase.ToString(), board.OpponentMonsters.Length);
+
         return value switch
         {
             null => null,
@@ -51,6 +74,8 @@ public sealed class LuaBotSkill : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _selection?.Dispose();
+        _chain?.Dispose();
         _score?.Dispose();
         _module?.Dispose();
         _context.Dispose();

@@ -157,7 +157,11 @@ public sealed class WindBotPlayerTests
     [Fact]
     public void EraSkillUsesTheSameScoreContract()
     {
-        const string script = "export function score(kind: string) { return 45 }";
+        const string script = """
+            export function score(kind: string) { return 45 }
+            export function score_chain(kind: string) { return 46 }
+            export function score_card(kind: string) { return 47 }
+            """;
         if (!NLuaRuntime.Instance.IsEraScriptAvailable)
         {
             Assert.Throws<NotSupportedException>(() => new LuaBotSkill(NLuaRuntime.Instance, script, "rank.ers"));
@@ -165,5 +169,7 @@ public sealed class WindBotPlayerTests
         }
         using var skill = new LuaBotSkill(NLuaRuntime.Instance, script, "rank.ers");
         Assert.Equal(45, skill.Score(Board, new(BotActionKind.Summon)));
+        Assert.Equal(46, skill.Score(Board with { Chain = new(0, true, 0, null) }, new(BotActionKind.Chain)));
+        Assert.Equal(47, skill.Score(Board with { Selection = new(0, 1, 1) }, new(BotActionKind.SelectCard)));
     }
 }

@@ -9,4 +9,13 @@ public static class BotSkills
     public static int? DirectAttack(BotObservation board, BotAction action) =>
         action.Kind == BotActionKind.Attack && action.CanDirectAttack && board.OpponentMonsters.IsEmpty
             ? action.Attack : null;
+
+    /// <summary>仅对指定时点提示中的卡给出建议，例如检索或回收。</summary>
+    public static BotSkill PreferCard(int code, int hint, int score = 100) =>
+        (board, action) => action.Kind == BotActionKind.SelectCard && action.CardCode == code
+            && board.Selection?.Hint == hint ? score : null;
+
+    public static BotSkill ChainEffect(int code, int? description = null, int score = 100) =>
+        (_, action) => action.Kind == BotActionKind.Chain && action.CardCode == code
+            && (description == null || action.Description == description) ? score : null;
 }

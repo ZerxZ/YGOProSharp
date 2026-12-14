@@ -1,0 +1,46 @@
+using System.Collections.Immutable;
+
+namespace WindBot.Game;
+
+/// <summary>仅在真正执行时返回选择。预览和错误均交还旧执行器，绝不重试有副作用的回调。</summary>
+internal sealed class StrategyEvaluator(WindBotPlayer player, Action<BotSuggestion> preview)
+{
+    internal int? Decide(BotObservation board, BotAction[] actions)
+    {
+        try
+        {
+            if (player.Decide(board, actions) is not { } choice)
+                return null;
+            if (preview == null)
+                return choice.ActionIndex;
+            preview(new(board, [actions[choice.ActionIndex]]));
+        }
+        catch (Exception ex)
+        {
+            ReportError(ex);
+        }
+        return null;
+    }
+
+    internal ImmutableArray<int>? DecideCards(BotObservation board, BotAction[] cards)
+    {
+        try
+        {
+            if (player.DecideCards(board, cards) is not { } indices)
+                return null;
+            if (preview == null)
+                return indices;
+            preview(new(board, indices.IsEmpty
+                ? [new BotAction(board.Selection.Value.StopKind.Value)]
+                : [.. indices.Select(i => cards[i])]));
+        }
+        catch (Exception ex)
+        {
+            ReportError(ex);
+        }
+        return null;
+    }
+
+    private static void ReportError(Exception error) =>
+        Logger.WriteErrorLine($"战术评分或预览失败，回退卡组执行器。{error.GetType().Name}");
+}

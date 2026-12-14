@@ -1,5 +1,7 @@
 using System;
 using System.Linq;
+using System.Collections.Immutable;
+using YGOProSharp.Core;
 using System.Collections.Generic;
 using System.Threading;
 using WindBot.Game.AI;
@@ -33,7 +35,7 @@ namespace WindBot.Game
             Duel = duel;
 
             if (game.Strategy != null)
-                _skills = new SkillDecisions(game.Strategy, duel);
+                _skills = new SkillDecisions(game, duel);
             _dialogs = new Dialogs(game, duel);
             _activatedCards = new Dictionary<int, int>();
         }
@@ -398,6 +400,19 @@ namespace WindBot.Game
                 return new BattlePhaseAction(BattlePhaseAction.BattleAction.Activate, actionIndex);
             }
             return ToEndPhase();
+        }
+
+        internal int? SelectChainWithSkills(ClassicChainPrompt prompt) =>
+            IsTag ? null : _skills?.SelectChain(prompt);
+
+        internal ImmutableArray<int>? SelectWithSkills(ClassicCardPrompt prompt, int hint, bool stepwise)
+        {
+            // 保留旧执行器已经排好的后续动作。评分不能提前消费选择队列。
+            if (_skills == null || IsTag || HaveSelectedCards()
+                || hint == HintMsg.AttackTarget && _pendingAttacker != null
+                || hint == HintMsg.SpSummon && _selectingPendulumSummon)
+                return null;
+            return _skills.SelectCards(prompt, hint, stepwise);
         }
 
         /// <summary>

@@ -12,16 +12,27 @@ namespace YGOProSharp.AgentBridge;
 
 public sealed partial class AgentDuelSession
 {
+    // 新询问取代旧询问。即使直接应答或解码失败，也不能保留旧选择与重试记录。
+    private void ClearPromptLocked()
+    {
+        _pendingPrompt = null;
+        _lastSubmittedPrompt = null;
+    }
+
+    private void RejectPromptLocked(string error)
+    {
+        ClearPromptLocked();
+        _selectHint = 0;
+        _lastError = error;
+        AddEventLocked(error);
+        PulseSignalLocked();
+    }
+
     private void ParseSelectIdleCmdLocked(BinaryReader packet, INamedCardRepository repo)
     {
         if (!ClassicIdlePrompt.TryRead(packet, out var options, out var cards))
         {
-            // 新询问已取代旧询问。解码失败时也不能让旧选择或重试票据继续生效。
-            _pendingPrompt = null;
-            _lastSubmittedPrompt = null;
-            _lastError = "主要阶段询问不完整或没有可用命令，未提交响应。";
-            AddEventLocked(_lastError);
-            PulseSignalLocked();
+            RejectPromptLocked("主要阶段询问不完整或没有可用命令，未提交响应。");
             return;
         }
         List<AgentLegalActionChoice> choices = new(cards.Length + 3);
@@ -156,30 +167,38 @@ public sealed partial class AgentDuelSession
             });
     }
 
+    // 检索序号并非牌堆顺序，超量素材也不能用宿主卡代替。服务端遮蔽的暗牌不能从旧快照补回。
+    private TrackedCard? GetTrackedCandidate(int side, CardLocation location, int sequence, int code)
+    {
+        if (location == CardLocation.Deck || (location & CardLocation.Overlay) != 0 || side != 0 && code == 0)
+            return null;
+        return GetSide(side).GetCard(location, sequence);
+    }
+
     private void ParseSelectChainLocked(BinaryReader packet, INamedCardRepository repo)
     {
-        packet.ReadByte(); // player
-        int count = packet.ReadByte();
-        packet.ReadByte(); // specount
-        packet.ReadInt32(); // hint1
-        packet.ReadInt32(); // hint2
-
-        List<(int ChainIdx, int Code, string Name, string Zone, int Desc, bool Forced, string? EffText, string? ShortEff)> items = new(count);
-        for (int i = 0; i < count; i++)
+        if (!ClassicChainPrompt.TryRead(packet, out var prompt))
         {
-            packet.ReadByte(); // flag
-            bool forced = packet.ReadByte() != 0;
-            int code = packet.ReadInt32();
-            int con = GetLocalPlayer(packet.ReadByte());
-            CardLocation loc = (CardLocation)packet.ReadByte();
-            int seq = packet.ReadByte();
-            packet.ReadByte(); // sseq
-            int desc = packet.ReadInt32();
-            TrackedCard? tracked = GetSide(con).GetCard(loc, seq);
-            int realCode = code != 0 ? code : (tracked?.Code ?? 0);
-            (string name, _, _, string? shortEff) = LookupCardBrief(repo, realCode, tracked);
-            string? effText = ResolveEffectDescription(repo, desc, realCode);
-            items.Add((i, realCode, name, $"{(con == 0 ? "我方" : "对方")}.{loc}[{seq}]", desc, forced, effText, shortEff));
+            RejectPromptLocked("连锁询问不完整，未提交响应。");
+            return;
+        }
+
+        // 空窗口、单个必发效果和自动放弃都会跳过 SetPendingPromptLocked。
+        ClearPromptLocked();
+        List<(int ChainIdx, int Code, string Name, string Zone, int Desc, bool Forced, string? EffText, string? ShortEff)> items = new(prompt.Effects.Length);
+        foreach (var effect in prompt.Effects)
+        {
+            int con = GetLocalPlayer(effect.Controller);
+            var loc = effect.Location;
+            int seq = effect.Sequence;
+            int desc = effect.Description;
+            TrackedCard? tracked = GetTrackedCandidate(con, loc, seq, effect.Code);
+            int realCode = effect.Code != 0 ? effect.Code : (tracked?.Code ?? 0);
+            var (name, _, _, shortEff) = realCode > 0
+                ? LookupCardBrief(repo, realCode, tracked)
+                : ("里侧未知卡", (int?)null, (int?)null, (string?)null);
+            string? effText = realCode > 0 ? ResolveEffectDescription(repo, desc, realCode) : null;
+            items.Add((items.Count, realCode, name, $"{(con == 0 ? "我方" : "对方")}.{loc}[{seq}]", desc, effect.Forced, effText, shortEff));
         }
 
         if (items.Count == 0)
@@ -414,24 +433,27 @@ public sealed partial class AgentDuelSession
 
     private void ParseSelectCardLocked(BinaryReader packet, INamedCardRepository repo, bool isTribute)
     {
-        packet.ReadByte();
-        bool cancelable = packet.ReadByte() != 0;
-        int min = packet.ReadByte();
-        int max = packet.ReadByte();
-        int count = packet.ReadByte();
-
+        if (!ClassicCardPrompt.TryRead(packet, stepwise: false, out var prompt))
+        {
+            RejectPromptLocked("选卡询问不完整，未提交响应。");
+            return;
+        }
+        bool cancelable = prompt.Cancelable;
+        int min = prompt.Min;
+        int max = prompt.Max;
+        int count = prompt.Cards.Length;
         List<(int Code, string Name, string Zone, int TributeWeight)> candidates = new(count);
         List<AgentLegalActionChoice> choices = new(count + 1);
 
         for (int i = 0; i < count; i++)
         {
-            int code = packet.ReadInt32();
-            int con = GetLocalPlayer(packet.ReadByte());
-            CardLocation loc = (CardLocation)packet.ReadByte();
-            int seq = packet.ReadByte();
-            int param = packet.ReadByte();
-            TrackedCard? tracked = GetSide(con).GetCard(loc & ~CardLocation.Overlay, seq);
-            int realCode = code != 0 ? code : (tracked?.Code ?? 0);
+            var card = prompt.Cards[i];
+            int con = GetLocalPlayer(card.Controller);
+            var loc = card.Location;
+            int seq = card.Sequence;
+            int param = card.Parameter;
+            TrackedCard? tracked = GetTrackedCandidate(con, loc, seq, card.Code);
+            int realCode = card.Code != 0 ? card.Code : (tracked?.Code ?? 0);
             (string name, int? atk, int? def, string? shortEff) = realCode > 0
                 ? LookupCardBrief(repo, realCode, tracked)
                 : ("里侧未知卡", null, null, null);
@@ -512,45 +534,31 @@ public sealed partial class AgentDuelSession
 
     private void ParseSelectUnselectLocked(BinaryReader packet, INamedCardRepository repo)
     {
-        packet.ReadByte();
-        bool finishable = packet.ReadByte() != 0;
-        bool cancelable = packet.ReadByte() != 0 || finishable;
-        packet.ReadByte(); // min
-        packet.ReadByte(); // max
-
-        int count1 = packet.ReadByte();
+        if (!ClassicCardPrompt.TryRead(packet, stepwise: true, out var prompt))
+        {
+            RejectPromptLocked("逐步选卡询问不完整，未提交响应。");
+            return;
+        }
+        bool finishable = prompt.Finishable;
+        bool cancelable = prompt.Cancelable;
+        int count2 = prompt.Selected.Length;
         List<AgentLegalActionChoice> choices = new();
         List<(int RawValue, string Desc)> map = new();
+        AddChoices(prompt.Cards, false);
+        AddChoices(prompt.Selected, true);
 
-        for (int i = 0; i < count1; i++)
+        void AddChoices(IEnumerable<ClassicCardCandidate> group, bool undo)
         {
-            int code = packet.ReadInt32();
-            int con = GetLocalPlayer(packet.ReadByte());
-            CardLocation loc = (CardLocation)packet.ReadByte();
-            int seq = packet.ReadByte();
-            packet.ReadByte();
-            TrackedCard? tracked = GetSide(con).GetCard(loc & ~CardLocation.Overlay, seq);
-            int realCode = code != 0 ? code : (tracked?.Code ?? 0);
-            string name = realCode > 0 ? LookupCardName(repo, realCode) : "里侧未知卡";
-            string zone = $"{(con == 0 ? "我方" : "对方")}.{loc}[{seq}]";
-            string label = $"选择加入：{name} ({zone})";
-            choices.Add(new AgentLegalActionChoice(choices.Count, "select_card", label, realCode > 0 ? realCode : null, name, zone));
-            map.Add((i, label));
-        }
-
-        int count2 = packet.ReadByte();
-        for (int i = 0; i < count2; i++)
-        {
-            int code = packet.ReadInt32();
-            int con = GetLocalPlayer(packet.ReadByte());
-            CardLocation loc = (CardLocation)packet.ReadByte();
-            int seq = packet.ReadByte();
-            packet.ReadByte();
-            string name = code > 0 ? LookupCardName(repo, code) : "已选卡";
-            string zone = $"{(con == 0 ? "我方" : "对方")}.{loc}[{seq}]";
-            string label = $"取消已选：{name} ({zone})";
-            choices.Add(new AgentLegalActionChoice(choices.Count, "unselect_card", label, code > 0 ? code : null, name, zone));
-            map.Add((count1 + i, label));
+            foreach (var card in group)
+            {
+                int con = GetLocalPlayer(card.Controller);
+                int code = card.Code;
+                string name = code > 0 ? LookupCardName(repo, code) : undo ? "已选卡" : "里侧未知卡";
+                string zone = $"{(con == 0 ? "我方" : "对方")}.{card.Location}[{card.Sequence}]";
+                string label = $"{(undo ? "取消已选" : "选择加入")}：{name} ({zone})";
+                choices.Add(new(choices.Count, undo ? "unselect_card" : "select_card", label, code > 0 ? code : null, name, zone));
+                map.Add((map.Count, label));
+            }
         }
 
         if (finishable || cancelable || choices.Count == 0)

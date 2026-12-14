@@ -104,6 +104,7 @@ namespace WindBot.Game
         internal BotRuntime Runtime { get; }
         internal bool IsLocalDuel { get; }
         internal WindBotPlayer Strategy { get; }
+        internal Action<BotSuggestion> StrategyPreview { get; }
         internal YGOProSharp.Core.YdkDeckData DeckData { get; }
 
         internal GameClient(WindBotInfo Info, INamedCardRepository cardRepository, INetworkTransport customTransport, BotRuntime runtime)
@@ -113,6 +114,7 @@ namespace WindBot.Game
             InstanceId = Interlocked.Increment(ref _nextInstanceId);
             IsLocalDuel = Info.IsLocalDuel;
             Strategy = Info.Strategy;
+            StrategyPreview = Info.StrategyPreview;
             Username = Info.Name;
             Deck = Info.Deck;
             DeckFile = Info.DeckFile;

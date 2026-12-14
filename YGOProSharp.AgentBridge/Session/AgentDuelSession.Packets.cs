@@ -455,7 +455,9 @@ public sealed partial class AgentDuelSession
             {
                 if (_pendingPrompt is null && _lastSubmittedPrompt is not null)
                     _pendingPrompt = _lastSubmittedPrompt;
-                _lastError = "服务端返回 MSG_RETRY（上次动作响应参数不被引擎接受，已恢复待响应提示，请重新选择合法参数）。";
+                _lastError = _pendingPrompt is null
+                    ? "服务端返回 MSG_RETRY，当前没有可以恢复的询问。"
+                    : "服务端返回 MSG_RETRY，请为当前询问重新选择合法参数。";
                 AddEventLocked(_lastError);
                 PulseSignalLocked();
                 break;

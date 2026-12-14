@@ -283,7 +283,7 @@ public sealed partial class AgentDuelSession
         string? chainSignature = null,
         bool allowAutoForced = true)
     {
-        _lastSubmittedPrompt = null;
+        ClearPromptLocked();
 
         // [fast] 唯一合法选项自动确认（严守 choices == 1 && min <= 1 && max <= 1，不误触多格选择或换副卡组）
         if (allowAutoForced && _autoConfirmSingleForced && choices.Count == 1 && minSelect <= 1 && maxSelect <= 1)
