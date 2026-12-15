@@ -351,7 +351,7 @@ public sealed class WebControlAndPortalTests
             await using (OperationalStore store = new(persistenceOptions))
             {
                 BootstrapAdminResult boot = await store.InitializeAsync();
-                OperationalServerCoordinator coordinator = new(store);
+                using OperationalServerCoordinator coordinator = new(store);
 
                 ServerOptions serverOptions = new()
                 {
