@@ -33,7 +33,7 @@ internal sealed class SkillDecisions
             menu.Add(new(BotActionKind.BattlePhase), new(MainPhaseAction.MainAction.ToBattlePhase));
         if (main.CanEndPhase)
             menu.Add(new(BotActionKind.EndPhase), new(MainPhaseAction.MainAction.ToEndPhase));
-        return menu.Choose(_evaluator, _view.Observe());
+        return menu.Choose(_evaluator, _view.Observe(), EffectPlans.BeginIdle());
 
         void Add(IList<ClientCard> cards, BotActionKind kind, MainPhaseAction.MainAction command)
         {
@@ -112,7 +112,7 @@ internal sealed class SkillDecisions
             _responses.Add(response);
         }
 
-        internal T Choose(StrategyEvaluator evaluator, BotObservation board) =>
-            evaluator.Decide(board, _actions.ToArray()) is int index ? _responses[index] : null;
+        internal T Choose(StrategyEvaluator evaluator, BotObservation board, BotContinuation continuation = null) =>
+            evaluator.Decide(board, _actions.ToArray(), continuation) is int index ? _responses[index] : null;
     }
 }

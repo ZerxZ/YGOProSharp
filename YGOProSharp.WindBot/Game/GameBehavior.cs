@@ -1149,9 +1149,8 @@ namespace WindBot.Game
             // Report Overlay as the material's location instead of the encoded host zone. This
             // prevents deck executors from treating material attachment as entry to a field zone.
             ValidateBotDeckCount();
-            if (previousControler == 0 && currentControler == 0
-                && previousLocation == (int)CardLocation.Hand && currentLocation == (int)CardLocation.SpellZone)
-                _ai.EffectPlans?.PlacedFromHand(cardId, currentSequence);
+            if (previousControler == 0 && currentControler == 0)
+                _ai.EffectPlans?.OnOwnMove(cardId, (CardLocation)previousLocation, (CardLocation)currentLocation, currentSequence);
             _ai.OnMove(card, previousControler, previousMoveLocation, currentControler, currentMoveLocation);
         }
 

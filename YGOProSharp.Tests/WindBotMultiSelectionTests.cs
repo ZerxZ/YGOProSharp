@@ -128,6 +128,70 @@ public sealed class WindBotMultiSelectionTests
         }
     }
 
+    [Theory]
+    [InlineData(0, 3, 3)]
+    [InlineData(1, 2, 2)]
+    [InlineData(2, 2, 2)]
+    [InlineData(3, 5, 3)]
+    public void RangeRespectsPromptAndActualTargets(int min, int max, int expected)
+    {
+        var step = BotEffectStep.Search(Target, Other).TakeBetween(1, 4);
+        var board = Board with { Selection = new(HintMsg.AddToHand, min, max) };
+        var target = Card(Target, CardLocation.Deck);
+        BotAction[] cards = [Card(Other, CardLocation.Deck), target, target, target with { IsOpponent = true }];
+        Assert.Equal(new[] { 1, 2, 0 }.Take(expected), step.PickMany(board, cards)!.Value);
+    }
+
+    [Fact]
+    public void RangeNeverMakesFixedOrStepwisePromptsAmbiguous()
+    {
+        var fixedStep = BotEffectStep.Search(Target, Other).Take(2);
+        var step = fixedStep.TakeBetween(1, 3, preferred: 2, distinctCodes: true);
+        var target = Card(Target, CardLocation.Deck);
+        BotAction[] cards = [target, target, Card(Other, CardLocation.Deck)];
+        var board = Board with { Selection = new(HintMsg.AddToHand, 1, 3) };
+        Assert.Null(fixedStep.PickMany(board, cards));
+        Assert.Equal([0, 2], step.PickMany(board, cards)!.Value);
+        Assert.Equal([0], step.PickMany(board, [target, target])!.Value);
+        Assert.Null(step.PickMany(board with { Selection = new(HintMsg.AddToHand, 3, 3) }, cards));
+        Assert.Null(step.PickMany(board with { Selection = new(HintMsg.AddToHand, 4, 5) }, cards));
+        Assert.Null(step.PickMany(board with { Selection = new(HintMsg.AddToHand, 1, 3, Stepwise: true) }, cards));
+        Assert.Throws<ArgumentOutOfRangeException>(() => step.TakeBetween(2, 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => step.TakeBetween(0, 3));
+        Assert.Throws<ArgumentOutOfRangeException>(() => step.TakeBetween(1, 64));
+        Assert.Throws<ArgumentOutOfRangeException>(() => step.TakeBetween(1, 2, preferred: 3));
+    }
+
+    [Fact]
+    public void RangePreflightUsesMinimumForOptionalSearchAndRequiresAnAvailableCopy()
+    {
+        var player = Plan(BotEffectStep.Search(Target).TakeBetween(1, 3).Optional(456));
+        var board = Board with { RemainingDeck = ImmutableDictionary<int, int>.Empty.Add(Target, 1) };
+        var choice = player.Decide(board, [ActivateSpell])!.Value;
+        Assert.Null(choice.Search);
+        Assert.True(player.DecideOptional(board, choice.Effect, 456));
+        Assert.False(player.DecideOptional(Board, choice.Effect, 456));
+        Assert.Null(player.Decide(Board, [ActivateSpell]));
+    }
+
+    [Fact]
+    public void FlexibleDiscardPaysOnlyWhatTheLaterStepsRequire()
+    {
+        var discard = BotEffectStep.Discard(Other, Cost, Target).TakeBetween(1, 3);
+        var player = Plan(discard, BotEffectStep.TargetInGrave(Cost, Target).Take(2, distinctCodes: true),
+            BotEffectStep.Revive(Target).TakeBetween(1, 2));
+        var board = Board with { Hand = [Source, Other, Target, Cost] };
+        var step = player.Decide(board, [ActivateSpell])!.Value.Effect.Steps[0];
+        var paying = board with { Selection = new(HintMsg.Discard, 1, 3) };
+        var cards = new[] { Other, Target, Cost }.Select(code => Card(code, CardLocation.Hand)).ToArray();
+        Assert.Equal([2, 1], step.PickMany(paying, cards)!.Value);
+        Assert.Null(step.PickMany(paying with { Selection = new(HintMsg.Discard, 1, 1) }, cards));
+        Assert.Null(step.PickMany(paying, [cards[0], cards[2]]));
+        var cheaper = player.Decide(board with { Graveyard = [Cost] }, [ActivateSpell])!.Value.Effect.Steps[0];
+        Assert.Equal([1], cheaper.PickMany(paying, cards)!.Value);
+        Assert.Equal([0, 2, 1], cheaper.PickMany(paying with { Selection = new(HintMsg.Discard, 3, 3) }, cards)!.Value);
+    }
+
     [Fact]
     public void SelectionLimitFitsOneClassicResponse()
     {

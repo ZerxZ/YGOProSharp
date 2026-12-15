@@ -6,9 +6,12 @@ namespace WindBot.Game;
 /// <summary>仅跟踪本客户端从自由行动窗口发起的一个效果。对方连锁期间暂停，不借用其他环的选卡。</summary>
 internal sealed class EffectPlanTracker
 {
-    private enum Stage { Pending, Activating, Waiting, AwaitingAnswer, Resolving }
+    private enum Stage { Pending, Activating, Waiting, AwaitingAnswer, Resolving, Selected, Solved, Ready }
 
     private BotEffectIntent _intent;
+    private BotContinuation _continuation;
+    private List<int> _pendingMoves;
+    private CardLocation _resultSource;
     private Stage _stage;
     private int? _placedSlot;
     private int _link;
@@ -20,11 +23,19 @@ internal sealed class EffectPlanTracker
         _intent = intent;
     }
 
-    // 从手牌发动的魔陷，两个内核都可能在入链包中写入放置后的区域。
-    internal void PlacedFromHand(int code, int slot)
+    internal void OnOwnMove(int code, CardLocation from, CardLocation to, int slot)
     {
-        if (_stage == Stage.Pending && _intent?.SourceLocation == CardLocation.Hand && _intent.SourceCode == code)
+        // 从手牌发动的魔陷，两个内核都可能在入链包中写入放置后的区域。
+        if (_stage == Stage.Pending && from == CardLocation.Hand && to == CardLocation.SpellZone
+            && _intent?.SourceLocation == from && _intent.SourceCode == code)
             _placedSlot = slot;
+
+        // 抽到或从其他区域拿到同名卡不能证明本环检索成功。每次移动只确认一张。
+        if (_stage != Stage.Selected || from != _resultSource)
+            return;
+        var destination = from == CardLocation.Deck ? CardLocation.Hand : CardLocation.MonsterZone;
+        if (to == destination)
+            _pendingMoves.Remove(code);
     }
 
     internal void Confirm(int link, int player, int code, CardLocation location, int slot, int description)
@@ -61,7 +72,7 @@ internal sealed class EffectPlanTracker
     internal void Resolve(int link)
     {
         FinishActivation();
-        if (link != _link && _stage is Stage.AwaitingAnswer or Stage.Resolving)
+        if (link != _link && _stage is (Stage.AwaitingAnswer or Stage.Resolving or Stage.Selected))
             Reset();
         else if (_stage == Stage.Waiting && link == _link)
             _stage = _intent.Steps[_next].OptionalDescription.HasValue ? Stage.AwaitingAnswer : Stage.Resolving;
@@ -77,6 +88,32 @@ internal sealed class EffectPlanTracker
             _stage = Stage.Resolving;
         else
             Reset();
+    }
+
+    // 选卡响应只表达意图。收到同一环的结算完成和连锁结束后，才能交给下一次行动。
+    internal void Solved(int link)
+    {
+        if (_link != link)
+            return;
+        if (_stage == Stage.Selected && _pendingMoves.Count == 0)
+            _stage = Stage.Solved;
+        else
+            Reset();
+    }
+
+    internal void EndChain()
+    {
+        if (_stage == Stage.Solved)
+            _stage = Stage.Ready;
+        else
+            Reset();
+    }
+
+    internal BotContinuation BeginIdle()
+    {
+        var next = _stage == Stage.Ready ? _continuation : null;
+        Reset();
+        return next;
     }
 
     internal void Cancel(int link)
@@ -99,20 +136,42 @@ internal sealed class EffectPlanTracker
         // EgoOcg 先询问代价和取对象，Classic 先发 CHAINING。两者都必须等到本环 SOLVING 才能结算。
         var step = _intent.Steps[_next];
         bool resolving = step.Timing == BotEffectTiming.Resolution;
-        if (resolving != (_stage == Stage.Resolving) || step.PickMany(board, cards) is not { } indices)
+        if (resolving != (_stage == Stage.Resolving))
         {
             Reset();
             return null;
         }
-        _next++;
-        if (_next == _intent.Steps.Length)
+        var indices = resolving
+            ? _intent.PickResolution(board, cards, out _continuation)
+            : step.PickMany(board, cards);
+        if (indices is not { } selected)
+        {
             Reset();
-        return indices;
+            return null;
+        }
+        if (_continuation != null)
+        {
+            _resultSource = step.Location;
+            _pendingMoves = new List<int>(selected.Length);
+            foreach (int i in selected)
+                _pendingMoves.Add(cards[i].CardCode.Value);
+            _intent = null;
+            _stage = Stage.Selected;
+        }
+        else
+        {
+            _next++;
+            if (_next == _intent.Steps.Length)
+                Reset();
+        }
+        return selected;
     }
 
     internal void Reset()
     {
         _intent = null;
+        _continuation = null;
+        _pendingMoves = null;
         _stage = Stage.Pending;
         _placedSlot = null;
         _link = 0;

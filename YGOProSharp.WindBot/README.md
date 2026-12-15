@@ -127,7 +127,7 @@ var plan = new BotEffectPlan(98501012, CardLocation.Hand, description: 123, scor
 var strategy = new WindBotPlayer(BotSkills.DirectAttack).WithEffectPlans(plan);
 ```
 
-[BotEffectPlan](Planning/BotEffectPlan.cs) 支持己方主要阶段从手牌或魔陷区主动发动。以下三步可按需省略，至少保留一步。每一步只接管己方的普通定量选卡。默认选一张，引擎提示、区域、最少和最多张数必须与步骤完全一致。
+[BotEffectPlan](Planning/BotEffectPlan.cs) 支持己方主要阶段从手牌或魔陷区主动发动。以下三步可按需省略，至少保留一步。每一步只接管己方的普通选卡。默认选一张，提示和区域必须匹配。
 
 | 顺序 | 步骤 | 选卡提示 |
 |---|---|---|
@@ -147,13 +147,29 @@ var pair = new BotEffectPlan(98501012, CardLocation.Hand, 123, 1500,
 var player = new WindBotPlayer().WithEffectPlans(pair);
 ```
 
-- **数量**用 `Take(n)` 指定 1 到 63 张，允许同卡号的不同副本。`distinctCodes: true` 按卡号去重。候选不足时放弃整步，交给普通战术和原执行器。数量可变或逐张加入、撤回的询问仍走原有选卡逻辑。
+- **固定张数**用 `Take(n)` 指定 1 到 63 张，要求询问的上下限均为 `n`。允许同卡号的不同副本。`distinctCodes: true` 按卡号去重。
+- **可变张数**用 `TakeBetween(1, 3, preferred: 2)` 指定范围和偏好。Bot 在计划与询问的交集中选取最接近偏好的可用张数。省略 `preferred` 时默认尽量少弃牌，取对象、检索和苏生则尽量多选。若弃牌不足以满足后续墓地步骤的最低需求，Bot 会在允许的范围内增加弃牌。没有可行组合、逐张加入或撤回时，交给普通战术和原执行器。计划不主动选择零张。
 - **弃牌**从手牌发动时会留出发动用的那张卡。若墓地为空且手中各有一张 1004、1005、1006，上例会弃 1005 和 1006，确保两个对象都有机会入墓。到实际询问时按合法候选再算一次。预判假设弃牌进入墓地，代价被替换或目标消失时不会撤销已支付的代价。
 - **是否继续**用 `Optional(description)` 为检索或苏生绑定普通是否询问。只在对应连锁环结算时回答。先检查剩余目标是否足够，不够时直接拒绝。否则按 `AcceptEffect` 与 `DeclineEffect` 的评分决定，平分或都无评分时同意。预选优先。问题编号不符、询问缺失、脚本异常、连锁无效或重试时终止计划。战斗回卷和直接攻击的编号 30、31 留给战斗逻辑。
 - **独立 C# 调用**从 `BotDecision.Effect.Steps` 按序读取 [BotEffectStep](Planning/BotEffectStep.cs)。宿主负责核对发动来源、连锁环及 `Timing`。可选步骤先调用 `player.DecideOptional(board, intent, description)`，只有返回 `true` 才等待选卡。`step.PickMany(board, candidates)` 返回原候选下标集合，单张时也可用 `Pick`。返回 `null` 时交回原执行器并放弃剩余计划。每局独立记录进度。预览通过 `BotSuggestion.Effect` 读取，不会自动支付代价。
 - **尤贝尔**通过 `YubelStrategy.Create().WithEffectPlans(YubelStrategy.SpiritGatesRevival(description))` 单独启用「解门」的弃牌苏生。请传入本地脚本该效果的描述值，避免和场上回收魔法的效果混淆。默认的 `Create()` 保持两条手牌检索计划。
 
-参见[单卡检索](../YGOProSharp.Tests/WindBotSearchTests.cs)、[连续选卡](../YGOProSharp.Tests/WindBotEffectPlanTests.cs)、[多选组合](../YGOProSharp.Tests/WindBotMultiSelectionTests.cs)、[可选效果](../YGOProSharp.Tests/WindBotOptionalEffectTests.cs)和[双引擎单机测试](../YGOProSharp.Tests/SinglePlayerTests.cs)。
+### 检索或苏生后继续展开
+
+`Then` 让后续效果只参与下一次主要阶段的行动选择。下例使用[双引擎测试](../YGOProSharp.Tests/SinglePlayerTests.cs)中的卡号。第一张魔法检索第二张，第二张生效后尽量拿到三张 1002。若只剩两张，Bot 选两张。
+
+```csharp
+var follow = new BotEffectPlan(98501014, CardLocation.Hand, 123, 80,
+    BotEffectStep.Search(1002).TakeBetween(1, 3));
+var opener = new BotSearchPlan(98501013, 100, 98501014).Then(follow);
+var strategy = new WindBotPlayer().WithEffectPlans(opener);
+```
+
+- **分支**用 `opener.Then(a, b)` 追加并列选择，用 `first.Then(second.Then(third))` 串联多个效果。每次都返回新计划。后续效果和常规策略按当前合法动作一起评分，仍会检查 `CanStart`、目标和代价。只希望在特定展开中出现的效果无需另行注册。
+- **确认结果**协议客户端要求所有选中的卡在本环从卡组进入手牌，或从墓地进入怪兽区，并收到本环结算完成和连锁结束。下一次行动还会检查手牌或表侧怪兽的实际数量增量。抽到同卡号的卡不会代替检索。重试、效果无效、结果不足、换阶段或换回合时，后续分支失效，Bot 重新评估常规策略。
+- **独立 C# 调用**在结算选卡时调用 `intent.PickResolution(board, candidates, out var next)` 获取原候选下标集合和[后续计划](Planning/BotContinuation.cs)。宿主确认该次移动成功、对应连锁正常结束后，在下一次行动调用 `strategy.Decide(currentBoard, legalActions, next)`，随后丢弃 `next`。接口会核对局面增量，移动消息和单次使用由独立宿主管理。预览不推进客户端进度。
+
+参见[单卡检索](../YGOProSharp.Tests/WindBotSearchTests.cs)、[连续选卡](../YGOProSharp.Tests/WindBotEffectPlanTests.cs)、[多选组合](../YGOProSharp.Tests/WindBotMultiSelectionTests.cs)、[可选效果](../YGOProSharp.Tests/WindBotOptionalEffectTests.cs)、[跨效果展开](../YGOProSharp.Tests/WindBotContinuationTests.cs)和[双引擎单机测试](../YGOProSharp.Tests/SinglePlayerTests.cs)。
 
 ### Lua 和 ERS
 

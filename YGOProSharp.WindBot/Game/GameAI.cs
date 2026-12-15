@@ -169,6 +169,7 @@ namespace WindBot.Game
             _pendingAttacker = null;
             _pendingAttackTarget = null;
             _attackersWithInvalidPreselectedTarget.Clear();
+            EffectPlans?.Reset();
             ClearSelections();
             _selectingPendulumSummon = false;
             if (Duel.Player == 0 && Duel.Phase == DuelPhase.Draw)
@@ -228,7 +229,7 @@ namespace WindBot.Game
 
         public void OnChainSolved(int chainIndex)
         {
-            EffectPlans?.Cancel(chainIndex);
+            EffectPlans?.Solved(chainIndex);
             Executor.OnChainSolved(chainIndex);
         }
 
@@ -252,6 +253,7 @@ namespace WindBot.Game
         /// </summary>
         public void OnChainEnd()
         {
+            EffectPlans?.EndChain();
             ClearSelections();
             Executor.OnChainEnd();
             CheckSurrender();
@@ -259,7 +261,6 @@ namespace WindBot.Game
 
         private void ClearSelections()
         {
-            EffectPlans?.Reset();
             m_selector.Clear();
             m_position.Clear();
             m_selector_pointer = -1;
@@ -658,8 +659,6 @@ namespace WindBot.Game
         /// <returns>A new MainPhaseAction containing the action to do.</returns>
         public MainPhaseAction OnSelectIdleCmd(MainPhase main)
         {
-            // 引擎已回到自由行动窗口，上一条未确认的发动不能沿用。
-            EffectPlans?.Reset();
             _selectingPendulumSummon = false;
             CheckSurrender();
             if (!IsTag && _skills?.Select(main) is { } choice)

@@ -20,6 +20,9 @@ public sealed class BotSearchPlan
         Score = score;
     }
 
+    /// <summary>将检索与下一次主要阶段可发动的效果组合为新计划。</summary>
+    public BotEffectPlan Then(params BotEffectPlan[] plans) => AsEffectPlan().Then(plans);
+
     internal BotEffectPlan AsEffectPlan() =>
         new(SourceCode, CardLocation.Hand, Description, Score, BotEffectStep.FromSearch(Targets))
         {

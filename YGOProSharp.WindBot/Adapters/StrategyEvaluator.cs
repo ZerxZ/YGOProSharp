@@ -7,11 +7,11 @@ internal sealed class StrategyEvaluator(WindBotPlayer player, Action<BotSuggesti
 {
     internal EffectPlanTracker EffectPlans { get; } = new();
 
-    internal int? Decide(BotObservation board, BotAction[] actions)
+    internal int? Decide(BotObservation board, BotAction[] actions, BotContinuation continuation = null)
     {
         try
         {
-            if (player.Decide(board, actions) is not { } choice)
+            if (player.Decide(board, actions, continuation) is not { } choice)
                 return null;
             if (preview == null)
             {

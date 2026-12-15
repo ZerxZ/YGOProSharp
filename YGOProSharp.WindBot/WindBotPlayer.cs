@@ -44,9 +44,17 @@ public sealed class WindBotPlayer
     }
 
     /// <summary>采用最高分，平分保留候选顺序。没有建议时返回 null，由宿主决定回退策略。</summary>
-    public BotDecision? Decide(BotObservation board, ReadOnlySpan<BotAction> candidates)
+    public BotDecision? Decide(BotObservation board, ReadOnlySpan<BotAction> candidates) =>
+        Decide(board, candidates, null);
+
+    /// <summary>仅在本次自由行动加入已满足的后续效果。所有动作重新评分，不缓存旧局面的选择。</summary>
+    public BotDecision? Decide(BotObservation board, ReadOnlySpan<BotAction> candidates, BotContinuation continuation)
     {
         ArgumentNullException.ThrowIfNull(board);
+        var plans = _plans;
+        if (continuation?.AvailablePlans(board) is { IsEmpty: false } next)
+            plans = [.. next.Concat(_plans).Distinct()];
+
         BotDecision? best = null;
         for (int index = 0; index < candidates.Length; ++index)
         {
@@ -56,7 +64,7 @@ public sealed class WindBotPlayer
 
             if (action.Kind != BotActionKind.Activate)
                 continue;
-            foreach (var plan in _plans)
+            foreach (var plan in plans)
             {
                 if (best.HasValue && best.Value.Score >= plan.Score)
                     continue;

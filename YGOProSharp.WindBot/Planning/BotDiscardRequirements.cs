@@ -12,11 +12,11 @@ internal sealed class BotDiscardRequirements
         {
             var codes = step.Targets.ToHashSet();
             int present = step.DistinctCodes ? grave.Distinct().Count(codes.Contains) : grave.Count(codes.Contains);
-            if (present >= step.Count)
+            if (present >= step.MinCount)
                 return null;
             if (step.DistinctCodes)
                 codes.ExceptWith(grave);
-            return new(step.Count - present, step.DistinctCodes, codes);
+            return new(step.MinCount - present, step.DistinctCodes, codes);
         }
 
         internal bool Contributes(int code, bool firstCopy) =>
@@ -48,9 +48,9 @@ internal sealed class BotDiscardRequirements
         && (_revive == null || _revive.Missing == 1 && _revive.Codes.Contains(code));
 
     /// <summary>输入按优先级排列，同卡号相邻。返回该列表的下标，避免枚举全部弃牌组合。</summary>
-    internal ImmutableArray<int>? Choose(IReadOnlyList<int> codes, int count)
+    internal ImmutableArray<int>? Choose(IReadOnlyList<int> codes, BotSelectionSize size)
     {
-        if (codes.Count < count)
+        if (codes.Count < size.Min)
             return null;
 
         var contributions = new (int Target, int Revive)[codes.Count];
@@ -69,6 +69,12 @@ internal sealed class BotDiscardRequirements
 
         int needTarget = _target?.Missing ?? 0;
         int needRevive = _revive?.Missing ?? 0;
+        // 两类需求可由同一张弃牌满足。只在现有偏好太少时增加代价。
+        int minimum = Math.Max(Math.Max(needTarget, needRevive), needTarget + needRevive - both);
+        int count = Math.Max(minimum, Math.Min(size.Preferred, codes.Count));
+        if (count > size.Max || targets < needTarget || revives < needRevive)
+            return null;
+
         var chosen = ImmutableArray.CreateBuilder<int>(count);
         for (int i = 0; i < codes.Count && chosen.Count < count; ++i)
         {

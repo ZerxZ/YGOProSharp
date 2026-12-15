@@ -15,32 +15,38 @@ public sealed class BotEffectStep
     public int Hint { get; }
     public ImmutableArray<int> Targets { get; }
 
-    public int Count { get; }
+    /// <summary>偏好张数。定量计划的上下限均等于此值。</summary>
+    public int Count => Size.Preferred;
+    public int MinCount => Size.Min;
+    public int MaxCount => Size.Max;
+    internal BotSelectionSize Size { get; }
     public bool DistinctCodes { get; }
     public int? OptionalDescription { get; }
     private readonly BotDiscardRequirements _requirements;
 
     private BotEffectStep(BotEffectTiming timing, CardLocation location, int hint, ImmutableArray<int> targets,
-        int count = 1, bool distinctCodes = false, int? optionalDescription = null,
+        BotSelectionSize? size = null, bool distinctCodes = false, int? optionalDescription = null,
         BotDiscardRequirements requirements = null)
     {
         Timing = timing;
         Location = location;
         Hint = hint;
         Targets = targets;
-        Count = count;
+        Size = size ?? new BotSelectionSize(1, 1, 1);
         DistinctCodes = distinctCodes;
         OptionalDescription = optionalDescription;
         _requirements = requirements;
     }
 
     /// <summary>指定一次询问必须选满的张数。可要求每个卡号至多选一张。</summary>
-    public BotEffectStep Take(int count, bool distinctCodes = false)
+    public BotEffectStep Take(int count, bool distinctCodes = false) =>
+        TakeBetween(count, count, count, distinctCodes);
+
+    /// <summary>在计划与询问共同允许的范围内，尽量接近偏好张数。默认少付代价，多选目标。</summary>
+    public BotEffectStep TakeBetween(int min, int max, int? preferred = null, bool distinctCodes = false)
     {
-        // Classic 的响应缓冲区共 64 字节，首字节为张数。
-        if (count is < 1 or > 63)
-            throw new ArgumentOutOfRangeException(nameof(count));
-        return new(Timing, Location, Hint, Targets, count, distinctCodes, OptionalDescription, _requirements);
+        var size = new BotSelectionSize(min, max, preferred ?? (Timing == BotEffectTiming.Cost ? min : max));
+        return new(Timing, Location, Hint, Targets, size, distinctCodes, OptionalDescription, _requirements);
     }
 
     /// <summary>结算时必须先收到对应的普通是否询问，选择同意后才执行选卡。</summary>
@@ -50,7 +56,7 @@ public sealed class BotEffectStep
             throw new InvalidOperationException("只有结算步骤可绑定是否询问。");
         if (description is 30 or 31)
             throw new ArgumentOutOfRangeException(nameof(description), "战斗回卷和直接攻击由战斗逻辑处理。");
-        return new(Timing, Location, Hint, Targets, Count, DistinctCodes, description, _requirements);
+        return new(Timing, Location, Hint, Targets, Size, DistinctCodes, description, _requirements);
     }
 
     public static BotEffectStep Discard(params int[] codes) =>
@@ -74,7 +80,7 @@ public sealed class BotEffectStep
     }
 
     internal BotEffectStep WithTargets(ImmutableArray<int> targets, BotDiscardRequirements requirements = null) =>
-        new(Timing, Location, Hint, targets, Count, DistinctCodes, OptionalDescription, requirements);
+        new(Timing, Location, Hint, targets, Size, DistinctCodes, OptionalDescription, requirements);
 
     internal static BotEffectStep FromSearch(ImmutableArray<int> targets) =>
         new(BotEffectTiming.Resolution, CardLocation.Deck, HintMsg.AddToHand, targets);
@@ -96,24 +102,24 @@ public sealed class BotEffectStep
                 : board.Graveyard.Count(id => id == code) + (costs?.Count(id => id == code) ?? 0);
             if (copies <= 0)
                 continue;
-            total += DistinctCodes ? 1 : Math.Min(Count, copies);
+            total += DistinctCodes ? 1 : Math.Min(MinCount, copies);
             available.Add(code);
         }
-        return total >= Count ? WithTargets(available.ToImmutable()) : null;
+        return total >= MinCount ? WithTargets(available.ToImmutable()) : null;
     }
 
     /// <summary>兼容单张计划。多张计划请调用 PickMany。</summary>
     public int? Pick(BotObservation board, ReadOnlySpan<BotAction> cards) =>
-        Count == 1 && PickMany(board, cards) is { } indices ? indices[0] : null;
+        MaxCount == 1 && PickMany(board, cards) is { } indices ? indices[0] : null;
 
     /// <summary>返回原询问中的不重复下标。不能满足整个步骤时返回 null，不部分提交。</summary>
     public ImmutableArray<int>? PickMany(BotObservation board, ReadOnlySpan<BotAction> cards)
     {
-        if (board.Selection is not { Stepwise: false } prompt || prompt.Min != Count
-            || prompt.Max != Count || prompt.Hint != Hint)
+        if (board.Selection is not { Stepwise: false } prompt || prompt.Hint != Hint
+            || Size.Match(prompt) is not { } size)
             return null;
 
-        var indices = new List<int>(Count);
+        var indices = new List<int>(size.Preferred);
         foreach (int target in Targets)
         {
             if (Location == CardLocation.Deck && AlreadyOwned(board, target))
@@ -124,19 +130,21 @@ public sealed class BotEffectStep
                     || cards[i].Location != Location || cards[i].CardCode != target)
                     continue;
                 indices.Add(i);
-                if (indices.Count == Count && _requirements == null)
+                if (indices.Count == size.Preferred && _requirements == null)
                     return [.. indices];
                 if (DistinctCodes)
                     break;
             }
         }
 
-        if (_requirements == null || indices.Count < Count)
+        if (indices.Count < size.Min)
             return null;
+        if (_requirements == null)
+            return [.. indices];
         var codes = new int[indices.Count];
         for (int i = 0; i < indices.Count; i++)
             codes[i] = cards[indices[i]].CardCode.Value;
-        var chosen = _requirements.Choose(codes, Count);
+        var chosen = _requirements.Choose(codes, size);
         return chosen is { } picks ? [.. picks.Select(i => indices[i])] : null;
     }
 }

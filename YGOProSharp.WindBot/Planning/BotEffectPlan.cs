@@ -12,6 +12,7 @@ public sealed class BotEffectPlan
     public int Score { get; }
     public ImmutableArray<BotEffectStep> Steps { get; }
     public Func<BotObservation, bool> CanStart { get; init; }
+    private ImmutableArray<BotEffectPlan> FollowUps { get; init; } = [];
 
     public BotEffectPlan(int sourceCode, CardLocation sourceLocation, int? description, int score,
         params BotEffectStep[] steps)
@@ -37,6 +38,22 @@ public sealed class BotEffectPlan
         Steps = [.. steps];
     }
 
+    /// <summary>返回新计划。检索或苏生成功后，下一次自由行动可在这些后续效果中重新选择。</summary>
+    public BotEffectPlan Then(params BotEffectPlan[] plans)
+    {
+        ArgumentNullException.ThrowIfNull(plans);
+        if (plans.Length == 0 || plans.Any(plan => plan == null))
+            throw new ArgumentException("至少需要一个有效的后续效果。", nameof(plans));
+        if (Steps[^1].Timing != BotEffectTiming.Resolution)
+            throw new InvalidOperationException("后续效果需要可确认的检索或苏生结果。");
+
+        return new BotEffectPlan(SourceCode, SourceLocation, Description, Score, [.. Steps])
+        {
+            CanStart = CanStart,
+            FollowUps = FollowUps.AddRange(plans)
+        };
+    }
+
     internal BotEffectIntent Propose(BotObservation board, BotAction action)
     {
         if (!Matches(board, action) || CanStart?.Invoke(board) == false)
@@ -53,7 +70,7 @@ public sealed class BotEffectPlan
                 return null;
             result.Add(prepared);
         }
-        return new(SourceCode, SourceLocation, action.Description, result.MoveToImmutable());
+        return new(SourceCode, SourceLocation, action.Description, result.MoveToImmutable()) { FollowUps = FollowUps };
     }
 
     private BotEffectStep PrepareDiscard(BotObservation board, BotEffectStep step, out List<int> costs)
@@ -62,24 +79,24 @@ public sealed class BotEffectPlan
         var requirements = BotDiscardRequirements.Create(Steps, board.Graveyard);
         foreach (int code in step.Targets)
         {
-            if (step.Count == 1 && requirements?.CanPayAlone(code) == false)
+            if (step.MaxCount == 1 && requirements?.CanPayAlone(code) == false)
                 continue;
 
             // 从手牌发动时必须给发动卡留出一张。
             int available = board.Hand.Count(id => id == code);
             if (SourceLocation == CardLocation.Hand && SourceCode == code)
                 available--;
-            int copies = Math.Min(available, step.DistinctCodes ? 1 : step.Count);
+            int copies = Math.Min(available, step.DistinctCodes ? 1 : step.MaxCount);
             for (int i = 0; i < copies; i++)
                 costs.Add(code);
         }
 
-        if (costs.Count < step.Count)
+        if (costs.Count < step.MinCount)
             return null;
         // 单张代价已逐张筛选，多张代价还要验证组合。真正选卡时用当次候选重新求解。
-        if (step.Count == 1)
+        if (step.MaxCount == 1)
             requirements = null;
-        else if (requirements != null && requirements.Choose(costs, step.Count) == null)
+        else if (requirements != null && requirements.Choose(costs, step.Size) == null)
             return null;
         return step.WithTargets([.. costs.Distinct()], requirements);
     }
@@ -98,6 +115,22 @@ public sealed class BotEffectPlan
 public sealed record BotEffectIntent(int SourceCode, CardLocation SourceLocation, int? Description,
     ImmutableArray<BotEffectStep> Steps)
 {
-    internal BotSearchIntent AsSearch() => Steps is [{ Location: CardLocation.Deck, Count: 1, OptionalDescription: null } step]
+    internal ImmutableArray<BotEffectPlan> FollowUps { get; init; } = [];
+
+    /// <summary>仅在结算选卡时调用。后续计划须等本环正常结算且连锁结束后，交给下一次主要阶段行动。</summary>
+    public ImmutableArray<int>? PickResolution(BotObservation board, ReadOnlySpan<BotAction> cards,
+        out BotContinuation continuation)
+    {
+        continuation = null;
+        if (Steps.IsDefaultOrEmpty || Steps[^1].Timing != BotEffectTiming.Resolution)
+            return null;
+        var step = Steps[^1];
+        var indices = step.PickMany(board, cards);
+        if (!FollowUps.IsEmpty && indices is { } selected)
+            continuation = new BotContinuation(board, step.Location, cards, selected, FollowUps);
+        return indices;
+    }
+
+    internal BotSearchIntent AsSearch() => Steps is [{ Location: CardLocation.Deck, MaxCount: 1, OptionalDescription: null } step]
         ? new(SourceCode, Description, step.Targets) : null;
 }

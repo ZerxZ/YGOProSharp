@@ -221,7 +221,71 @@ public sealed class SinglePlayerTests
         using var duel = LocalDuel.Create(new LocalDuelResources(runtime.DuelFactory, cards, names),
             new GameOptions { NoCheckDeck = true, NoShuffleDeck = true });
         duel.Start(Deck, bot);
-        for (int i = 0; i < 300 && !duel.IsEnded && !searched && duel.View.TurnCount < 3; ++i)
+        PlayFirstTurns(duel, () => searched);
+        Assert.Equal(0, normalSelections);
+        Assert.True(searched, string.Join(" / ", duel.View.RecentEvents));
+        Assert.Equal(payCost, discarded);
+        Assert.Equal(effect == SearchEffect.OptionalPair ? 1 : 0, optionalQuestions);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SearchThenActivateUsesTwoActualChainWindows(bool managed)
+    {
+        const int first = 98501013, second = 98501014, target = 1002;
+        using IOcgRuntime runtime = managed ? new EgoOcgRuntime() : new NativeOcgRuntime();
+        var cards = TestRepository(TestCard(1001, Monster), TestCard(target, Monster),
+            TestCard(first, (int)CardType.Spell), TestCard(second, (int)CardType.Spell));
+        var names = TestNamedRepository(TestNamedCard(1001, Monster), TestNamedCard(target, Monster),
+            TestNamedCard(first, (int)CardType.Spell), TestNamedCard(second, (int)CardType.Spell));
+        var scripts = new InMemoryScriptProvider();
+        foreach (var name in new[] { "constant.lua", "utility.lua", "procedure.lua" })
+            scripts.RegisterText(name, "-- stub");
+        foreach (var (code, max) in new[] { (first, 1), (second, 3) })
+            scripts.RegisterText($"c{code}.lua", $$"""
+                function c{{code}}.initial_effect(c)
+                    local e = Effect.CreateEffect(c)
+                    e:SetType(0x10)
+                    e:SetCode(1002)
+                    e:SetDescription(123)
+                    e:SetOperation(function(e, tp)
+                        Duel.Hint(3, tp, 506)
+                        local cards = Duel.SelectMatchingCard(tp, nil, tp, 1, 0, 1, {{max}}, nil)
+                        Duel.SendtoHand(cards, tp, 0x40)
+                    end)
+                    c:RegisterEffect(e)
+                end
+                """);
+        runtime.Initialize(new OcgRuntimeOptions(".", "script", "cards.cdb", new RepositoryCardDataProvider(cards), scripts));
+
+        bool completed = false;
+        int fallbackSelections = 0;
+        var follow = new BotEffectPlan(second, CardLocation.Hand, 123, 80, BotEffectStep.Search(target).TakeBetween(1, 3));
+        var opener = new BotSearchPlan(first, 100, second).Then(follow);
+        var bot = Opponent(new WindBotPlayer((board, action) =>
+        {
+            completed |= board.Hand.Count(id => id == target) == 2 && !board.Hand.Contains(second);
+            if (action.Kind == BotActionKind.SelectCard)
+                fallbackSelections++;
+            return action.Kind == BotActionKind.EndPhase ? 1 : null;
+        }).WithEffectPlans(opener));
+        int[] main = Deck.Main.ToArray();
+        main[0] = first;
+        main[10] = second;
+        main[20] = main[21] = target;
+        bot.DeckData = Deck with { Main = main };
+        using var duel = LocalDuel.Create(new LocalDuelResources(runtime.DuelFactory, cards, names),
+            new GameOptions { NoCheckDeck = true, NoShuffleDeck = true });
+        duel.Start(Deck, bot);
+        PlayFirstTurns(duel, () => completed);
+        Assert.Equal(0, fallbackSelections);
+        Assert.True(completed, string.Join(" / ", duel.View.RecentEvents));
+    }
+
+    private static void PlayFirstTurns(LocalDuel duel, Func<bool> completed)
+    {
+        for (int i = 0; i < 300 && !duel.IsEnded && !completed() && duel.View.TurnCount < 3; ++i)
         {
             var view = duel.Tick();
             if (view.PendingPrompt is not { } prompt)
@@ -235,9 +299,5 @@ public sealed class SinglePlayerTests
             var result = duel.SubmitAction(prompt.PromptId, pick);
             Assert.True(result.Success, result.Message);
         }
-        Assert.Equal(0, normalSelections);
-        Assert.True(searched, string.Join(" / ", duel.View.RecentEvents));
-        Assert.Equal(payCost, discarded);
-        Assert.Equal(effect == SearchEffect.OptionalPair ? 1 : 0, optionalQuestions);
     }
 }
