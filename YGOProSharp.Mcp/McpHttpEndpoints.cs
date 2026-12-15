@@ -12,7 +12,7 @@ namespace YGOProSharp.Mcp;
 
 /// <summary>
 /// ASP.NET Core Streamable HTTP MCP 路由挂载器（支持 <c>POST /mcp</c>、<c>GET /mcp</c>、<c>DELETE /mcp</c>）。
-/// 兼容标准 <c>Authorization: Bearer &lt;token&gt;</c> 请求头与无 Header 框客户端的 <c>?key=&lt;token&gt;</c> 查询参数（日志全脱敏）。
+/// 新客户端通过请求头认证。启用 WindBot 顾问时，所有 MCP 请求均强制使用请求头。
 /// </summary>
 public static class McpHttpEndpoints
 {
@@ -54,7 +54,7 @@ public static class McpHttpEndpoints
         endpoints.MapPost(routePattern, async (HttpContext http, CancellationToken ct) =>
         {
             ApplyMcpCorsHeaders(http);
-            (ValidatedMcpToken? token, IResult? authErr) = await AuthenticateMcpRequestAsync(http, store, allowedSurfaceRoles, ct).ConfigureAwait(false);
+            (ValidatedMcpToken? token, IResult? authErr) = await AuthenticateMcpRequestAsync(http, store, allowedSurfaceRoles, engine.AdvisorEnabled, ct).ConfigureAwait(false);
             if (authErr is not null)
                 return authErr;
 
@@ -123,7 +123,7 @@ public static class McpHttpEndpoints
         endpoints.MapGet(routePattern, async (HttpContext http, CancellationToken ct) =>
         {
             ApplyMcpCorsHeaders(http);
-            (ValidatedMcpToken? token, IResult? authErr) = await AuthenticateMcpRequestAsync(http, store, allowedSurfaceRoles, ct).ConfigureAwait(false);
+            (ValidatedMcpToken? token, IResult? authErr) = await AuthenticateMcpRequestAsync(http, store, allowedSurfaceRoles, engine.AdvisorEnabled, ct).ConfigureAwait(false);
             if (authErr is not null)
             {
                 await authErr.ExecuteAsync(http).ConfigureAwait(false);
@@ -175,7 +175,7 @@ public static class McpHttpEndpoints
         endpoints.MapDelete(routePattern, async (HttpContext http, CancellationToken ct) =>
         {
             ApplyMcpCorsHeaders(http);
-            (ValidatedMcpToken? token, IResult? authErr) = await AuthenticateMcpRequestAsync(http, store, allowedSurfaceRoles, ct).ConfigureAwait(false);
+            (ValidatedMcpToken? token, IResult? authErr) = await AuthenticateMcpRequestAsync(http, store, allowedSurfaceRoles, engine.AdvisorEnabled, ct).ConfigureAwait(false);
             if (authErr is not null)
                 return authErr;
 
@@ -195,13 +195,14 @@ public static class McpHttpEndpoints
         HttpContext http,
         OperationalStore store,
         IReadOnlyCollection<string>? allowedSurfaceRoles,
+        bool requireHeader,
         CancellationToken ct)
     {
-        string? rawToken = ExtractMcpToken(http);
+        string? rawToken = requireHeader ? ExtractHeaderToken(http) : ExtractMcpToken(http);
         if (string.IsNullOrWhiteSpace(rawToken))
         {
             return (null, Results.Json(
-                McpServerEngine.BuildJsonRpcError(null, -32001, "Missing MCP token. Pass 'Authorization: Bearer <token>' header or '?key=<token>' query parameter."),
+                McpServerEngine.BuildJsonRpcError(null, -32001, "Missing MCP token. Pass the 'Authorization: Bearer <token>' header."),
                 statusCode: StatusCodes.Status401Unauthorized));
         }
 
@@ -247,7 +248,7 @@ public static class McpHttpEndpoints
         return (validated, null);
     }
 
-    public static string? ExtractMcpToken(HttpContext http)
+    private static string? ExtractHeaderToken(HttpContext http)
     {
         string auth = http.Request.Headers.Authorization.ToString();
         if (!string.IsNullOrWhiteSpace(auth) && auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
@@ -260,6 +261,14 @@ public static class McpHttpEndpoints
         string apiKeyHeader = http.Request.Headers["X-API-Key"].ToString();
         if (!string.IsNullOrWhiteSpace(apiKeyHeader))
             return apiKeyHeader.Trim();
+
+        return null;
+    }
+
+    public static string? ExtractMcpToken(HttpContext http)
+    {
+        if (ExtractHeaderToken(http) is { } token)
+            return token;
 
         // 兼容不提供自定义 HTTP Header 输入框的远端 Streamable HTTP MCP 宿主（如 ?key=ygp_mcp_... 或 ?token=...）
         if (http.Request.Query.TryGetValue("key", out var keyVal) && !string.IsNullOrWhiteSpace(keyVal))

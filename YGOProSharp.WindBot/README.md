@@ -320,6 +320,20 @@ var strategy = skill.Player.WithSkills(BotSkills.DirectAttack).WithEffectPlans(p
 
 每个 `WindBotService` 独立持有卡库、语言、卡组与对话注册表。用 `service.GetAvailableDeckNames()` 查询实例目录。旧静态入口保留默认配置，旧卡组的静态查询只在当前客户端的同步调用期间切换上下文。新扩展应显式接收需要的数据。不要在后台任务中依赖这项兼容行为。
 
+### 可选的单局顾问
+
+给 `WindBotInfo.Advisor` 指定一个 [BotAdvisor](Decisions/BotAdvisor.cs) 即可让外部宿主读取公开摘要并提交一次后续战术。以下代码由宿主在成功入座、开始对局后调用。配置时将 `advisor` 传给目标 Bot，留空即可关闭。
+
+```csharp
+var advisor = new BotAdvisor(seat: 0);
+var info = new WindBotInfo { Deck = "OldSchool", Advisor = advisor };
+// 使用 info 启动协议客户端，收到本席位的开始消息后再读取。
+if (advisor.GetContext() is { PendingTactic: null } view)
+    advisor.TrySubmit(view.DuelId, view.Version, "summon_strongest");
+```
+
+只有确认大厅席位的 1v1 对局可用。先尝试宿主或卡组的本地策略，再尝试已登记的建议，最后回退到原执行器。顾问只能在接下来的主要阶段或战斗菜单提出一次合法选择，不能发包、打断当前评分或替换素材与连锁选卡。每局使用新通道。需要从外部 MCP 客户端调用时，见[授权配置与 Skill](../YGOProSharp.Mcp/README.md#windbot-单局顾问)。
+
 ## 命令行与库式运行
 
 ```powershell

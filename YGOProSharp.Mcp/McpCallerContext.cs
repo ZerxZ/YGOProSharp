@@ -46,6 +46,12 @@ public sealed record McpCallerScope(ValidatedMcpToken Caller, string? RemoteIp)
     }
 }
 
+/// <summary>在角色检查之外，按令牌裁剪工具列表并校验每次调用。</summary>
+internal interface IScopedMcpTools
+{
+    bool Allows(ValidatedMcpToken caller);
+}
+
 internal static class McpArgHelpers
 {
     public static AgentObservationDetail ParseDetail(string? raw, AgentObservationDetail fallback)

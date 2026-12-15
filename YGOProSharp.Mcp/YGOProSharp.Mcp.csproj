@@ -24,6 +24,8 @@
 
     <ItemGroup>
         <None Include="../LICENSE" Pack="true" PackagePath="" />
+        <None Update="skills/windbot-advisor/SKILL.md" Pack="true" PackagePath="skills/windbot-advisor/SKILL.md"
+              CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
 
 </Project>

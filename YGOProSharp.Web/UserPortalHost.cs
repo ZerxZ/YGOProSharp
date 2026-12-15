@@ -74,6 +74,7 @@ public sealed partial class UserPortalHost : IAsyncDisposable, IDisposable
             DiyManager = _diyManager,
             NamedCardRepositoryProvider = () => _options.NamedCardRepositoryProvider?.Invoke() ?? EmptyNamedCardRepository.Instance,
             AvailableBotDecksProvider = _options.AvailableBotDecksProvider,
+            WindBotAdvisor = _options.WindBotAdvisor,
             SpawnWindBotCallback = _options.WindBotSpawner
         });
 

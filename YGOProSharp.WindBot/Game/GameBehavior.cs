@@ -33,6 +33,7 @@ namespace WindBot.Game
         private int _hand;
         private bool _debug;
         private bool _isTag;
+        private bool _advisorMode;
         private bool _botDeckActive;
         private bool _botDeckNeedsInitialHandSync;
         private bool _chatPlayerOrderSwapped;
@@ -143,6 +144,9 @@ namespace WindBot.Game
                 if (msg != GameMessage.Retry)
                     _consecutiveRetryCount = 0;
 
+                if (msg is GameMessage.Start or GameMessage.Win or GameMessage.DuelWinner or GameMessage.TagSwap or GameMessage.ReloadField)
+                    Game.Advisor?.Close(Game.InstanceId);
+
                 bool isPrompt = IsPromptMessage(msg);
                 if (isPrompt)
                     BeginPrompt(msg);
@@ -151,6 +155,8 @@ namespace WindBot.Game
                 {
                     if (_messages.TryGetValue(msg, out Action<BinaryReader> handler))
                         handler(packet);
+                    if (Game.Advisor != null && !isPrompt && msg != GameMessage.Start)
+                        Game.Advisor.Refresh(Game.InstanceId, _duel, msg == GameMessage.Retry);
                 }
                 catch (Exception ex)
                 {
@@ -173,6 +179,8 @@ namespace WindBot.Game
 
             try
             {
+                if (id is StocMessage.JoinGame or StocMessage.TypeChange or StocMessage.ChangeSide or StocMessage.DuelEnd)
+                    Game.Advisor?.Close(Game.InstanceId);
                 if (_packets.TryGetValue(id, out Action<BinaryReader> packetHandler))
                     packetHandler(packet);
             }
@@ -393,6 +401,7 @@ namespace WindBot.Game
             int mode = packet.ReadByte();
             int duel_rule = packet.ReadByte();
             _isTag = (mode == 2);
+            _advisorMode = mode is 0 or 1;
             _ai.IsTag = _isTag;
             _ai.Duel.IsNewRule = (duel_rule >= 4);
             _ai.Duel.IsNewRule2020 = (duel_rule >= 5);
@@ -720,6 +729,8 @@ namespace WindBot.Game
             Game.ClearPendingChats();
             Game.DelayChat(Game.DuelStartChatDelayMilliseconds);
             _ai.OnStart();
+            if (_advisorMode && type is 0 or 1 && Game.Advisor?.Open(Game.InstanceId, _room.Position, _duel) == true)
+                _ai.EnableAdvice();
         }
 
         private void OnWin(BinaryReader packet)

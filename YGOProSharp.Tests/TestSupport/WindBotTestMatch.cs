@@ -38,7 +38,8 @@ internal sealed class WindBotTestMatch : IDisposable
     public LuaProbe Legacy { get; } = new();
 
     public WindBotTestMatch(WindBotPlayer? strategy, Action<BotSuggestion>? preview = null, bool tag = false,
-        YdkDeckData? deck = null, string executor = "probe", string? script = null)
+        YdkDeckData? deck = null, string executor = "probe", string? script = null,
+        BotAdvisor? advisor = null, byte? seat = null)
     {
         deck ??= new("probe", [1001, 1002], [], [], []);
         var repository = TestNamedRepository(deck.Main.Concat(deck.Extra).Concat(deck.Side).Distinct()
@@ -53,10 +54,12 @@ internal sealed class WindBotTestMatch : IDisposable
         Bot = _service.CreateDirectClient(new WindBotInfo
         {
             Deck = executor, Chat = false, DeckData = deck,
-            Strategy = strategy, StrategyPreview = preview
+            Strategy = strategy, StrategyPreview = preview, Advisor = advisor
         });
         Bot.Start();
         Bot.FeedStocPacket(StocMessage.JoinGame, [0, 0, 0, 0, 0, tag ? (byte)2 : (byte)0, 5]);
+        if (seat.HasValue)
+            Bot.FeedStocPacket(StocMessage.TypeChange, [seat.Value]);
         Feed([(byte)GameMessage.Start, 0, 5, 0x40, 0x1f, 0, 0, 0x40, 0x1f, 0, 0,
             (byte)deck.Main.Count, 0, (byte)deck.Extra.Count, 0, 2, 0, 0, 0]);
         Bot.DrainCtosPackets();

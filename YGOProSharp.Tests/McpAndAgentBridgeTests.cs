@@ -195,6 +195,8 @@ public sealed class McpAndAgentBridgeTests
                 AssertTrue(toolsJson.Contains("duel_wait_for_turn", StringComparison.Ordinal));
                 AssertFalse(toolsJson.Contains("server_get_status", StringComparison.Ordinal));
                 AssertFalse(toolsJson.Contains("diy_upsert_card", StringComparison.Ordinal));
+                Assert.DoesNotContain("windbot_get_context", toolsJson);
+                Assert.DoesNotContain("windbot_submit_advice", toolsJson);
             }
 
             // 4. 验证 stdio 转发模式 (McpStdioRelay) 零杂音工作

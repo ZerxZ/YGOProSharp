@@ -73,6 +73,7 @@ public sealed partial class WebControlHost : IAsyncDisposable, IDisposable
             NamedCardRepositoryProvider = () => _options.NamedCardRepositoryProvider?.Invoke() ?? EmptyNamedCardRepository.Instance,
             LuaRuntimeProvider = _options.LuaRuntimeProvider,
             AvailableBotDecksProvider = _options.AvailableBotDecksProvider,
+            WindBotAdvisor = _options.WindBotAdvisor,
             SpawnWindBotCallback = _options.WindBotSpawner
         });
 
@@ -91,6 +92,7 @@ public sealed partial class WebControlHost : IAsyncDisposable, IDisposable
                     McpPortHint = _options.Port,
                     StaticFilesRoot = _options.StaticFilesRoot,
                     NamedCardRepositoryProvider = _options.NamedCardRepositoryProvider,
+                    WindBotAdvisor = _options.WindBotAdvisor,
                     WindBotSpawner = _options.WindBotSpawner,
                     AvailableBotDecksProvider = _options.AvailableBotDecksProvider
                 });

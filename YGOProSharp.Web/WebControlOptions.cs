@@ -1,6 +1,7 @@
 using YGOProSharp.Abstractions.Scripting;
 using YGOProSharp.Core.Cards;
 using YGOProSharp.Server;
+using YGOProSharp.Mcp;
 
 namespace YGOProSharp.Web;
 
@@ -9,6 +10,9 @@ namespace YGOProSharp.Web;
 /// </summary>
 public sealed record WebControlOptions
 {
+    /// <summary>可选的单局 WindBot 战术建议授权，默认关闭。</summary>
+    public WindBotAdvisorGrant? WindBotAdvisor { get; init; }
+
     /// <summary>
     /// 监听绑定地址（默认仅绑定本机回环 <c>127.0.0.1</c> 防止裸奔暴露管理口）。
     /// </summary>

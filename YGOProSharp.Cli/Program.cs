@@ -82,9 +82,11 @@ static async Task<int> RunServerAsync(CliConfiguration configuration, LogRingBuf
 {
     ILogger logger = AppLog.CreateLogger("YGOProSharp.Cli.Server");
     string ocgEngine;
+    WindBotAdvisorGrant? botAdvisor;
     try
     {
         ocgEngine = CliOptionsFactory.ResolveOcgEngine(configuration);
+        botAdvisor = CliOptionsFactory.CreateWindBotAdvisor(configuration);
     }
     catch (ArgumentException ex)
     {
@@ -225,6 +227,7 @@ static async Task<int> RunServerAsync(CliConfiguration configuration, LogRingBuf
             else if (botSeq > 1 || spawnCount > 1)
                 botInfo.Name = $"{botInfo.Name}#{botSeq}";
             botInfo.HostInfo = targetGame.RoomName;
+            botInfo.Advisor = botAdvisor?.ForRoom(targetGame.RoomName);
 
             botService.StartBot(botInfo, activeHost.CreateLocalTransport(), cancellationToken);
             spawnedNames.Add(botInfo.Name);
@@ -310,6 +313,7 @@ static async Task<int> RunServerAsync(CliConfiguration configuration, LogRingBuf
             availableBotDecksProvider: CollectAvailableBotDeckNames,
             namedCardRepositoryProvider: GetNamedCardRepository) with
         {
+            WindBotAdvisor = botAdvisor,
             LuaRuntimeProvider = static () => NLuaRuntime.Instance
         }
         : null;
@@ -319,7 +323,7 @@ static async Task<int> RunServerAsync(CliConfiguration configuration, LogRingBuf
             configuration,
             namedCardRepositoryProvider: GetNamedCardRepository,
             windBotSpawner: SpawnBotsIntoRoom,
-            availableBotDecksProvider: CollectAvailableBotDeckNames)
+            availableBotDecksProvider: CollectAvailableBotDeckNames) with { WindBotAdvisor = botAdvisor }
         : null;
 
     ValidateDistinctPorts(baseOptions, plannedAdminOptions, plannedPortalOptions);
@@ -421,6 +425,7 @@ static async Task<int> RunServerAsync(CliConfiguration configuration, LogRingBuf
             }
 
             WindBotInfo botInfo = CliOptionsFactory.CreateServerBotInfo(configuration, options);
+            botInfo.Advisor = botAdvisor?.ForRoom(options.EnableMultiRoom ? "default" : serverHost.Server.Game?.RoomName);
             botService.StartBot(botInfo, serverHost.CreateLocalTransport(), cancellationToken);
             logger.LogInformation(
                 "Started default in-process WindBot '{BotName}' (Deck={Deck}) on local transport.",

@@ -23,7 +23,7 @@ internal sealed class SkillDecisions
         _evaluator = new(strategy, game.StrategyPreview);
     }
 
-    internal MainPhaseAction Select(MainPhase main)
+    internal MainPhaseAction Select(MainPhase main, BotAdvisor.Offer advice)
     {
         var menu = new Menu<MainPhaseAction>();
         for (int i = 0; i < main.SummonableCards.Count; i++)
@@ -48,7 +48,7 @@ internal sealed class SkillDecisions
             menu.Add(new(BotActionKind.EndPhase), new(MainPhaseAction.MainAction.ToEndPhase));
         Summons.Reset();
         Battles.Reset();
-        return menu.Choose(_evaluator, _view.Observe(), EffectPlans.BeginIdle(), Summons);
+        return menu.Choose(_evaluator, _view.Observe(), EffectPlans.BeginIdle(), Summons, advice: advice);
 
         void Add(IList<ClientCard> cards, BotActionKind kind, MainPhaseAction.MainAction command)
         {
@@ -57,7 +57,7 @@ internal sealed class SkillDecisions
         }
     }
 
-    internal BattlePhaseAction Select(BattlePhase battle, ISet<ClientCard> rejected)
+    internal BattlePhaseAction Select(BattlePhase battle, ISet<ClientCard> rejected, BotAdvisor.Offer advice)
     {
         Battles.Reset();
         var menu = new Menu<BattlePhaseAction>();
@@ -77,7 +77,7 @@ internal sealed class SkillDecisions
             menu.Add(new(BotActionKind.MainPhaseTwo), new(BattlePhaseAction.BattleAction.ToMainPhaseTwo));
         if (battle.CanEndPhase)
             menu.Add(new(BotActionKind.EndPhase), new(BattlePhaseAction.BattleAction.ToEndPhase));
-        return menu.Choose(_evaluator, _view.Observe(), battles: Battles);
+        return menu.Choose(_evaluator, _view.Observe(), battles: Battles, advice: advice);
     }
 
     internal int? SelectChain(ClassicChainPrompt prompt)
@@ -187,9 +187,10 @@ internal sealed class SkillDecisions
         }
 
         internal T Choose(StrategyEvaluator evaluator, BotObservation board, BotContinuation continuation = null,
-            SummonTracker summons = null, BattleTracker battles = null)
+            SummonTracker summons = null, BattleTracker battles = null, BotAdvisor.Offer advice = null)
         {
-            if (evaluator.Decide(board, _actions.ToArray(), continuation) is not { } decision)
+            var actions = _actions.ToArray();
+            if ((evaluator.Decide(board, actions, continuation) ?? advice?.Decide(board, actions)) is not { } decision)
                 return null;
             var (response, source) = _responses[decision.ActionIndex];
             if (decision.Summon != null)

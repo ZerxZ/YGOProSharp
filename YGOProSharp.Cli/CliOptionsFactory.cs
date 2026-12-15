@@ -4,6 +4,7 @@ using WindBot.Game.AI.Lua;
 using YGOProSharp.Abstractions.Scripting;
 using YGOProSharp.Core;
 using YGOProSharp.Core.Cards;
+using YGOProSharp.Mcp;
 using YGOProSharp.Persistence;
 using YGOProSharp.Protocol;
 using YGOProSharp.Server;
@@ -112,6 +113,23 @@ public static class CliOptionsFactory
                     configuration.GetInt("SideDeckMaxSize", 15))
             }
         };
+    }
+
+    public static WindBotAdvisorGrant? CreateWindBotAdvisor(CliConfiguration configuration)
+    {
+        if (!configuration.GetBool("EnableBotAdvisor", false))
+            return null;
+        if (!ShouldEnableWeb(configuration))
+            throw new ArgumentException("启用 Bot 顾问需要开启 Web 或 Portal 的 MCP 入口。");
+        if (!Guid.TryParse(configuration.GetString("BotAdvisorTokenId"), out var tokenId) || tokenId == Guid.Empty)
+            throw new ArgumentException("BotAdvisorTokenId 需要填写 MCP 令牌记录的 GUID，不能填写令牌原文。");
+        string? room = configuration.GetString("BotAdvisorRoom");
+        if (string.IsNullOrWhiteSpace(room))
+            throw new ArgumentException("需要指定 BotAdvisorRoom。");
+        string? seat = configuration.GetString("BotAdvisorSeat");
+        if (seat is not ("0" or "1"))
+            throw new ArgumentException("BotAdvisorSeat 需要指定大厅席位 0 或 1。");
+        return new WindBotAdvisorGrant(tokenId, room, seat == "0" ? 0 : 1);
     }
 
     public static WindBotInfo CreateServerBotInfo(CliConfiguration configuration, ServerOptions serverOptions)

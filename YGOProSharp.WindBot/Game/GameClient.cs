@@ -104,6 +104,7 @@ namespace WindBot.Game
         internal BotRuntime Runtime { get; }
         internal bool IsLocalDuel { get; }
         internal WindBotPlayer Strategy { get; }
+        internal BotAdvisor Advisor { get; }
         internal Action<BotSuggestion> StrategyPreview { get; }
         internal YGOProSharp.Core.YdkDeckData DeckData { get; }
 
@@ -115,6 +116,7 @@ namespace WindBot.Game
             IsLocalDuel = Info.IsLocalDuel;
             Strategy = Info.Strategy;
             StrategyPreview = Info.StrategyPreview;
+            Advisor = StrategyPreview == null ? Info.Advisor : null;
             Username = Info.Name;
             Deck = Info.Deck;
             DeckFile = Info.DeckFile;
@@ -479,6 +481,7 @@ namespace WindBot.Game
 
         private void OnDisconnected(Exception error)
         {
+            Advisor?.Close(InstanceId);
             Disconnected?.Invoke(error);
         }
 
@@ -494,6 +497,7 @@ namespace WindBot.Game
 
         private void CleanupRuntime()
         {
+            Advisor?.Close(InstanceId);
             _pendingInitialConnect = false;
             ClearPendingChats();
 

@@ -9,6 +9,8 @@ namespace WindBot
         public WindBotPlayer Strategy { get; set; }
         /// <summary>设置后只观察战术建议。实际出牌完全由原卡组执行器决定。</summary>
         public Action<BotSuggestion> StrategyPreview { get; set; }
+        /// <summary>按大厅席位授权的可选单局顾问，默认关闭。预览与 Tag 对局不启用。</summary>
+        public BotAdvisor Advisor { get; set; }
         internal bool IsLocalDuel { get; private set; }
 
         // 手动推进没有后台发送循环。复制配置以免修改宿主的聊天设置。

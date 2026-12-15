@@ -1,5 +1,6 @@
 using YGOProSharp.Core.Cards;
 using YGOProSharp.Server;
+using YGOProSharp.Mcp;
 
 namespace YGOProSharp.Web;
 
@@ -8,6 +9,9 @@ namespace YGOProSharp.Web;
 /// </summary>
 public sealed record UserPortalOptions
 {
+    /// <summary>可选的单局 WindBot 战术建议授权，默认关闭。</summary>
+    public WindBotAdvisorGrant? WindBotAdvisor { get; init; }
+
     /// <summary>
     /// 前台用户面板监听地址（默认 <c>127.0.0.1</c>，公网开放给玩家时可设为 <c>0.0.0.0</c>）。
     /// </summary>

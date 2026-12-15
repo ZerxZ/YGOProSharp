@@ -74,6 +74,35 @@ public sealed class SinglePlayerTests
         Assert.Contains(observed, board => board.Phase == DuelPhase.BattleStep || board.Phase == DuelPhase.BattleStart);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OneAdvisedSummonReachesTheFieldInALocalDuel(bool managed)
+    {
+        using IOcgRuntime runtime = managed ? new EgoOcgRuntime(() => null) : new NativeOcgRuntime();
+        var advisor = new BotAdvisor(seat: 1);
+        var opponent = Opponent();
+        opponent.Advisor = advisor;
+        bool submitted = false;
+        using (var duel = Create(runtime))
+        {
+            duel.Start(Deck, opponent);
+            PlayFirstTurns(duel, () =>
+            {
+                if (advisor.GetContext() is not { } view)
+                    return false;
+                if (!submitted)
+                    submitted = advisor.TrySubmit(view.DuelId, view.Version, "summon_strongest");
+                return view.Self.MonsterCount > 0;
+            });
+            Assert.True(submitted);
+            Assert.Equal(1, advisor.GetContext()?.Self.MonsterCount);
+            Assert.Null(advisor.GetContext().PendingTactic);
+            Assert.DoesNotContain(duel.View.OpponentSide.Hand, card => card.Code != 0);
+        }
+        Assert.Null(advisor.GetContext());
+    }
+
     [Fact]
     public void PlayerDeckRejectedByRoomStopsBeforeStartingBot()
     {

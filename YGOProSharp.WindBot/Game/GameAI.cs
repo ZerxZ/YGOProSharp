@@ -41,6 +41,9 @@ namespace WindBot.Game
         }
 
         internal bool IsTag { get; set; }
+
+        internal void EnableAdvice() => _skills ??= new SkillDecisions(Game, Duel, new WindBotPlayer());
+
         private Dialogs _dialogs;
         private bool _disposed;
 
@@ -340,7 +343,8 @@ namespace WindBot.Game
         {
             _pendingAttacker = null;
             _pendingAttackTarget = null;
-            if (!IsTag && _skills?.Select(battle, _attackersWithInvalidPreselectedTarget) is { } choice)
+            var advice = Game.Advisor?.Capture(Game.InstanceId);
+            if (!IsTag && _skills?.Select(battle, _attackersWithInvalidPreselectedTarget, advice) is { } choice)
                 return choice;
 
             if (_rules.Battle(Executor, battle) is { } decision)
@@ -689,8 +693,9 @@ namespace WindBot.Game
         public MainPhaseAction OnSelectIdleCmd(MainPhase main)
         {
             _selectingPendulumSummon = false;
+            var advice = Game.Advisor?.Capture(Game.InstanceId);
             CheckSurrender();
-            if (!IsTag && _skills?.Select(main) is { } choice)
+            if (!IsTag && _skills?.Select(main, advice) is { } choice)
             {
                 _selectingPendulumSummon = Summons.Materials?.Kind == BotMaterialKind.Pendulum;
                 return choice;

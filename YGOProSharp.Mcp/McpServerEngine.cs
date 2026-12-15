@@ -22,6 +22,7 @@ namespace YGOProSharp.Mcp;
 
 public sealed class McpRuntimeDependencies
 {
+    public WindBotAdvisorGrant? WindBotAdvisor { get; init; }
     public required YGOProSharpServerHost ServerHost { get; init; }
     public required OperationalStore Store { get; init; }
     public required AgentSessionManager SessionManager { get; init; }
@@ -64,6 +65,7 @@ public sealed class McpServerEngine
     private readonly Dictionary<string, RegisteredSdkTool> _toolsByName;
 
     public DeckAndReplayAppService AppService { get; }
+    internal bool AdvisorEnabled => _deps.WindBotAdvisor != null;
 
     public McpServerEngine(McpRuntimeDependencies dependencies)
     {
@@ -75,7 +77,7 @@ public sealed class McpServerEngine
             presetCatalog,
             _deps.NamedCardRepositoryProvider);
 
-        object[] toolInstances =
+        List<object> toolInstances =
         [
             new PublicCatalogTools(_deps),
             new DuelLobbyAndTurnTools(_deps, AppService),
@@ -83,6 +85,9 @@ public sealed class McpServerEngine
             new DeckAndReplayReviewTools(_deps, AppService),
             new DiyAndAdminTools(_deps, AppService)
         ];
+
+        if (_deps.WindBotAdvisor is { } grant)
+            toolInstances.Add(new WindBotAdvisorTools(grant));
 
         _tools = DiscoverSdkTools(toolInstances);
         _toolsByName = _tools.ToDictionary(static t => t.Name, StringComparer.Ordinal);
@@ -207,7 +212,7 @@ public sealed class McpServerEngine
     private JsonObject HandleToolsList(JsonNode? idNode, ValidatedMcpToken caller)
     {
         List<Tool> visible = _tools
-            .Where(t => IsRoleAllowed(caller.McpRole, t.AllowedRoles))
+            .Where(t => t.Allows(caller))
             .Select(static t => t.SdkTool.ProtocolTool)
             .ToList();
 
@@ -225,7 +230,7 @@ public sealed class McpServerEngine
         if (string.IsNullOrWhiteSpace(toolName))
             return BuildJsonRpcError(idNode, -32602, "Missing tool 'name' in tools/call.");
 
-        if (!_toolsByName.TryGetValue(toolName, out RegisteredSdkTool? tool) || !IsRoleAllowed(caller.McpRole, tool.AllowedRoles))
+        if (!_toolsByName.TryGetValue(toolName, out RegisteredSdkTool? tool) || !tool.Allows(caller))
         {
             await _deps.Store.AppendAuditAsync(
                 "mcp_token",
@@ -244,6 +249,17 @@ public sealed class McpServerEngine
                 error = "permission_denied",
                 message = $"当前 MCP Token 角色 '{caller.McpRole}' 无权调用工具 '{toolName}'。"
             });
+        }
+
+        // 有独立授权范围的工具严格校验声明的参数，避免多余字段被 SDK 静默忽略。
+        if (tool.Scope != null)
+        {
+            var fields = tool.SdkTool.ProtocolTool.InputSchema.GetProperty("properties");
+            if (@params?["arguments"] is not JsonObject supplied
+                || supplied.Any(field => field.Value == null || !fields.TryGetProperty(field.Key, out _))
+                || (tool.SdkTool.ProtocolTool.InputSchema.TryGetProperty("required", out var required)
+                    && required.EnumerateArray().Any(name => !supplied.ContainsKey(name.GetString()!))))
+                return BuildToolCallResponse(idNode, true, new { error = "invalid_arguments" });
         }
 
         AIFunctionArguments aiArgs = [];
@@ -333,7 +349,7 @@ public sealed class McpServerEngine
                 });
 
                 AIFunction invoker = AIFunctionFactory.Create(method, target, aiOptions);
-                discovered.Add(new RegisteredSdkTool(sdkTool.ProtocolTool.Name, allowedRoles, sdkTool, invoker));
+                discovered.Add(new RegisteredSdkTool(sdkTool.ProtocolTool.Name, allowedRoles, sdkTool, invoker, target as IScopedMcpTools));
             }
         }
 
@@ -384,5 +400,10 @@ public sealed class McpServerEngine
         string Name,
         IReadOnlyList<string> AllowedRoles,
         McpServerTool SdkTool,
-        AIFunction Invoker);
+        AIFunction Invoker,
+        IScopedMcpTools? Scope)
+    {
+        public bool Allows(ValidatedMcpToken caller) =>
+            IsRoleAllowed(caller.McpRole, AllowedRoles) && (Scope?.Allows(caller) ?? true);
+    }
 }

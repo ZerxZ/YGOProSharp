@@ -13,4 +13,27 @@
 
 - 前台玩家门户端口（默认 `:7913/mcp`）：严格限制仅允许 `player` 与 `spectator` 角色令牌访问。
 - 后台管理控制端口（默认 `:7912/mcp`）：支持全角色令牌访问。
-- 同时兼容 `Authorization: Bearer <token>` 请求头、`?key=<token>` 查询参数（日志自动脱敏掩码）及 `YGOProSharp.Cli mcp` 本地 `stdio` 转发。
+- 请使用 `Authorization: Bearer <token>` 请求头或 `YGOProSharp.Cli mcp` 本地 `stdio` 转发。启用顾问后，这两个端口的所有 MCP 请求都要求请求头认证。请勿把凭证放进 URL。
+
+## WindBot 单局顾问
+
+顾问默认关闭。它只对指定的内置 Bot 生效，支持单挑和 Match 中首次匹配的一局。Tag、旁观、未确认席位和 `StrategyPreview` 预览不启用。服务端不调用模型，外部 MCP 客户端按需加载 [windbot-advisor](skills/windbot-advisor/SKILL.md)。构建 CLI 后，该文件也位于输出目录的 `skills/windbot-advisor/`。
+
+1. 先通过面板签发 `player` 令牌，建议只允许目标陪练房间。使用现有令牌记录的 GUID 配置 `BotAdvisorTokenId`。凭证原文只保存在外部 MCP 客户端。需要审批的令牌不能使用顾问。
+2. 选择完整房间名和大厅席位。席位 `0`、`1` 按入座位置计，不随先后手改变。以下示例为默认房间 0 号位的内置 Bot 开启顾问，`$advisorId` 是上一步的令牌记录 GUID。
+3. 在相同运营数据库配置下启动服务端。指定其他房间时可省略 `AddBot` 和 `BotDeck`，然后在目标房间召唤内置 Bot。召唤者不会自动获得顾问权限。
+
+```powershell
+dotnet run --project YGOProSharp.Cli -c Release -- server RootPath=. EnableWeb=true MultiRoom=true AddBot=true BotDeck=OldSchool EnableBotAdvisor=true BotAdvisorTokenId=$advisorId BotAdvisorRoom=default BotAdvisorSeat=0
+```
+
+每个 CLI 进程的这份授权只绑定首个匹配的 Bot 实例与一局对局。`player` 或 `admin` 角色还须匹配配置的令牌 ID 和令牌的房间白名单。即使是管理员也不能通过其他令牌读取或提交。未授权时两个工具均从列表隐藏，直接调用也会被拒绝。
+
+| MCP 工具 | 参数与返回 |
+|---|---|
+| `windbot_get_context` | 提供 `room`、`seat`。返回 `context`、`tactics`、`lifetimeSeconds`。局面只有双方 LP、手牌张数、场上数量、盖卡数量、表侧攻击与守备表示怪兽的最高相应数值、回合和阶段。没有卡号、玩家名、牌堆顺序或合法候选列表。 |
+| `windbot_submit_advice` | 提供 `room`、`seat`、`duelId`、`version` 和 `tactic`。使用最新 `context` 中的标识与版本。战术为 `summon_strongest`、`summon_over_opponent`、`direct_attack` 或 `battle_plan`。 |
+
+公开摘要改变、提交、消费、过期或重试都会更新版本。一次只保留一条建议，重复提交、未知战术、额外参数或旧版本都会被拒绝。建议从登记起最多有效 15 秒，本地策略优先。未匹配时仍按原规则行动。重试会清除待用建议，结束、换座、切换对局、重载局面和断线会关闭授权。外部客户端离线时 Bot 照常运行，已登记的建议仍按原时限处理。下一局需重新授权，C# 宿主可新建 [WindBotAdvisorGrant](WindBotAdvisorGrant.cs)。
+
+参见 [HTTP 权限与调用测试](../YGOProSharp.Tests/WindBotAdvisorMcpTests.cs)和[并发、时效与协议回放测试](../YGOProSharp.Tests/WindBotAdvisorTests.cs)。

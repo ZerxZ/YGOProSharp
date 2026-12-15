@@ -87,7 +87,7 @@ WindBot 已先行接入单机所需的服务实例隔离、只读局面、主阶
 |---|---|---|
 | 1. 补齐询问与回放 | Core、Server、WindBot、AgentBridge | 迁移位置询问。通过 [WindBotDirectClient](../YGOProSharp.WindBot/WindBotDirectClient.cs) 重放固定的席位收包，比较响应字节、重试和游标。覆盖重复效果、缺卡、强制选择、取消、截断和相邻消息。 |
 | 2. 隔离决策副作用 | WindBot | 用现有 `StrategyPreview` 回放连续检索与多段连锁，验证战术未消耗对局随机数或改变台词。已有测试覆盖原执行器调用次数、预选队列、协议响应与 Tag 隔离。 |
-| 3. 接入可复用战术与顾问 | WindBot、Cli、Mcp | 继续处理多只同时登场后的诱发顺序，逐步迁移已有卡组策略并扩展 Lua 和 ERS 示例。分别测试开关关闭、建议过期、断线、重复、跨房间和 2v2 权限。详见下节。 |
+| 3. 扩展可复用战术与顾问回放 | WindBot、Cli、Mcp | 继续处理多只同时登场后的诱发顺序，逐步迁移已有卡组策略并扩展 Lua 和 ERS 示例。保持既有开关、建议过期、断线、重复、跨房间和 2v2 隔离测试。详见下节。 |
 | 4. 分离房间和对局 | [Game](../YGOProSharp.Server/Core/Game.cs)、GameAnalyser | 先提取座位与阵营映射，再提取等待响应、超时和结算。房间独占座位，对局独占当前询问。用换先后手、换边、Tag 轮换、旁观、断线、投降和 Replay 验证。 |
 | 5. 收敛托管引擎规则 | EgoOcg | 以一次召唤为起点，拆分合法性、选择、区域变更和事件投影。Lua 与宿主走同一规则入口。固定卡库、脚本、种子和响应，逐步对照原生内核的候选、区域、LP 与事件。按 Classic、EDO、KCG 分开记录差异。 |
 | 6. 拆分资源与控制面 | Core、Web、Mcp、Persistence、Cli、web | 从 [DIY 包管理](../YGOProSharp.Core/DiyPackageManager.cs) 分出归档检查、工作副本编辑与发布。Web 和 MCP 复用一套操作，入口保留独立授权。验证失败发布保留旧资源、并发重载、权限和脱敏，再按功能拆前端编辑界面和 CLI 装配。 |
@@ -95,8 +95,8 @@ WindBot 已先行接入单机所需的服务实例隔离、只读局面、主阶
 ### WindBot 的两类扩展
 
 - **本地战术**。C#、Lua、ERS 使用受限只读视图提出候选与评分。现有 `WindBotPlayer` 按候选索引返回评分结果，独立使用时可不绑定对局。现有 `component` 和有副作用的 Executor 仍按旧顺序运行，禁止为评分反复试调用。需要后续选卡时，只在选中动作后设置一次。可从 `AI_OldSchool` 开始，使用 `AI_Yubel` 验证连续选择。
-- **外部 Agent Skill**。`SKILL.md` 交给外部 MCP 客户端加载。计划由 CLI 按 Bot 实例装配建议通道，默认关闭。拟提供 `windbot_get_context` 和 `windbot_submit_advice`，只接受受限的战术目标和已注册能力。首版只影响有效期内后续匹配的决策，对局线程不等待外部请求。服务端不持有模型密钥，不发起模型请求。
-- **权限与时效**。单独授权调用者、房间、对局和 Bot 席位，召唤 Bot 不自动取得查看权。只提供该席位可见信息，排除对手暗牌、非执子队友私有信息和牌堆顺序。未来若支持当前询问的建议，再绑定局面版本、询问编号、候选标识与截止时间。非法或过期建议丢弃。外部玩家使用自己的 AgentBridge 会话，WindBot 保留自己席位的唯一发包权。
+- **外部 Agent Skill**。外部 MCP 客户端加载 [SKILL.md](../YGOProSharp.Mcp/skills/windbot-advisor/SKILL.md)。[BotAdvisor](../YGOProSharp.WindBot/Decisions/BotAdvisor.cs) 从席位协议事件复制双方的公开汇总值，以原子替换维护版本和单条限时建议。主要阶段与战斗阶段在调用本地策略前获取建议快照。本地策略未命中时只在有效期内的匹配菜单消费一次建议，仍由 WindBot 校验并发包。整个对局过程无需等待外部客户端。
+- **权限与时效**。CLI 默认关闭顾问。开启后由 [WindBotAdvisorGrant](../YGOProSharp.Mcp/WindBotAdvisorGrant.cs) 限定令牌、房间、Bot 大厅席位和首个匹配的对局。`windbot_get_context` 仅返回公开摘要，`windbot_submit_advice` 校验对局标识、版本和战术名称。两种工具均无权读取房间内部状态或控制 AgentBridge 的玩家会话。重试清除建议，断线与换局使授权失效。Tag 不启用。详见[顾问配置与边界](../YGOProSharp.Mcp/README.md#windbot-单局顾问)。
 
 ### 切换和回退
 

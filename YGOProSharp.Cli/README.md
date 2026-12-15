@@ -58,6 +58,10 @@ dotnet run --project YGOProSharp.Cli/YGOProSharp.Cli.csproj -c Release -- windbo
 
 无子命令时 CLI 会输出简短错误并返回非零退出码，不再隐式启动服务端。
 
+## WindBot 外部顾问
+
+默认关闭。在 `server` 模式同时配置 `EnableBotAdvisor=true`、`BotAdvisorTokenId`（令牌记录 GUID）、`BotAdvisorRoom` 和 `BotAdvisorSeat`（0 或 1），并启用 Web 或 Portal。授权只绑定一局。开启后 MCP 客户端需使用请求头传递凭证。[配置示例、权限和外部 Skill](../YGOProSharp.Mcp/README.md#windbot-单局顾问)。
+
 ## 常用参数
 
 - `LogLevel=Trace|Debug|Information|Warning|Error|Critical`
