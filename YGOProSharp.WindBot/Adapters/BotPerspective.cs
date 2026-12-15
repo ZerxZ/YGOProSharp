@@ -20,6 +20,9 @@ internal sealed class BotPerspective(Duel duel, INamedCardRepository cards)
             SpellsAndTraps = [.. self.SpellZone.Where(card => card != null).Select(card => card.Id)],
             Graveyard = [.. self.Graveyard.Where(card => card is { Id: > 0 }).Select(card => card.Id)],
             OpponentSpellCount = opponent.SpellZone.Count(card => card != null),
+            OpponentSetSpellCount = opponent.SpellZone.Count(card => card?.IsFacedown() == true),
+            OpponentActiveSpells = [.. opponent.SpellZone
+                .Where(card => card is { Id: > 0 } && card.IsFaceup() && !card.IsDisabled()).Select(card => card.Id)],
             RemainingDeck = self.SnapshotDeckCounts(),
             Chain = chain,
             Selection = selection
@@ -28,7 +31,7 @@ internal sealed class BotPerspective(Duel duel, INamedCardRepository cards)
 
     private static ImmutableArray<BotMonster> Monsters(ClientField field) =>
         [.. field.MonsterZone.Where(card => card != null).Select(card => card.IsFaceup()
-            ? new BotMonster(card.Id, card.Attack, card.Defense, (CardPosition)card.Position)
+            ? new BotMonster(card.Id, card.Attack, card.Defense, (CardPosition)card.Position) { IsDisabled = card.IsDisabled() }
             : new BotMonster(null, null, null, (CardPosition)card.Position))];
 
     internal static BotAction Describe(ClientCard card, BotActionKind kind, int? description = null)
@@ -41,6 +44,8 @@ internal sealed class BotPerspective(Duel duel, INamedCardRepository cards)
         return new(kind, card.Id, attack, description, kind == BotActionKind.Attack && card.CanDirectAttack)
         {
             Location = card.Location,
+            MonsterSlot = kind is BotActionKind.Activate or BotActionKind.Chain
+                && card.Controller == 0 && card.Location == CardLocation.MonsterZone ? card.Sequence : null,
             IsOpponent = card.Controller != 0
         };
     }
@@ -53,7 +58,8 @@ internal sealed class BotPerspective(Duel duel, INamedCardRepository cards)
         bool visible = effect.Location != CardLocation.Deck && (side == 0 || effect.Location == CardLocation.Grave
             || faceUp && effect.Location is CardLocation.MonsterZone or CardLocation.SpellZone or CardLocation.Removed);
         return PromptCard(BotActionKind.Chain, side, effect.Location, effect.Code, visible, card, effect.Description)
-            with { IsForced = effect.Forced };
+            with { IsForced = effect.Forced, MonsterSlot = side == 0 && effect.Location == CardLocation.MonsterZone
+                ? effect.Sequence : null };
     }
 
     internal BotAction SelectCard(ClassicCardCandidate entry)

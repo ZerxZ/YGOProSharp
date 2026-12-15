@@ -7,25 +7,44 @@ internal sealed class StrategyEvaluator(WindBotPlayer player, Action<BotSuggesti
 {
     internal EffectPlanTracker EffectPlans { get; } = new();
 
-    internal int? Decide(BotObservation board, BotAction[] actions, BotContinuation continuation = null)
+    internal BotDecision? Decide(BotObservation board, BotAction[] actions,
+        BotContinuation continuation = null, SummonTracker.Trigger trigger = null)
     {
         try
         {
-            if (player.Decide(board, actions, continuation) is not { } choice)
+            var decision = trigger == null ? player.Decide(board, actions, continuation)
+                : player.DecideTrigger(board, actions, trigger.Plan, trigger.Slot);
+            if (decision is not { } choice)
                 return null;
             if (preview == null)
             {
                 if (choice.Effect != null)
-                    EffectPlans.Propose(choice.Effect);
-                return choice.ActionIndex;
+                    EffectPlans.Propose(choice.Effect, actions[choice.ActionIndex].MonsterSlot);
+                return choice;
             }
-            preview(new(board, [actions[choice.ActionIndex]]) { Search = choice.Search, Effect = choice.Effect });
+            preview(new(board, [actions[choice.ActionIndex]])
+                { Search = choice.Search, Effect = choice.Effect, Summon = choice.Summon });
         }
         catch (Exception ex)
         {
             ReportError(ex);
         }
         return null;
+    }
+
+    // 单条必发可能跳过询问。只准备它的选卡，不重复调用连锁评分。
+    internal void BindAutomatic(BotObservation board, SummonTracker.Trigger trigger)
+    {
+        try
+        {
+            var plan = trigger.Plan.Trigger;
+            if (preview == null && plan.Prepare(board, plan.Description) is { } intent)
+                EffectPlans.Propose(intent, trigger.Slot);
+        }
+        catch (Exception ex)
+        {
+            ReportError(ex);
+        }
     }
 
     internal bool? DecideOptional(BotObservation board, BotEffectIntent intent, int description)

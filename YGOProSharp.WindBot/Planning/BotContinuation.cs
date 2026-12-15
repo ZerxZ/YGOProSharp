@@ -3,6 +3,13 @@ using YGOProSharp.Abstractions.Ocg.Enums;
 
 namespace WindBot;
 
+internal sealed record BotFollowUps
+{
+    internal ImmutableArray<BotEffectPlan> Effects { get; init; } = [];
+    internal ImmutableArray<BotSummonPlan> Summons { get; init; } = [];
+    internal bool IsEmpty => Effects.IsEmpty && Summons.IsEmpty;
+}
+
 /// <summary>保留本次选卡应带来的己方增量，不保存候选列表、牌堆顺序或旧动作下标。</summary>
 public sealed class BotContinuation
 {
@@ -10,10 +17,10 @@ public sealed class BotContinuation
     private readonly DuelPhase _phase;
     private readonly bool _toHand;
     private readonly Dictionary<int, int> _expected = new();
-    private readonly ImmutableArray<BotEffectPlan> _plans;
+    private readonly BotFollowUps _plans;
 
     internal BotContinuation(BotObservation board, CardLocation from, ReadOnlySpan<BotAction> cards,
-        ImmutableArray<int> selected, ImmutableArray<BotEffectPlan> plans)
+        ImmutableArray<int> selected, BotFollowUps plans)
     {
         _turn = board.Turn;
         _phase = board.Phase;
@@ -37,8 +44,8 @@ public sealed class BotContinuation
             && _expected.All(item => Count(board, item.Key) >= item.Value);
     }
 
-    internal ImmutableArray<BotEffectPlan> AvailablePlans(BotObservation board) =>
-        IsSatisfied(board) ? _plans : [];
+    internal BotFollowUps AvailablePlans(BotObservation board) =>
+        IsSatisfied(board) ? _plans : null;
 
     private int Count(BotObservation board, int code) => _toHand
         ? board.Hand.Count(id => id == code)

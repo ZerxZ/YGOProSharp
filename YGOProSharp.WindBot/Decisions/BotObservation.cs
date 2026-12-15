@@ -13,6 +13,9 @@ public sealed record BotObservation(
     public ImmutableArray<int> SpellsAndTraps { get; init; } = [];
     public ImmutableArray<int> Graveyard { get; init; } = [];
     public int OpponentSpellCount { get; init; }
+    public int OpponentSetSpellCount { get; init; }
+    /// <summary>仅包含对方表侧且未被标为无效的魔陷。盖卡只计数。</summary>
+    public ImmutableArray<int> OpponentActiveSpells { get; init; } = [];
 
     /// <summary>仅己方的无序剩余张数。追踪不可靠时为空。</summary>
     public ImmutableDictionary<int, int> RemainingDeck { get; init; } = ImmutableDictionary<int, int>.Empty;
@@ -21,7 +24,11 @@ public sealed record BotObservation(
     public BotCardSelection? Selection { get; init; }
 }
 
-public readonly record struct BotChainWindow(int Timing, bool CanPass, int ChainLength, bool? LastByOpponent);
+public readonly record struct BotChainWindow(int Timing, bool CanPass, int ChainLength, bool? LastByOpponent)
+{
+    /// <summary>单个诱发效果的是否发动询问。Classic 的通用提示 221 并非实际效果编号。</summary>
+    public bool IsEffectQuestion { get; init; }
+}
 
 /// <summary>逐步选择时 Min、Max 表示整体要求。本次只能选一张或显式结束。</summary>
 public readonly record struct BotCardSelection(int Hint, int Min, int Max, bool CanCancel = false,
@@ -32,7 +39,10 @@ public readonly record struct BotCardSelection(int Hint, int Min, int Max, bool 
 }
 
 /// <summary>里侧怪兽保留占位，未知的卡号和数值为 null。</summary>
-public readonly record struct BotMonster(int? Code, int? Attack, int? Defense, CardPosition Position);
+public readonly record struct BotMonster(int? Code, int? Attack, int? Defense, CardPosition Position)
+{
+    public bool IsDisabled { get; init; }
+}
 
 public enum BotActionKind
 {
@@ -48,6 +58,8 @@ public readonly record struct BotAction(
     int? Description = null, bool CanDirectAttack = false)
 {
     public bool IsForced { get; init; }
+    /// <summary>仅用于区分己方怪兽区发动或连锁候选的不同副本。</summary>
+    public int? MonsterSlot { get; init; }
     public CardLocation? Location { get; init; }
     public bool? IsOpponent { get; init; }
 }
@@ -57,10 +69,12 @@ public sealed record BotSuggestion(BotObservation Board, ImmutableArray<BotActio
 {
     public BotSearchIntent Search { get; init; }
     public BotEffectIntent Effect { get; init; }
+    public BotSummonPlan Summon { get; init; }
 }
 
 public readonly record struct BotDecision(int ActionIndex, int Score)
 {
     public BotSearchIntent Search { get; init; }
     public BotEffectIntent Effect { get; init; }
+    public BotSummonPlan Summon { get; init; }
 }

@@ -614,7 +614,7 @@ namespace WindBot.Game
 
         private void OnRetry(BinaryReader packet)
         {
-            _ai.EffectPlans?.Reset();
+            _ai.ResetPlans();
             _consecutiveRetryCount++;
             Logger.WriteErrorLine(
                 $"Got MSG_RETRY (#{_consecutiveRetryCount}/{MaxRetriesPerPrompt}). LastPrompt={_lastPromptMessage}, LastMessage={_lastMessage}, Context=[{Game.GetLogContext()}]");
@@ -1151,6 +1151,7 @@ namespace WindBot.Game
             ValidateBotDeckCount();
             if (previousControler == 0 && currentControler == 0)
                 _ai.EffectPlans?.OnOwnMove(cardId, (CardLocation)previousLocation, (CardLocation)currentLocation, currentSequence);
+            _ai.Summons?.Moved(card, previousControler, (CardLocation)previousMoveLocation);
             _ai.OnMove(card, previousControler, previousMoveLocation, currentControler, currentMoveLocation);
         }
 
@@ -1285,9 +1286,12 @@ namespace WindBot.Game
             _duel.CurrentChain.Add(card);
             _duel.CurrentChainInfo.Add(new ChainInfo(card, cc, desc));
             if (link == _duel.CurrentChain.Count)
+            {
+                _ai.BindSummonTrigger(cc, cardId, triggerLocation, triggerSlot, desc);
                 _ai.EffectPlans?.Confirm(link, cc, cardId, triggerLocation, triggerSlot, desc);
+            }
             else
-                _ai.EffectPlans?.Reset();
+                _ai.ResetPlans();
             _duel.LastChainPlayer = cc;
 
         }
@@ -1296,6 +1300,7 @@ namespace WindBot.Game
         {
             int chainIndex = packet.ReadByte();
             _duel.SolvingChainIndex = chainIndex;
+            _ai.Summons?.Reset();
             _ai.EffectPlans?.Resolve(chainIndex);
         }
 
@@ -2007,6 +2012,7 @@ namespace WindBot.Game
             RegisterFallbackInt(0);
             RegisterFallbackInt(1);
 
+            int promptDescription = desc;
             if (desc == 0 || desc == 221)
             {
                 // 0: phase trigger effect
@@ -2025,8 +2031,8 @@ namespace WindBot.Game
             if (card.Id == 0)
                 card.SetId(cardId);
 
-            int reply = _ai.OnSelectEffectYn(card, desc) ? 1 : 0;
-            SendResponseInt(reply);
+            bool reply = _ai.SelectTriggerWithSkills(card, cardId, promptDescription) ?? _ai.OnSelectEffectYn(card, desc);
+            SendResponseInt(reply ? 1 : 0);
         }
 
         private void OnSelectIdleCmd(BinaryReader packet)
@@ -2700,6 +2706,7 @@ namespace WindBot.Game
 
         private void OnFlipSummoning(BinaryReader packet)
         {
+            _ai.Summons?.Reset();
             InternalOnSummoning(packet);
         }
 
@@ -2715,10 +2722,12 @@ namespace WindBot.Game
             if (card != null)
                 _duel.SummoningCards.Add(card);
             _duel.LastSummonPlayer = currentControler;
+            _ai.Summons?.Announced(BotActionKind.Summon, card, code);
         }
 
         private void OnSummoned(BinaryReader packet)
         {
+            _ai.Summons?.Completed(BotActionKind.Summon);
             foreach (ClientCard card in _duel.SummoningCards)
             {
                 if (card != null)
@@ -2742,11 +2751,13 @@ namespace WindBot.Game
             if (card != null)
                 _duel.SummoningCards.Add(card);
             _duel.LastSummonPlayer = currentControler;
+            _ai.Summons?.Announced(BotActionKind.SpecialSummon, card, code);
             _ai.OnSpSummoning();
         }
 
         private void OnSpSummoned(BinaryReader packet)
         {
+            _ai.Summons?.Completed(BotActionKind.SpecialSummon);
             foreach (ClientCard card in _duel.SummoningCards)
             {
                 if (card == null)

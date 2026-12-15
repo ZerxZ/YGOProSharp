@@ -127,7 +127,7 @@ var plan = new BotEffectPlan(98501012, CardLocation.Hand, description: 123, scor
 var strategy = new WindBotPlayer(BotSkills.DirectAttack).WithEffectPlans(plan);
 ```
 
-[BotEffectPlan](Planning/BotEffectPlan.cs) 支持己方主要阶段从手牌或魔陷区主动发动。以下三步可按需省略，至少保留一步。每一步只接管己方的普通选卡。默认选一张，提示和区域必须匹配。
+[BotEffectPlan](Planning/BotEffectPlan.cs) 支持己方主要阶段从手牌、魔陷区或表侧怪兽区主动发动。场上发动需要指定效果描述。以下三步可按需省略，至少保留一步。每一步只接管己方的普通选卡。默认选一张，提示和区域必须匹配。
 
 | 顺序 | 步骤 | 选卡提示 |
 |---|---|---|
@@ -171,13 +171,39 @@ var strategy = new WindBotPlayer().WithEffectPlans(opener);
 
 参见[单卡检索](../YGOProSharp.Tests/WindBotSearchTests.cs)、[连续选卡](../YGOProSharp.Tests/WindBotEffectPlanTests.cs)、[多选组合](../YGOProSharp.Tests/WindBotMultiSelectionTests.cs)、[可选效果](../YGOProSharp.Tests/WindBotOptionalEffectTests.cs)、[跨效果展开](../YGOProSharp.Tests/WindBotContinuationTests.cs)和[双引擎单机测试](../YGOProSharp.Tests/SinglePlayerTests.cs)。
 
+### 召唤和诱发效果
+
+[BotSummonPlan](Planning/BotSummonPlan.cs) 只从本次主要阶段菜单选择合法动作。用 `WithSummonPlans` 注册常规召唤，或用 `ThenSummon` 限定为检索或苏生成功后的下一次行动。下例使用[双内核单机测试](../YGOProSharp.Tests/SinglePlayerTests.cs)的卡号与效果描述。
+
+```csharp
+var trigger = new BotEffectPlan(98501016, CardLocation.MonsterZone, 456, 70,
+    BotEffectStep.Search(1002));
+var summon = new BotSummonPlan(98501016, 80, trigger)
+{
+    AcceptGenericPrompt = true,
+    Risk = new BotInterruptionRisk(handPenalty: 5, setPenalty: 10)
+};
+var opener = new BotSearchPlan(98501015, 100, 98501016).ThenSummon(summon);
+var player = new WindBotPlayer().WithEffectPlans(opener);
+```
+
+- **召唤方式**默认为从手牌通常召唤。规则特殊召唤指定 `kind: BotActionKind.SpecialSummon` 和 `from`，支持手牌、墓地和额外卡组。素材、解放和格位仍沿用原有询问逻辑。计划只跟踪一只怪兽。
+- **确认诱发**客户端核对选中的副本、移动、召唤宣言与成功消息。选发效果与普通连锁战术一起评分，允许放弃时可用更高分的 `PassChain` 拒绝。必发效果直接入链时自动核对来源并准备选卡。其他必发效果可以先入链。重试、召唤失败、怪兽离场或进入连锁结算都会清空尚未使用的召唤记录。
+- **通用询问**原生 Classic 可能只发 `MSG_SELECT_EFFECTYN` 的通用提示 221。默认交给原卡组执行器。确认该卡在召唤时只有预期的可选效果后，才设置 `AcceptGenericPrompt = true`。此时确认发动早于真实编号可见的时点，入链时再核对卡号、格位和效果编号。若不匹配，停止后续选卡，已发送的确认无法撤销。
+- **独立 C# 调用**召唤候选填写 `Location` 和 `IsOpponent = false`。宿主保留 `decision.Summon` 并确认该副本成功上场后，调用 `player.DecideTrigger(board, actions, decision.Summon, slot)`。设置 `board.Chain`，己方怪兽区的 `Chain` 候选填写 `MonsterSlot`。单个是否发动询问设置 `IsEffectQuestion = true`，只有可放弃时提供 `PassChain`。宿主核对入链来源后按 `decision.Effect` 处理选卡。详见[独立调用](../YGOProSharp.Tests/WindBotSummonPlanTests.cs)和[协议回放](../YGOProSharp.Tests/WindBotSummonTriggerTests.cs)。
+- **尤贝尔**用 `YubelStrategy.Create().WithSummonPlans(YubelStrategy.DarkBeckoningBeast(description))` 单独启用「暗黑之招来神」。传入本地脚本的效果描述，召唤成功后优先寻找解门，其次寻找混沌之召唤神。原有默认策略保持不变。
+
+### 根据公开信息调整优先级
+
+检索、效果和召唤计划可单独设置 [Risk](Planning/BotInterruptionRisk.cs)，默认不扣分。比如 `new BotInterruptionRisk(5, 10, 30, 1002, 1003)` 在对方有手牌时扣 5 分，有盖放魔陷时扣 10 分，有表侧且未被标为无效的 1002 或 1003 时再扣 30 分。每类最多扣一次，扣分后照常与其他合法动作比较。分数由策略作者指定，不代表对方能干扰的概率。里侧怪兽和盖卡的卡号不会用于匹配。
+
 ### Lua 和 ERS
 
 Lua 和 ERS 战术通过 `LuaBotSkill` 使用宿主注入的沙箱。每个实例拥有独立脚本上下文。只传基础值，脚本以全局函数或模块表形式提供以下任一评分函数，返回整数或 `nil`。以 `.ers` 结尾的文件由支持 `IEraDeckCompiler` 的运行时先编译。示例中的 `runtime` 是宿主提供的 `ILuaRuntime`。
 
 ```csharp
 using var skill = new LuaBotSkill(runtime, """
-    function score(kind, code, attack, direct, description, lp, opponentLp, turn, phase, enemyCount)
+    function score(kind, code, attack, direct, description, lp, opponentLp, turn, phase, enemyCount, opponentHandCount, opponentSetSpellCount)
         if kind == "Summon" and attack then return attack end
         return nil
     end
@@ -194,7 +220,7 @@ using var skill = new LuaBotSkill(runtime, """
 var strategy = new WindBotPlayer(skill.Score, BotSkills.DirectAttack).WithEffectPlans(pair);
 ```
 
-连锁、选卡和计划中的是否询问优先调用各自的专用函数。`score_yesno` 接收发动卡号和当前问题编号，手牌和墓地只传己方张数。缺少专用函数时使用 `score`。专用函数返回 `nil` 即放弃，保证每个候选只调用一次脚本。隐藏的卡号、攻击力和效果描述均为 `nil`。
+通用 `score` 在末尾追加对方手牌张数和盖放魔陷张数，已有脚本可以忽略。连锁、选卡和计划中的是否询问优先调用各自的专用函数。`score_yesno` 接收发动卡号和当前问题编号，手牌和墓地只传己方张数。缺少专用函数时使用 `score`。专用函数返回 `nil` 即放弃，保证每个候选只调用一次脚本。隐藏的卡号、攻击力和效果描述均为 `nil`。
 
 每个 `WindBotService` 独立持有卡库、语言、卡组与对话注册表。用 `service.GetAvailableDeckNames()` 查询实例目录。旧静态入口保留默认配置，旧卡组的静态查询只在当前客户端的同步调用期间切换上下文。新扩展应显式接收需要的数据。不要在后台任务中依赖这项兼容行为。
 

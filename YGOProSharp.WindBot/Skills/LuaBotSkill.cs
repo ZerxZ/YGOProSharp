@@ -63,7 +63,8 @@ public sealed class LuaBotSkill : IDisposable
                 action.Location?.ToString(), action.IsOpponent, action.Attack);
         else
             value = _score?.Call(kind, action.CardCode, action.Attack, action.CanDirectAttack, action.Description,
-                board.LifePoints, board.OpponentLifePoints, board.Turn, board.Phase.ToString(), board.OpponentMonsters.Length);
+                board.LifePoints, board.OpponentLifePoints, board.Turn, board.Phase.ToString(), board.OpponentMonsters.Length,
+                board.OpponentHandCount, board.OpponentSetSpellCount);
 
         return value switch
         {

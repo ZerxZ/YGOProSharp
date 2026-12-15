@@ -11,6 +11,7 @@ public sealed class BotSearchPlan
     public ImmutableArray<int> Targets { get; }
     public int? Description { get; init; }
     public Func<BotObservation, bool> CanStart { get; init; }
+    public BotInterruptionRisk Risk { get; init; }
 
     public BotSearchPlan(int sourceCode, int score, params int[] targets)
     {
@@ -23,10 +24,13 @@ public sealed class BotSearchPlan
     /// <summary>将检索与下一次主要阶段可发动的效果组合为新计划。</summary>
     public BotEffectPlan Then(params BotEffectPlan[] plans) => AsEffectPlan().Then(plans);
 
+    public BotEffectPlan ThenSummon(params BotSummonPlan[] plans) => AsEffectPlan().ThenSummon(plans);
+
     internal BotEffectPlan AsEffectPlan() =>
         new(SourceCode, CardLocation.Hand, Description, Score, BotEffectStep.FromSearch(Targets))
         {
-            CanStart = CanStart
+            CanStart = CanStart,
+            Risk = Risk
         };
 }
 

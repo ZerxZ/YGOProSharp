@@ -3,7 +3,7 @@ using YGOProSharp.Abstractions.Ocg.Enums;
 
 namespace WindBot;
 
-/// <summary>主要阶段的一次主动发动。可依次指定弃牌、取对象、结算选卡，每种最多一步。</summary>
+/// <summary>主要阶段的主动发动或召唤成功后的诱发效果。可依次指定弃牌、取对象、结算选卡，每种最多一步。</summary>
 public sealed class BotEffectPlan
 {
     public int SourceCode { get; }
@@ -12,16 +12,17 @@ public sealed class BotEffectPlan
     public int Score { get; }
     public ImmutableArray<BotEffectStep> Steps { get; }
     public Func<BotObservation, bool> CanStart { get; init; }
-    private ImmutableArray<BotEffectPlan> FollowUps { get; init; } = [];
+    public BotInterruptionRisk Risk { get; init; }
+    private BotFollowUps FollowUps { get; init; } = new();
 
     public BotEffectPlan(int sourceCode, CardLocation sourceLocation, int? description, int score,
         params BotEffectStep[] steps)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sourceCode);
-        if (sourceLocation is not (CardLocation.Hand or CardLocation.SpellZone))
+        if (sourceLocation is not (CardLocation.Hand or CardLocation.SpellZone or CardLocation.MonsterZone))
             throw new ArgumentOutOfRangeException(nameof(sourceLocation));
-        if (sourceLocation == CardLocation.SpellZone && description == null)
-            throw new ArgumentException("魔陷区发动必须指定效果描述。", nameof(description));
+        if (sourceLocation != CardLocation.Hand && description == null)
+            throw new ArgumentException("场上发动必须指定效果描述。", nameof(description));
         ArgumentNullException.ThrowIfNull(steps);
         if (steps.Length == 0 || steps.Any(step => step == null))
             throw new ArgumentException("效果步骤不能为空。", nameof(steps));
@@ -44,19 +45,37 @@ public sealed class BotEffectPlan
         ArgumentNullException.ThrowIfNull(plans);
         if (plans.Length == 0 || plans.Any(plan => plan == null))
             throw new ArgumentException("至少需要一个有效的后续效果。", nameof(plans));
+        return WithFollowUps(FollowUps with { Effects = FollowUps.Effects.AddRange(plans) });
+    }
+
+    /// <summary>检索或苏生后，仅在下一次自由行动考虑这些召唤。</summary>
+    public BotEffectPlan ThenSummon(params BotSummonPlan[] plans)
+    {
+        ArgumentNullException.ThrowIfNull(plans);
+        if (plans.Length == 0 || plans.Any(plan => plan == null))
+            throw new ArgumentException("至少需要一个有效的召唤计划。", nameof(plans));
+        return WithFollowUps(FollowUps with { Summons = FollowUps.Summons.AddRange(plans) });
+    }
+
+    private BotEffectPlan WithFollowUps(BotFollowUps next)
+    {
         if (Steps[^1].Timing != BotEffectTiming.Resolution)
             throw new InvalidOperationException("后续效果需要可确认的检索或苏生结果。");
 
         return new BotEffectPlan(SourceCode, SourceLocation, Description, Score, [.. Steps])
         {
             CanStart = CanStart,
-            FollowUps = FollowUps.AddRange(plans)
+            Risk = Risk,
+            FollowUps = next
         };
     }
 
-    internal BotEffectIntent Propose(BotObservation board, BotAction action)
+    internal BotEffectIntent Propose(BotObservation board, BotAction action) =>
+        Matches(board, action) ? Prepare(board, action.Description) : null;
+
+    internal BotEffectIntent Prepare(BotObservation board, int? description)
     {
-        if (!Matches(board, action) || CanStart?.Invoke(board) == false)
+        if (CanStart?.Invoke(board) == false)
             return null;
 
         var result = ImmutableArray.CreateBuilder<BotEffectStep>(Steps.Length);
@@ -70,7 +89,7 @@ public sealed class BotEffectPlan
                 return null;
             result.Add(prepared);
         }
-        return new(SourceCode, SourceLocation, action.Description, result.MoveToImmutable()) { FollowUps = FollowUps };
+        return new(SourceCode, SourceLocation, description, result.MoveToImmutable()) { FollowUps = FollowUps };
     }
 
     private BotEffectStep PrepareDiscard(BotObservation board, BotEffectStep step, out List<int> costs)
@@ -103,11 +122,16 @@ public sealed class BotEffectPlan
 
     private bool Matches(BotObservation board, BotAction action)
     {
-        var zone = SourceLocation == CardLocation.Hand ? board.Hand : board.SpellsAndTraps;
-        return board.IsMyTurn && board.Phase is DuelPhase.Main1 or DuelPhase.Main2
+        return board.Chain == null && board.Selection == null && board.IsMyTurn && board.Phase is DuelPhase.Main1 or DuelPhase.Main2
             && action is { Kind: BotActionKind.Activate, IsOpponent: false }
             && action.CardCode == SourceCode && action.Location == SourceLocation
-            && (!Description.HasValue || Description == action.Description) && zone.Contains(SourceCode);
+            && (!Description.HasValue || Description == action.Description)
+            && SourceLocation switch
+            {
+                CardLocation.Hand => board.Hand.Contains(SourceCode),
+                CardLocation.SpellZone => board.SpellsAndTraps.Contains(SourceCode),
+                _ => board.Monsters.Any(m => m.Code == SourceCode && (m.Position & CardPosition.FaceUp) != 0)
+            };
     }
 }
 
@@ -115,7 +139,7 @@ public sealed class BotEffectPlan
 public sealed record BotEffectIntent(int SourceCode, CardLocation SourceLocation, int? Description,
     ImmutableArray<BotEffectStep> Steps)
 {
-    internal ImmutableArray<BotEffectPlan> FollowUps { get; init; } = [];
+    internal BotFollowUps FollowUps { get; init; } = new();
 
     /// <summary>仅在结算选卡时调用。后续计划须等本环正常结算且连锁结束后，交给下一次主要阶段行动。</summary>
     public ImmutableArray<int>? PickResolution(BotObservation board, ReadOnlySpan<BotAction> cards,

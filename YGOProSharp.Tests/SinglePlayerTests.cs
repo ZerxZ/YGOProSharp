@@ -283,6 +283,65 @@ public sealed class SinglePlayerTests
         Assert.True(completed, string.Join(" / ", duel.View.RecentEvents));
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void SearchThenSummonResolvesTheMonsterTrigger(bool managed, bool forced)
+    {
+        const int spell = 98501015, starter = 98501016, target = 1002;
+        const int effectMonster = (int)(CardType.Monster | CardType.Effect);
+        using IOcgRuntime runtime = managed ? new EgoOcgRuntime() : new NativeOcgRuntime();
+        var cards = TestRepository(TestCard(1001, Monster), TestCard(target, Monster),
+            TestCard(spell, (int)CardType.Spell), TestCard(starter, effectMonster));
+        var names = TestNamedRepository(TestNamedCard(1001, Monster), TestNamedCard(target, Monster),
+            TestNamedCard(spell, (int)CardType.Spell), TestNamedCard(starter, effectMonster));
+        var scripts = new InMemoryScriptProvider();
+        foreach (var name in new[] { "constant.lua", "utility.lua", "procedure.lua" })
+            scripts.RegisterText(name, "-- stub");
+        foreach (int code in new[] { spell, starter })
+            scripts.RegisterText($"c{code}.lua", $$"""
+                function c{{code}}.initial_effect(c)
+                    local e = Effect.CreateEffect(c)
+                    e:SetType({{(code == spell ? 0x10 : forced ? 0x201 : 0x81)}})
+                    e:SetCode({{(code == spell ? 1002 : 1100)}})
+                    e:SetDescription({{(code == spell ? 123 : 456)}})
+                    e:SetOperation(function(e, tp)
+                        Duel.Hint(3, tp, 506)
+                        local cards = Duel.SelectMatchingCard(tp, nil, tp, 1, 0, 1, 1, nil)
+                        Duel.SendtoHand(cards, tp, 0x40)
+                    end)
+                    c:RegisterEffect(e)
+                end
+                """);
+        runtime.Initialize(new OcgRuntimeOptions(".", "script", "cards.cdb", new RepositoryCardDataProvider(cards), scripts));
+
+        bool completed = false;
+        int fallbackSelections = 0;
+        var trigger = new BotEffectPlan(starter, CardLocation.MonsterZone, 456, 70, BotEffectStep.Search(target));
+        var summon = new BotSummonPlan(starter, 80, trigger) { AcceptGenericPrompt = true };
+        var opener = new BotSearchPlan(spell, 100, starter).ThenSummon(summon);
+        var bot = Opponent(new WindBotPlayer((board, action) =>
+        {
+            completed |= board.Monsters.Any(m => m.Code == starter) && board.Hand.Contains(target);
+            if (action.Kind == BotActionKind.SelectCard)
+                fallbackSelections++;
+            return action.Kind is BotActionKind.EndPhase or BotActionKind.PassChain ? 1 : null;
+        }).WithEffectPlans(opener));
+        int[] main = Deck.Main.ToArray();
+        main[0] = spell;
+        main[10] = starter;
+        main[20] = target;
+        bot.DeckData = Deck with { Main = main };
+        using var duel = LocalDuel.Create(new LocalDuelResources(runtime.DuelFactory, cards, names),
+            new GameOptions { NoCheckDeck = true, NoShuffleDeck = true });
+        duel.Start(Deck, bot);
+        PlayFirstTurns(duel, () => completed);
+        Assert.True(completed, string.Join(" / ", duel.View.RecentEvents));
+        Assert.Equal(0, fallbackSelections);
+    }
+
     private static void PlayFirstTurns(LocalDuel duel, Func<bool> completed)
     {
         for (int i = 0; i < 300 && !duel.IsEnded && !completed() && duel.View.TurnCount < 3; ++i)

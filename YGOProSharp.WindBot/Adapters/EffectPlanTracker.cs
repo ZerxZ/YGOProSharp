@@ -3,7 +3,7 @@ using YGOProSharp.Abstractions.Ocg.Enums;
 
 namespace WindBot.Game;
 
-/// <summary>仅跟踪本客户端从自由行动窗口发起的一个效果。对方连锁期间暂停，不借用其他环的选卡。</summary>
+/// <summary>仅跟踪本客户端选中的一个主动或诱发效果。对方连锁期间暂停，不借用其他环的选卡。</summary>
 internal sealed class EffectPlanTracker
 {
     private enum Stage { Pending, Activating, Waiting, AwaitingAnswer, Resolving, Selected, Solved, Ready }
@@ -14,13 +14,15 @@ internal sealed class EffectPlanTracker
     private CardLocation _resultSource;
     private Stage _stage;
     private int? _placedSlot;
+    private int? _monsterSlot;
     private int _link;
     private int _next;
 
-    internal void Propose(BotEffectIntent intent)
+    internal void Propose(BotEffectIntent intent, int? monsterSlot = null)
     {
         Reset();
         _intent = intent;
+        _monsterSlot = monsterSlot;
     }
 
     internal void OnOwnMove(int code, CardLocation from, CardLocation to, int slot)
@@ -49,6 +51,7 @@ internal sealed class EffectPlanTracker
         }
         bool placed = location == CardLocation.SpellZone && slot == _placedSlot;
         if (link <= 0 || player != 0 || _intent.SourceCode != code || (!placed && _intent.SourceLocation != location)
+            || _monsterSlot.HasValue && _monsterSlot != slot
             || _intent.Description.HasValue && _intent.Description != description)
         {
             Reset();
@@ -174,6 +177,7 @@ internal sealed class EffectPlanTracker
         _pendingMoves = null;
         _stage = Stage.Pending;
         _placedSlot = null;
+        _monsterSlot = null;
         _link = 0;
         _next = 0;
     }

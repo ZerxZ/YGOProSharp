@@ -11,10 +11,13 @@ public sealed class WindBotPlayer
     private readonly BotSkill[] _skills;
     private readonly ImmutableArray<BotEffectPlan> _plans = [];
 
-    private WindBotPlayer(BotSkill[] skills, ImmutableArray<BotEffectPlan> plans)
+    private readonly ImmutableArray<BotSummonPlan> _summons = [];
+
+    private WindBotPlayer(BotSkill[] skills, ImmutableArray<BotEffectPlan> plans, ImmutableArray<BotSummonPlan> summons)
     {
         _skills = skills;
         _plans = plans;
+        _summons = summons;
     }
 
     /// <summary>创建新策略。只共享无状态配置，计划进度由各自对局保存。</summary>
@@ -23,7 +26,7 @@ public sealed class WindBotPlayer
         ArgumentNullException.ThrowIfNull(plans);
         if (plans.Any(plan => plan == null))
             throw new ArgumentException("检索计划不能为空。", nameof(plans));
-        return new(_skills, _plans.AddRange(plans.Select(plan => plan.AsEffectPlan())));
+        return new(_skills, _plans.AddRange(plans.Select(plan => plan.AsEffectPlan())), _summons);
     }
 
     /// <summary>按注册顺序加入可复用的多步效果。原策略保持不变。</summary>
@@ -32,7 +35,16 @@ public sealed class WindBotPlayer
         ArgumentNullException.ThrowIfNull(plans);
         if (plans.Any(plan => plan == null))
             throw new ArgumentException("效果计划不能为空。", nameof(plans));
-        return new(_skills, _plans.AddRange(plans));
+        return new(_skills, _plans.AddRange(plans), _summons);
+    }
+
+    /// <summary>注册可重复参与主要阶段评分的召唤计划。</summary>
+    public WindBotPlayer WithSummonPlans(params BotSummonPlan[] plans)
+    {
+        ArgumentNullException.ThrowIfNull(plans);
+        if (plans.Any(plan => plan == null))
+            throw new ArgumentException("召唤计划不能为空。", nameof(plans));
+        return new(_skills, _plans, _summons.AddRange(plans));
     }
 
     public WindBotPlayer(params BotSkill[] skills)
@@ -48,13 +60,34 @@ public sealed class WindBotPlayer
         Decide(board, candidates, null);
 
     /// <summary>仅在本次自由行动加入已满足的后续效果。所有动作重新评分，不缓存旧局面的选择。</summary>
-    public BotDecision? Decide(BotObservation board, ReadOnlySpan<BotAction> candidates, BotContinuation continuation)
+    public BotDecision? Decide(BotObservation board, ReadOnlySpan<BotAction> candidates, BotContinuation continuation) =>
+        Choose(board, candidates, continuation, null, -1);
+
+    /// <summary>宿主确认召唤成功后，仅在该次诱发询问传入召唤计划和实际格位。与其他连锁战术一起评分。</summary>
+    public BotDecision? DecideTrigger(BotObservation board, ReadOnlySpan<BotAction> candidates,
+        BotSummonPlan summoned, int slot)
+    {
+        ArgumentNullException.ThrowIfNull(summoned);
+        if (slot is < 0 or > 6)
+            throw new ArgumentOutOfRangeException(nameof(slot));
+        if (board?.Chain == null)
+            throw new ArgumentException("诱发询问需要提供 Chain。", nameof(board));
+        foreach (var action in candidates)
+        {
+            if (action.Kind != BotActionKind.Chain
+                && !(action.Kind == BotActionKind.PassChain && board.Chain.Value.CanPass))
+                throw new ArgumentException("只能传入当前窗口允许的连锁或放弃动作。", nameof(candidates));
+        }
+        return Choose(board, candidates, null, summoned, slot);
+    }
+
+    private BotDecision? Choose(BotObservation board, ReadOnlySpan<BotAction> candidates,
+        BotContinuation continuation, BotSummonPlan summoned, int slot)
     {
         ArgumentNullException.ThrowIfNull(board);
-        var plans = _plans;
-        if (continuation?.AvailablePlans(board) is { IsEmpty: false } next)
-            plans = [.. next.Concat(_plans).Distinct()];
-
+        var next = continuation?.AvailablePlans(board);
+        var effects = Combine(next?.Effects ?? [], _plans);
+        var summons = Combine(next?.Summons ?? [], _summons);
         BotDecision? best = null;
         for (int index = 0; index < candidates.Length; ++index)
         {
@@ -62,18 +95,43 @@ public sealed class WindBotPlayer
             if (Score(board, action) is int score && (best is null || score > best.Value.Score))
                 best = new BotDecision(index, score);
 
-            if (action.Kind != BotActionKind.Activate)
-                continue;
-            foreach (var plan in plans)
+            if (action.Kind is BotActionKind.Summon or BotActionKind.SpecialSummon)
             {
-                if (best.HasValue && best.Value.Score >= plan.Score)
-                    continue;
-                if (plan.Propose(board, action) is { } effect)
-                    best = new BotDecision(index, plan.Score) { Effect = effect, Search = effect.AsSearch() };
+                foreach (var plan in summons)
+                {
+                    if (action.CardCode != plan.Code || action.Kind != plan.Kind)
+                        continue;
+                    int adjusted = plan.Risk?.Adjust(board, plan.Score) ?? plan.Score;
+                    if ((best == null || adjusted > best.Value.Score) && plan.Matches(board, action))
+                        best = new BotDecision(index, adjusted) { Summon = plan };
+                }
             }
+            else if (action.Kind == BotActionKind.Activate)
+            {
+                foreach (var plan in effects)
+                {
+                    if (action.CardCode == plan.SourceCode)
+                        ConsiderEffect(plan, action, index);
+                }
+            }
+            else if (summoned?.MatchesTrigger(board, action, slot) == true)
+                ConsiderEffect(summoned.Trigger, action, index);
         }
         return best;
+
+        void ConsiderEffect(BotEffectPlan plan, BotAction action, int index)
+        {
+            int adjusted = plan.Risk?.Adjust(board, plan.Score) ?? plan.Score;
+            if (best.HasValue && best.Value.Score >= adjusted)
+                return;
+            var intent = summoned == null ? plan.Propose(board, action) : plan.Prepare(board, plan.Description);
+            if (intent != null)
+                best = new BotDecision(index, adjusted) { Effect = intent, Search = intent.AsSearch() };
+        }
     }
+
+    private static ImmutableArray<T> Combine<T>(ImmutableArray<T> next, ImmutableArray<T> registered) =>
+        next.IsEmpty ? registered : [.. next.Concat(registered).Distinct()];
 
     /// <summary>
     /// 仅在对应连锁环结算时调用。问题不匹配返回 null，目标不足返回 false。

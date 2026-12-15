@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using YGOProSharp.Abstractions.Ocg.Enums;
 using YGOProSharp.Core;
 
 namespace WindBot.Game;
@@ -10,10 +11,12 @@ internal sealed class SkillDecisions
     private readonly BotPerspective _view;
     private readonly StrategyEvaluator _evaluator;
     internal EffectPlanTracker EffectPlans => _evaluator.EffectPlans;
+    internal SummonTracker Summons { get; }
 
     internal SkillDecisions(GameClient game, Duel duel)
     {
         _duel = duel;
+        Summons = new(duel);
         _view = new(duel, game.CardRepository);
         _evaluator = new(game.Strategy, game.StrategyPreview);
     }
@@ -21,8 +24,16 @@ internal sealed class SkillDecisions
     internal MainPhaseAction Select(MainPhase main)
     {
         var menu = new Menu<MainPhaseAction>();
-        Add(main.SummonableCards, BotActionKind.Summon, MainPhaseAction.MainAction.Summon);
-        Add(main.SpecialSummonableCards, BotActionKind.SpecialSummon, MainPhaseAction.MainAction.SpSummon);
+        for (int i = 0; i < main.SummonableCards.Count; i++)
+        {
+            var card = main.SummonableCards[i];
+            menu.Add(BotPerspective.Describe(card, BotActionKind.Summon), main.SummonAction(i), card);
+        }
+        for (int i = 0; i < main.SpecialSummonableCards.Count; i++)
+        {
+            var card = main.SpecialSummonableCards[i];
+            menu.Add(BotPerspective.Describe(card, BotActionKind.SpecialSummon), main.SpecialSummonAction(i), card);
+        }
         Add(main.ReposableCards, BotActionKind.Reposition, MainPhaseAction.MainAction.Repos);
         Add(main.MonsterSetableCards, BotActionKind.SetMonster, MainPhaseAction.MainAction.SetMonster);
         Add(main.SpellSetableCards, BotActionKind.SetSpell, MainPhaseAction.MainAction.SetSpell);
@@ -33,7 +44,8 @@ internal sealed class SkillDecisions
             menu.Add(new(BotActionKind.BattlePhase), new(MainPhaseAction.MainAction.ToBattlePhase));
         if (main.CanEndPhase)
             menu.Add(new(BotActionKind.EndPhase), new(MainPhaseAction.MainAction.ToEndPhase));
-        return menu.Choose(_evaluator, _view.Observe(), EffectPlans.BeginIdle());
+        Summons.Reset();
+        return menu.Choose(_evaluator, _view.Observe(), EffectPlans.BeginIdle(), Summons);
 
         void Add(IList<ClientCard> cards, BotActionKind kind, MainPhaseAction.MainAction command)
         {
@@ -71,8 +83,30 @@ internal sealed class SkillDecisions
 
         var window = new BotChainWindow(prompt.Hint1 | prompt.Hint2, canPass, _duel.CurrentChain.Count,
             _duel.CurrentChain.Count == 0 ? null : _duel.LastChainPlayer == 1);
-        int? index = _evaluator.Decide(_view.Observe(chain: window), actions);
+        int? index = _evaluator.Decide(_view.Observe(chain: window), actions,
+            trigger: Summons.TakeForChain(actions))?.ActionIndex;
         return index == prompt.Effects.Length ? -1 : index;
+    }
+
+    internal bool? SelectTrigger(ClientCard card, int code, int description)
+    {
+        if (Summons.TakeForSource(card.Controller, code, card.Location, card.Sequence) is not { } trigger)
+            return null;
+        var action = BotPerspective.Describe(card, BotActionKind.Chain, description);
+        if (!trigger.Plan.MatchesSource(action, trigger.Slot, true))
+            return null;
+        var window = new BotChainWindow(0, true, _duel.CurrentChain.Count,
+            _duel.CurrentChain.Count == 0 ? null : _duel.LastChainPlayer == 1) { IsEffectQuestion = true };
+        var decision = _evaluator.Decide(_view.Observe(chain: window), [action, new(BotActionKind.PassChain)],
+            trigger: trigger);
+        return decision?.ActionIndex switch { 0 => true, 1 => false, _ => null };
+    }
+
+    internal void BindAutomatic(int side, int code, CardLocation location, int slot, int description)
+    {
+        if (Summons.TakeForSource(side, code, location, slot) is { } trigger
+            && description == trigger.Plan.Trigger.Description)
+            _evaluator.BindAutomatic(_view.Observe(), trigger);
     }
 
     internal bool? SelectYesNo(int description)
@@ -104,15 +138,23 @@ internal sealed class SkillDecisions
     private sealed class Menu<T> where T : class
     {
         private readonly List<BotAction> _actions = new();
-        private readonly List<T> _responses = new();
+        private readonly List<(T Response, ClientCard Source)> _responses = new();
 
-        internal void Add(BotAction action, T response)
+        internal void Add(BotAction action, T response, ClientCard source = null)
         {
             _actions.Add(action);
-            _responses.Add(response);
+            _responses.Add((response, source));
         }
 
-        internal T Choose(StrategyEvaluator evaluator, BotObservation board, BotContinuation continuation = null) =>
-            evaluator.Decide(board, _actions.ToArray(), continuation) is int index ? _responses[index] : null;
+        internal T Choose(StrategyEvaluator evaluator, BotObservation board, BotContinuation continuation = null,
+            SummonTracker summons = null)
+        {
+            if (evaluator.Decide(board, _actions.ToArray(), continuation) is not { } decision)
+                return null;
+            var (response, source) = _responses[decision.ActionIndex];
+            if (decision.Summon != null)
+                summons?.Propose(decision.Summon, source);
+            return response;
+        }
     }
 }

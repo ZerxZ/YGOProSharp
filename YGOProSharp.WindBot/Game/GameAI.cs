@@ -17,6 +17,14 @@ namespace WindBot.Game
 
         private readonly SkillDecisions _skills;
         internal EffectPlanTracker EffectPlans => _skills?.EffectPlans;
+        internal SummonTracker Summons => _skills?.Summons;
+
+        internal void ResetPlans()
+        {
+            EffectPlans?.Reset();
+            Summons?.Reset();
+        }
+
         internal bool IsTag { get; set; }
         private Dialogs _dialogs;
         private bool _disposed;
@@ -113,7 +121,7 @@ namespace WindBot.Game
         /// </summary>
         public void OnStart()
         {
-            EffectPlans?.Reset();
+            ResetPlans();
             _dialogs.SendDuelStart();
         }
 
@@ -156,7 +164,7 @@ namespace WindBot.Game
         /// </summary>
         public void OnNewTurn()
         {
-            EffectPlans?.Reset();
+            ResetPlans();
             _activatedCards.Clear();
             Executor.OnNewTurn();
         }
@@ -169,7 +177,7 @@ namespace WindBot.Game
             _pendingAttacker = null;
             _pendingAttackTarget = null;
             _attackersWithInvalidPreselectedTarget.Clear();
-            EffectPlans?.Reset();
+            ResetPlans();
             ClearSelections();
             _selectingPendulumSummon = false;
             if (Duel.Player == 0 && Duel.Phase == DuelPhase.Draw)
@@ -253,6 +261,7 @@ namespace WindBot.Game
         /// </summary>
         public void OnChainEnd()
         {
+            Summons?.Reset();
             EffectPlans?.EndChain();
             ClearSelections();
             Executor.OnChainEnd();
@@ -406,6 +415,15 @@ namespace WindBot.Game
                 return new BattlePhaseAction(BattlePhaseAction.BattleAction.Activate, actionIndex);
             }
             return ToEndPhase();
+        }
+
+        internal bool? SelectTriggerWithSkills(ClientCard card, int code, int description) =>
+            IsTag ? null : _skills?.SelectTrigger(card, code, description);
+
+        internal void BindSummonTrigger(int side, int code, CardLocation location, int slot, int description)
+        {
+            if (!IsTag)
+                _skills?.BindAutomatic(side, code, location, slot, description);
         }
 
         internal int? SelectChainWithSkills(ClassicChainPrompt prompt) =>
@@ -699,8 +717,9 @@ namespace WindBot.Game
                     if (ShouldExecute(exec, card, ExecutorType.Repos))
                         return new MainPhaseAction(MainPhaseAction.MainAction.Repos, card.ActionIndex);
                 }
-                foreach (ClientCard card in main.SpecialSummonableCards)
+                for (int i = 0; i < main.SpecialSummonableCards.Count; i++)
                 {
+                    var card = main.SpecialSummonableCards[i];
                     if (ShouldExecute(exec, card, ExecutorType.SpSummon))
                     {
                         ClientCard leftScale = Executor.Util.GetPZone(0, 0);
@@ -709,15 +728,16 @@ namespace WindBot.Game
                             && (card == leftScale || card == rightScale);
                         if (!_selectingPendulumSummon)
                             _dialogs.SendSummon(ResolveDialogCardName(card));
-                        return new MainPhaseAction(MainPhaseAction.MainAction.SpSummon, card.ActionIndex);
+                        return main.SpecialSummonAction(i);
                     }
                 }
-                foreach (ClientCard card in main.SummonableCards)
+                for (int i = 0; i < main.SummonableCards.Count; i++)
                 {
+                    var card = main.SummonableCards[i];
                     if (ShouldExecute(exec, card, ExecutorType.Summon))
                     {
                         _dialogs.SendSummon(ResolveDialogCardName(card));
-                        return new MainPhaseAction(MainPhaseAction.MainAction.Summon, card.ActionIndex);
+                        return main.SummonAction(i);
                     }
                     if (ShouldExecute(exec, card, ExecutorType.SummonOrSet))
                     {
@@ -727,7 +747,7 @@ namespace WindBot.Game
                             return new MainPhaseAction(MainPhaseAction.MainAction.SetMonster, card.ActionIndex);
                         }
                         _dialogs.SendSummon(ResolveDialogCardName(card));
-                        return new MainPhaseAction(MainPhaseAction.MainAction.Summon, card.ActionIndex);
+                        return main.SummonAction(i);
                     }
                 }
                 foreach (ClientCard card in main.SpellSetableCards)
@@ -753,9 +773,9 @@ namespace WindBot.Game
                 return new MainPhaseAction(MainPhaseAction.MainAction.Activate, main.ActivationIndex(0));
             }
             if (main.SummonableCards.Count > 0)
-                return new MainPhaseAction(MainPhaseAction.MainAction.Summon, main.SummonableCards[0].ActionIndex);
+                return main.SummonAction(0);
             if (main.SpecialSummonableCards.Count > 0)
-                return new MainPhaseAction(MainPhaseAction.MainAction.SpSummon, main.SpecialSummonableCards[0].ActionIndex);
+                return main.SpecialSummonAction(0);
             if (main.ReposableCards.Count > 0)
                 return new MainPhaseAction(MainPhaseAction.MainAction.Repos, main.ReposableCards[0].ActionIndex);
             if (main.MonsterSetableCards.Count > 0)

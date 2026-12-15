@@ -7,6 +7,18 @@ namespace WindBot.Game
     {
         public IList<ClientCard> SummonableCards { get; private set; }
         public IList<ClientCard> SpecialSummonableCards { get; private set; }
+        // 同一张卡可有多个召唤手续。索引属于菜单项，不能从卡片上读取最后一次写入的值。
+        private readonly List<int> _summonIndexes = [];
+        private readonly List<int> _specialSummonIndexes = [];
+
+        internal MainPhaseAction SummonAction(int choice) => new(MainPhaseAction.MainAction.Summon,
+            choice < _summonIndexes.Count ? _summonIndexes[choice]
+                : SummonableCards[choice].ActionIndex[(int)ClassicIdleCommand.Summon]);
+
+        internal MainPhaseAction SpecialSummonAction(int choice) => new(MainPhaseAction.MainAction.SpSummon,
+            choice < _specialSummonIndexes.Count ? _specialSummonIndexes[choice]
+                : SpecialSummonableCards[choice].ActionIndex[(int)ClassicIdleCommand.SpecialSummon]);
+
         public IList<ClientCard> ReposableCards { get; private set; }
         public IList<ClientCard> MonsterSetableCards { get; private set; }
         public IList<ClientCard> SpellSetableCards { get; private set; }
@@ -32,8 +44,14 @@ namespace WindBot.Game
                 card.ActionIndex[(int)choice.Command] = choice.Index;
                 switch (choice.Command)
                 {
-                    case ClassicIdleCommand.Summon: main.SummonableCards.Add(card); break;
-                    case ClassicIdleCommand.SpecialSummon: main.SpecialSummonableCards.Add(card); break;
+                    case ClassicIdleCommand.Summon:
+                        main.SummonableCards.Add(card);
+                        main._summonIndexes.Add(choice.Index);
+                        break;
+                    case ClassicIdleCommand.SpecialSummon:
+                        main.SpecialSummonableCards.Add(card);
+                        main._specialSummonIndexes.Add(choice.Index);
+                        break;
                     case ClassicIdleCommand.Reposition: main.ReposableCards.Add(card); break;
                     case ClassicIdleCommand.SetMonster: main.MonsterSetableCards.Add(card); break;
                     case ClassicIdleCommand.SetSpell: main.SpellSetableCards.Add(card); break;
