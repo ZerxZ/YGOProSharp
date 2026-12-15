@@ -30,6 +30,7 @@ namespace WindBot.Game.AI.Lua
         private string _currentDeckScope;
         private bool _hasMatchedDeckScope;
         private bool _activeScope = true;
+        internal LuaStrategyDsl Plans { get; }
         private readonly Dictionary<string, ILuaFunction> _components = new(StringComparer.Ordinal);
         private readonly HashSet<string> _applying = new(StringComparer.Ordinal);
 
@@ -75,6 +76,7 @@ namespace WindBot.Game.AI.Lua
         {
             _executor = executor ?? throw new ArgumentNullException(nameof(executor));
             _context = context ?? throw new ArgumentNullException(nameof(context));
+            Plans = new LuaStrategyDsl(context, () => _activeScope);
             _targetDeckName = string.IsNullOrWhiteSpace(targetDeckName) ? null : targetDeckName.Trim();
             if (_targetDeckName != null && DeckScriptNames.HasExtension(_targetDeckName))
                 _targetDeckName = Path.GetFileNameWithoutExtension(_targetDeckName);
@@ -88,6 +90,7 @@ namespace WindBot.Game.AI.Lua
         internal void BindGlobals()
         {
             _context.SetGlobal("Dsl", this);
+            Plans.Bind();
 
             // 作用域与元数据（类似 xmake 的 target / target_end / set_*）
             _context.SetGlobal("deck", (LuaDslAction1)Deck);
@@ -104,6 +107,7 @@ namespace WindBot.Game.AI.Lua
             // 规则注册（类似 xmake 的 add_*；使用具名带默认参数的方法以确保反射绑定保留 Optional 参数元数据）
             _context.SetGlobal("add_executor", (LuaDslAction3)AddExecutorRule);
             _context.SetGlobal("add_executors", (LuaDslAction3)AddExecutorsRule);
+            _context.SetGlobal("add_rule_group", (LuaDslAction1)AddRuleGroup);
             _context.SetGlobal("add_default", (LuaDslAction3)AddDefaultRule);
 
             // 按 ExecutorType 提供的动作简写（具名默认参数方法，兼容 NLua/XLua/MoonSharp 1~2 参数调用）
@@ -159,6 +163,7 @@ namespace WindBot.Game.AI.Lua
             if (string.IsNullOrWhiteSpace(scopeName))
                 throw new ArgumentException("deck(name) requires a non-empty deck name.", nameof(name));
 
+            Plans.EndGroup();
             _currentDeckScope = scopeName;
 
             if (_targetDeckName == null)
@@ -189,6 +194,7 @@ namespace WindBot.Game.AI.Lua
 
         public void DeckEnd()
         {
+            Plans.EndGroup();
             _currentDeckScope = null;
             _activeScope = true;
         }
@@ -282,6 +288,16 @@ namespace WindBot.Game.AI.Lua
 
             for (int i = 0; i < ids.Count; i++)
                 _executor.QueueDslExecutorRule(executorType, ids[i], callback);
+        }
+
+        public void AddRuleGroup(object name)
+        {
+            if (!_activeScope)
+                return;
+            if (name is not string text || !Enum.TryParse<DeckRuleGroup>(text, true, out var group)
+                || !string.Equals(Enum.GetName(group), text, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException($"未知规则组 '{name}'。可用组为 {string.Join(", ", Enum.GetNames<DeckRuleGroup>())}。");
+            _executor.QueueDslRuleGroup(group);
         }
 
         public void AddDefaultRule(object type, object cardIdOrRuleName, object ruleName = null)

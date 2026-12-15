@@ -14,6 +14,9 @@ public sealed class LuaBotSkill : IDisposable
     private readonly ILuaFunction _yesNo;
     private bool _disposed;
 
+    /// <summary>包含脚本声明的计划和评分回调。使用期间需要保留脚本上下文。</summary>
+    public WindBotPlayer Player { get; }
+
     public LuaBotSkill(ILuaRuntime runtime, string source, string fileName = "skill.lua")
     {
         ArgumentNullException.ThrowIfNull(runtime);
@@ -23,13 +26,16 @@ public sealed class LuaBotSkill : IDisposable
         try
         {
             string lua = DeckScriptSource.ToLua(runtime, _context, source, fileName);
+            var plans = new LuaStrategyDsl(_context);
+            plans.Bind();
             _module = _context.DoString(lua, fileName) as ILuaTable;
             _score = FindFunction("score");
             _chain = FindFunction("score_chain");
             _selection = FindFunction("score_card");
             _yesNo = FindFunction("score_yesno");
-            if (_score == null && _chain == null && _selection == null && _yesNo == null)
-                throw new InvalidDataException($"{fileName} 未定义 score、score_chain、score_card 或 score_yesno 函数。");
+            bool hasScorer = _score != null || _chain != null || _selection != null || _yesNo != null;
+            Player = plans.Build(hasScorer ? Score : null)
+                ?? throw new InvalidDataException($"{fileName} 未声明计划或定义 score、score_chain、score_card、score_yesno。");
         }
         catch
         {

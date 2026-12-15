@@ -164,7 +164,7 @@ namespace WindBot.Game.AI.Decks
             AddExecutor(ExecutorType.Activate, CardId.LACRIMA_CT, ActLacimaCTGY);
 
             // Field & search line
-            AddExecutor(ExecutorType.Activate, S1_ActivateTerraformingForThrone);
+            AddExecutor(ExecutorType.Activate, CardId.TERRAFORMING, S1_ActivateTerraformingForThrone);
             AddExecutor(ExecutorType.Activate, CardId.NIGHTMARE_THRONE, S6_ChainThroneFollowUp);
 
             // Normal Summon engine
@@ -1064,8 +1064,6 @@ namespace WindBot.Game.AI.Decks
         }
         private bool S1_ActivateTerraformingForThrone()
         {
-            if (Type != ExecutorType.Activate) return false;
-            if (Card.Id != CardId.TERRAFORMING) return false;
             if (Bot.HasInHandOrInSpellZone(CardId.NIGHTMARE_THRONE)) { return false; }
             AI.SelectCard(CardId.NIGHTMARE_THRONE);
             return true;

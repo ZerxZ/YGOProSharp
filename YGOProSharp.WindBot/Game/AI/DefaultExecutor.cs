@@ -10,7 +10,7 @@ namespace WindBot.Game.AI
 {
     public abstract partial class DefaultExecutor : Executor
     {
-        protected class _CardId
+        protected partial class _CardId
         {
             public const int JizukirutheStarDestroyingKaiju = 63941210;
             public const int ThunderKingtheLightningstrikeKaiju = 48770333;

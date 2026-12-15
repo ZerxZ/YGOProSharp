@@ -38,7 +38,7 @@ internal sealed class WindBotTestMatch : IDisposable
     public LuaProbe Legacy { get; } = new();
 
     public WindBotTestMatch(WindBotPlayer? strategy, Action<BotSuggestion>? preview = null, bool tag = false,
-        YdkDeckData? deck = null, string executor = "probe")
+        YdkDeckData? deck = null, string executor = "probe", string? script = null)
     {
         deck ??= new("probe", [1001, 1002], [], [], []);
         var repository = TestNamedRepository(deck.Main.Concat(deck.Extra).Concat(deck.Side).Distinct()
@@ -46,8 +46,8 @@ internal sealed class WindBotTestMatch : IDisposable
         _service = new(new WindBotRuntimeOptions
         {
             CardRepository = repository,
-            LuaRuntime = executor == "probe" ? new FakeLuaRuntime(Legacy.Bind) : null,
-            LuaScriptProvider = new InMemoryLuaDeckScriptProvider().Add("probe.lua", "-- probe"),
+            LuaRuntime = script != null ? NLuaRuntime.Instance : executor == "probe" ? new FakeLuaRuntime(Legacy.Bind) : null,
+            LuaScriptProvider = new InMemoryLuaDeckScriptProvider().Add(script != null ? executor : "probe.lua", script ?? "-- probe"),
             ThrowOnLuaScriptError = true
         });
         Bot = _service.CreateDirectClient(new WindBotInfo

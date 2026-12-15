@@ -229,12 +229,25 @@ public sealed class SinglePlayerTests
     }
 
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
-    [InlineData(false, true)]
-    public void SearchThenActivateUsesTwoActualChainWindows(bool managed, bool planAhead)
+    [InlineData(true, false, null)]
+    [InlineData(false, false, null)]
+    [InlineData(true, true, null)]
+    [InlineData(false, true, null)]
+    [InlineData(true, true, "combo.lua")]
+    [InlineData(false, true, "combo.lua")]
+    [InlineData(true, true, "combo.ers")]
+    [InlineData(false, true, "combo.ers")]
+    public void SearchThenActivateUsesTwoActualChainWindows(bool managed, bool planAhead, string? script)
     {
+        const string combo = """
+            plan_search(98501013, 100, {1002, 98501014})
+            then_search(98501014, 80, 1002, 3)
+            """;
+        if (script == "combo.ers" && !NLuaRuntime.Instance.IsEraScriptAvailable)
+        {
+            Assert.Throws<NotSupportedException>(() => new LuaBotSkill(NLuaRuntime.Instance, combo, script));
+            return;
+        }
         const int first = 98501013, second = 98501014, target = 1002;
         using IOcgRuntime runtime = managed ? new EgoOcgRuntime() : new NativeOcgRuntime();
         var cards = TestRepository(TestCard(1001, Monster), TestCard(target, Monster),
@@ -267,13 +280,15 @@ public sealed class SinglePlayerTests
         // 启用资源规划时，把最终目标放在优先级首位。Bot 要留到第二步再取它。
         var opener = planAhead ? new BotSearchPlan(first, 100, target, second).Then(follow).PlanAhead()
             : new BotSearchPlan(first, 100, second).Then(follow);
-        var bot = Opponent(new WindBotPlayer((board, action) =>
+        using var skill = script == null ? null : new LuaBotSkill(NLuaRuntime.Instance, combo, script);
+        var strategy = skill?.Player ?? new WindBotPlayer().WithEffectPlans(opener);
+        var bot = Opponent(strategy.WithSkills((board, action) =>
         {
             completed |= board.Hand.Count(id => id == target) == 2 && !board.Hand.Contains(second);
             if (action.Kind == BotActionKind.SelectCard)
                 fallbackSelections++;
             return action.Kind == BotActionKind.EndPhase ? 1 : null;
-        }).WithEffectPlans(opener));
+        }));
         int[] main = Deck.Main.ToArray();
         main[0] = first;
         main[10] = second;

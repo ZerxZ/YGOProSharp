@@ -11,6 +11,9 @@ namespace WindBot.Game.AI
     public abstract class Executor
     {
         public string Deck { get; set; }
+
+        /// <summary>可选的单挑策略。宿主提供的策略优先，未命中时使用本执行器的规则。</summary>
+        public virtual WindBotPlayer DeclaredStrategy => null;
         public Duel Duel { get; private set; }
         public IList<CardExecutor> Executors { get; private set; }
         public GameAI AI { get; private set; }
@@ -374,7 +377,9 @@ namespace WindBot.Game.AI
         /// </summary>
         public void AddExecutor(ExecutorType type)
         {
-            Executors.Add(new CardExecutor(type, -1, DefaultNoExecutor));
+            bool withoutCard = type is ExecutorType.GoToBattlePhase or ExecutorType.GoToMainPhase2
+                or ExecutorType.GoToEndPhase or ExecutorType.Surrender;
+            Executors.Add(new CardExecutor(type, -1, withoutCard ? null : DefaultNoExecutor));
         }
 
         private bool DefaultNoExecutor()

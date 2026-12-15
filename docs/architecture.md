@@ -75,6 +75,10 @@ AgentBridge 在允许洗手牌时追加 `shuffle_hand`，已有选项顺序保�
 
 [ClassicBattlePrompt](../YGOProSharp.Core/ClassicBattlePrompt.cs) 分组读取发动和攻击条目，保留各自的回包下标。服务端对暗牌同时遮蔽卡号及描述，移除牌堆序号。WindBot 和 AgentBridge 在完整读取前不更新候选。[BotBattlePlan](../YGOProSharp.WindBot/Planning/BotBattlePlan.cs) 用剩余攻击者与防守方怪兽的两个位掩码缓存局面，只比较可见数值。[BattleTracker](../YGOProSharp.WindBot/Adapters/BattleTracker.cs) 在每个客户端中单独跟踪一次攻击，复核直攻、目标与卷回询问。见[战斗回放与菜单测试](../YGOProSharp.Tests/WindBotBattlePlanTests.cs)和[单机实战](../YGOProSharp.Tests/SinglePlayerTests.cs)。
 
+[DeckRuleDispatcher](../YGOProSharp.WindBot/Game/AI/DeckRuleDispatcher.cs) 按执行器注册顺序匹配动作和原始卡号，匹配后才设置当前卡并调用发动前检查。每个客户端独立记录回合限次。主阶段、战斗阶段、连锁与效果确认共用该逻辑，回包仍采用原候选下标。OldSchool、Burn、Graydle 和 Evilswarm 将重复注册提取成[共享规则组](../YGOProSharp.WindBot/Game/AI/DefaultExecutor.RuleGroups.cs)。见[内置卡组回放](../YGOProSharp.Tests/WindBotDeckRuleTests.cs)。
+
+[LuaStrategyDsl](../YGOProSharp.WindBot/Game/AI/Lua/LuaStrategyDsl.cs) 在脚本加载时将 Lua 和 EraScript 声明转换为同一套 C# 计划。执行器通过 `DeclaredStrategy` 提供默认计划。独立战术使用 `LuaBotSkill.Player`，不注入卡组或对局对象。宿主的 `WindBotInfo.Strategy` 优先于卡组计划。Tag 跳过评分，未命中时回退到原执行器。见[脚本示例与参数](../YGOProSharp.WindBot/README.md#lua-和-ers)和[策略隔离测试](../YGOProSharp.Tests/WindBotScriptPlanTests.cs)。
+
 ### 后续工作顺序
 
 WindBot 已先行接入单机所需的服务实例隔离、只读局面、主阶段、战斗阶段、连锁和选卡评分。调用者可显式启用 C#、Lua 或 ERS 战术，默认沿用原卡组策略。以下是剩余工作，先记录旧行为，再替换一个职责。

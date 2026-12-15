@@ -2,13 +2,15 @@
 
 本目录提供给 IDE / 编辑器（VS Code `LuaLS`、JetBrains Rider `EmmyLua` 等）使用的 `---@meta` 类型提示文件，覆盖 WindBot Lua 卡组（`Decks/Lua/*.lua`）与 Lua 对话（`Dialogs/Lua/*.lua`）的全部 xmake 风格 DSL 函数、枚举常量、宿主对象与回调签名。
 
-> 本目录只用于开发期补全和静态检查，不会随构建复制到运行目录，也不参与运行时加载。
+> 启用 EraScript 的 CLI 会把 `windbot-deck.lua` 嵌入程序集，编译卡组时读取其中的类型声明。修改后需要重新构建 CLI。声明文件本身不会作为卡组运行。
+
+卡组可用 `add_rule_group("BattleTraps")` 展开内置规则组。EraScript 注册无卡号限制的默认规则可写 `add_default(ExecutorType.Repos, -1, "DefaultMonsterRepos")`。`plan_search`、`then_summon` 等计划也能用于独立的 `LuaBotSkill`。详见[计划参数与 C# 接入](../README.md#lua-和-ers)和[两种脚本的回放测试](../../YGOProSharp.Tests/WindBotScriptPlanTests.cs)。
 
 ## 文件说明
 
 | 文件 | 适用目录 | 内容 |
 |---|---|---|
-| [windbot-deck.lua](windbot-deck.lua) | `YGOProSharp.WindBot/Decks/Lua/*.lua` | 卡组 DSL（`deck` / `set_*` / `add_executor` / `add_default` / `on_*`）、全部 68 条 `DefaultRuleName` 字面量联合提示、全部 44 个生命周期钩子、`ExecutorType`/`CardLocation`/`CardPosition` 等枚举，以及 `LuaDeckExecutor` / `WindBotDuel` / `WindBotGameAI` / `WindBotAIUtil` / `WindBotClientField` / `WindBotClientCard` 成员定义。 |
+| [windbot-deck.lua](windbot-deck.lua) | `YGOProSharp.WindBot/Decks/Lua/*.lua` | 卡组 DSL（`deck` / `set_*` / `add_executor` / `add_default` / `add_rule_group` / `plan_*` / `on_*`）、全部 68 条 `DefaultRuleName` 字面量联合提示、全部 44 个生命周期钩子、`ExecutorType`/`CardLocation`/`CardPosition` 等枚举，以及 `LuaDeckExecutor` / `WindBotDuel` / `WindBotGameAI` / `WindBotAIUtil` / `WindBotClientField` / `WindBotClientCard` 成员定义。 |
 | [windbot-dialog.lua](windbot-dialog.lua) | `YGOProSharp.WindBot/Dialogs/Lua/*.lua` | 对话 DSL（`dialog` / `locale` / `is_locale` / `set_fallback` / `add_*` / `set_*` / `clear_lines` / `on_*`）、事件名联合类型 `WindBotDialogEvent`、`LuaDialogContext` 成员定义与模块返回表类型 `WindBotDialogModule`。 |
 
 ## IDE 配置方式

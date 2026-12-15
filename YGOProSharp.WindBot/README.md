@@ -268,7 +268,34 @@ var opponent = new WindBotInfo { Deck = "AI_Yubel", Strategy = player };
 
 ### Lua 和 ERS
 
-Lua 和 ERS 战术通过 `LuaBotSkill` 使用宿主注入的沙箱。每个实例拥有独立脚本上下文。只传基础值，脚本以全局函数或模块表形式提供以下任一评分函数，返回整数或 `nil`。以 `.ers` 结尾的文件由支持 `IEraDeckCompiler` 的运行时先编译。示例中的 `runtime` 是宿主提供的 `ILuaRuntime`。
+卡组脚本和独立战术都能在加载时声明计划。`.ers` 文件由实现 `IEraDeckCompiler` 的宿主编译到 Lua。示例中的 `runtime` 是宿主提供的 `ILuaRuntime`。
+
+```csharp
+using var skill = new LuaBotSkill(runtime, """
+    plan_search(80312545, 3500, 81034083)
+        then_summon(81034083, 3400)
+        interrupted_summon(27439792, 2500)
+    plan_battle(100, 30)
+    """, "opening.lua");
+var bot = new WindBotInfo { Deck = "AI_Yubel", Strategy = skill.Player };
+```
+
+这个策略从手牌发动「七精的解门」，检索「暗黑之招来神」。如果检索成功且下一次菜单允许，尝试通常召唤它。只有收到本次效果被无效的消息，才会在连锁结束后考虑手牌中的「混沌之召唤神」。所有计划都要与当前合法动作匹配。
+
+| 声明 | 作用 |
+|---|---|
+| `plan_search(source, score, targets[, max])` | 从手牌发动检索。目标可以是一个卡号或按优先级排列的数组。默认选一张，指定上限后尽量多选。 |
+| `then_search(source, score, targets[, max])`、`then_summon(code, score)` | 成功后下一次自由行动的备选项，自动启用资源规划。 |
+| `interrupted_search(source, score, targets[, max])`、`interrupted_summon(code, score)` | 对应连锁环被无效后的备选项，仅考虑一次。 |
+| `plan_summon(code, score)`、`plan_summon_search(code, score, description, targets)` | 通常召唤。后者还绑定登场时与指定描述相符的检索。 |
+| `plan_special(code, score, from)` | 规则特殊召唤，来源可用 `"Hand"`、`"Grave"` 或 `"Extra"`。 |
+| `plan_material_summon(code, score, kind, priorities)` | 规则特殊召唤并指定素材卡号优先级。`Fusion`、`Synchro`、`Xyz`、`Link` 从额外卡组开始，`Pendulum` 从魔陷区的刻度开始。 |
+| `plan_battle(score[, enterScore])` | 规划攻击。可选第二个分数用于在主要阶段 1 进入战斗。 |
+| `plan_chain(code, score[, description])`、`plan_card(code, hint, score)` | 按效果描述给连锁评分，或按提示给选卡评分。 |
+
+同一组 `then_*` 和 `interrupted_*` 都属于最近的 `plan_search`，并列为备选动作。新的 `plan_*` 或卡组作用域边界会结束这一组。每个策略最多 256 项声明，每组目标或素材优先级最多 128 个卡号。分数为 32 位整数。回调执行时不能再追加计划。
+
+**独立战术**使用 `LuaBotSkill`，每个实例有独立的沙箱，脚本只接收基础值。可以只写计划，也可以通过全局函数或模块表提供以下任一评分函数，返回整数或 `nil`。`skill.Player` 保留计划和评分回调，`skill.Score` 只调用评分函数。需要叠加 C# 评分时用 `WithSkills`，并在对局期间保持 `skill` 存活。
 
 ```csharp
 using var skill = new LuaBotSkill(runtime, """
@@ -286,7 +313,7 @@ using var skill = new LuaBotSkill(runtime, """
         if kind == "DeclineEffect" and description == 456 and handCount >= 6 then return 100 end
     end
     """);
-var strategy = new WindBotPlayer(skill.Score, BotSkills.DirectAttack).WithEffectPlans(pair);
+var strategy = skill.Player.WithSkills(BotSkills.DirectAttack).WithEffectPlans(pair);
 ```
 
 通用 `score` 在末尾追加对方手牌张数和盖放魔陷张数，已有脚本可以忽略。连锁、选卡和计划中的是否询问优先调用各自的专用函数。`score_yesno` 接收发动卡号和当前问题编号，手牌和墓地只传己方张数。缺少专用函数时使用 `score`。专用函数返回 `nil` 即放弃，保证每个候选只调用一次脚本。隐藏的卡号、攻击力和效果描述均为 `nil`。
@@ -331,6 +358,16 @@ deck("MyAttackers")
     on_goto_end()
 deck_end()
 ```
+
+**内置规则组**按书写位置展开。C# 的 `AddRuleGroup(DeckRuleGroup.SolemnTraps)` 与脚本里的 `add_rule_group("SolemnTraps")` 使用同一批回调。带状态的卡组规则可以穿插在规则组之间，见 [OldSchool 的 C# 实现](Game/AI/Decks/OldSchoolExecutor.cs)和 [Lua 实现](Decks/Lua/ExampleOldSchool.lua)。
+
+| 规则组 | 内容 |
+|---|---|
+| `StandardRemoval`、`SolemnTraps` | 黑洞与宇宙旋风，或神之宣告、警告和通告 |
+| `OldSchoolOpening`、`OldSchoolMonsters`、`BattleTraps` | 经典卡组的清场与盖放、怪兽召唤与转表示、战斗陷阱 |
+| `BurnSpells`、`BurnTraps` | Burn 卡组的直接伤害魔法与陷阱 |
+
+**卡组计划**可与 `on_*` 规则共存。1v1 中优先使用宿主指定的 `WindBotInfo.Strategy`，未指定时采用卡组的 `DeclaredStrategy`。策略没有建议就使用原执行器。Tag 对局沿用原规则。参见示范起手检索的 [Lua 卡组](Decks/Lua/ExampleYubelPlans.lua)和 [EraScript 卡组](Decks/Lua/ExampleYubelPlans.ers)。选用 `Deck=ExampleYubelPlans.ers` 时使用示例声明的规则。若要保留完整 C# 尤贝尔执行器，可按上面的独立战术示例使用 `Deck = "AI_Yubel"`。
 
 `component(name, apply)` 在当前执行器内登记规则组。每次 `add_component(name, options)` 都会在当前位置展开，保留规则优先顺序。`options` 可传卡号或配置表。写在顶层的组件可用于同一文件的多个卡组，未选中的卡组不会展开组件。
 

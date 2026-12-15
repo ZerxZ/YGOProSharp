@@ -169,7 +169,10 @@ public sealed class CliAndSandboxTests
             AssertEqual("Easy", exec.Dsl.DeclaredLevel);
             AssertEqual("YGOProSharp", exec.Dsl.DeclaredAuthor);
 
-            // 验证 add_executors 批量注册了 6 只怪兽
+            // 具名回调可以后置定义，但不能被随后声明的规则组越过。
+            var original = new WindBot.Game.AI.Decks.OldSchoolExecutor(ai, duel);
+            Assert.Equal(original.Executors.Select(rule => (rule.Type, rule.CardId)),
+                exec.Executors.Select(rule => (rule.Type, rule.CardId)));
             AssertEqual(6, exec.Executors.Count(e => e.Type == WindBot.Game.AI.ExecutorType.SummonOrSet));
 
             // 触发自定义 Lua 规则 should_activate_swords（敌方存在里侧怪兽 -> true）

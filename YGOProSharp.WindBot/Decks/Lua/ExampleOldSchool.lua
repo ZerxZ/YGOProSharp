@@ -8,29 +8,8 @@
 -- =============================================================================
 
 local CardId = {
-    -- 怪兽
-    AncientGearGolem = 83104731,
-    Frostosaurus = 6631034,
-    AlexandriteDragon = 43096270,
-    GeneWarpedWarwolf = 69247929,
-    GearGolemTheMovingFortress = 30190809,
-    EvilswarmHeliotrope = 77542832,
-    LusterDragon = 11091375,
-    InsectKnight = 35052053,
-    ArchfiendSoldier = 49881766,
-
-    -- 魔法
-    HeavyStorm = 19613556,
-    DarkHole = 53129443,
-    Raigeki = 12580477,
-    HammerShot = 26412047,
-    Fissure = 66788016,
     SwordsOfRevealingLight = 72302403,
     DoubleSummon = 43422537,
-
-    -- 陷阱
-    MirrorForce = 44095762,
-    DimensionalPrison = 70342110,
 }
 
 -- 脚本状态（每局独立上下文，不会与其他 Bot 实例串状态）
@@ -43,39 +22,14 @@ deck("ExampleOldSchool")
     set_description("xmake 风格 Lua 卡组执行器完整示例（基于经典 OldSchool 卡组）")
     set_author("YGOProSharp")
 
-    -- 1. 复用 DefaultExecutor 内置通用判定规则
-    add_default("Activate", CardId.HeavyStorm, "DefaultHeavyStorm")
-    add_default("SpellSet", "DefaultSpellSet")
-    add_default("Activate", CardId.DarkHole, "DefaultDarkHole")
-    add_default("Activate", CardId.Raigeki, "DefaultRaigeki")
-    add_default("Activate", CardId.HammerShot, "DefaultHammerShot")
-
-    -- 2. 无条件发动（省略回调即有条件可执行时直接触发）
-    on_activate(CardId.Fissure)
-
-    -- 3. 绑定自定义 Lua 函数名（支持先声明规则、在文件底部定义函数，严格保留优先级顺序）
+    -- 规则组与具名回调按书写顺序注册，优先级与 C# OldSchool 一致。
+    add_rule_group("OldSchoolOpening")
     on_activate(CardId.SwordsOfRevealingLight, "should_activate_swords")
     on_activate(CardId.DoubleSummon, "should_activate_double_summon")
+    add_rule_group("OldSchoolMonsters")
+    add_rule_group("BattleTraps")
 
-    -- 4. 怪兽召唤规则：支持单卡默认规则、批量卡号注册（类似 xmake add_files）
-    add_default("Summon", CardId.AncientGearGolem, "DefaultMonsterSummon")
-    add_default("Summon", CardId.Frostosaurus, "DefaultMonsterSummon")
-    on_monster_set(CardId.GearGolemTheMovingFortress)
-    add_executors("SummonOrSet", {
-        CardId.AlexandriteDragon,
-        CardId.GeneWarpedWarwolf,
-        CardId.EvilswarmHeliotrope,
-        CardId.LusterDragon,
-        CardId.InsectKnight,
-        CardId.ArchfiendSoldier,
-    })
-
-    -- 5. 表示形式与坑卡
-    add_default("Repos", "DefaultMonsterRepos")
-    add_default("Activate", CardId.MirrorForce, "DefaultTrap")
-    add_default("Activate", CardId.DimensionalPrison, "DefaultTrap")
-
-    -- 6. 生命周期与决策钩子
+    -- 只有脚本接管的钩子才需要声明。
     on_init(function(ctx)
         ctx:LogInfo("ExampleOldSchool Lua deck initialized.")
     end)

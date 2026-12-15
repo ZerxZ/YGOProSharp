@@ -14,13 +14,13 @@ internal sealed class SkillDecisions
     internal SummonTracker Summons { get; }
     internal BattleTracker Battles { get; }
 
-    internal SkillDecisions(GameClient game, Duel duel)
+    internal SkillDecisions(GameClient game, Duel duel, WindBotPlayer strategy)
     {
         _duel = duel;
         Summons = new(duel);
         Battles = new(duel);
         _view = new(duel, game.CardRepository);
-        _evaluator = new(game.Strategy, game.StrategyPreview);
+        _evaluator = new(strategy, game.StrategyPreview);
     }
 
     internal MainPhaseAction Select(MainPhase main)

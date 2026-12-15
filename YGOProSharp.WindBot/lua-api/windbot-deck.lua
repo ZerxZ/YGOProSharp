@@ -148,7 +148,8 @@ DuelPhase = {
     End = 0x200,
 }
 
----@alias WindBotExecutorType ExecutorType|ExecutorTypeName|integer
+---EraScript 以首项推断联合类型，枚举成员在脚本中是整数。
+---@alias WindBotExecutorType integer|ExecutorType|ExecutorTypeName
 
 ---@alias DefaultRuleName
 ---| "DefaultMysticalSpaceTyphoon"
@@ -714,6 +715,83 @@ function add_executors(type, cardIds, callback) end
 ---@param cardId integer
 ---@param ruleName DefaultRuleName|string
 function add_default(type, cardId, ruleName) end
+
+---按声明顺序展开内置规则组。可用组为 StandardRemoval, SolemnTraps, OldSchoolOpening, OldSchoolMonsters, BattleTraps, BurnSpells, BurnTraps。
+---@param name string
+function add_rule_group(name) end
+
+---从手牌发动检索。可按优先级给出多个目标，默认选一张。
+---@param source integer
+---@param score integer
+---@param targets any 单个卡号或按优先级排列的卡号数组
+---@param max? integer
+function plan_search(source, score, targets, max) end
+
+---上一项检索成功后的下一次自由行动可发动的检索。
+---@param source integer
+---@param score integer
+---@param targets any 单个卡号或按优先级排列的卡号数组
+---@param max? integer
+function then_search(source, score, targets, max) end
+
+---上一项检索成功后的通常召唤。
+---@param code integer
+---@param score integer
+function then_summon(code, score) end
+
+---上一项检索被无效后的备选检索。
+---@param source integer
+---@param score integer
+---@param targets any 单个卡号或按优先级排列的卡号数组
+---@param max? integer
+function interrupted_search(source, score, targets, max) end
+
+---上一项检索被无效后的备选通常召唤。
+---@param code integer
+---@param score integer
+function interrupted_summon(code, score) end
+
+---主要阶段通常召唤。
+---@param code integer
+---@param score integer
+function plan_summon(code, score) end
+
+---通常召唤并处理描述匹配的登场检索效果。
+---@param code integer
+---@param score integer
+---@param description integer
+---@param targets any 单个卡号或按优先级排列的卡号数组
+function plan_summon_search(code, score, description, targets) end
+
+---规则特殊召唤。来源为 Hand、Grave 或 Extra。
+---@param code integer
+---@param score integer
+---@param from string
+function plan_special(code, score, from) end
+
+---指定规则特殊召唤的素材优先级。支持 Fusion、Synchro、Xyz、Link 或 Pendulum。
+---@param code integer
+---@param score integer
+---@param kind string
+---@param priorities any 单个卡号或按优先级排列的卡号数组
+function plan_material_summon(code, score, kind, priorities) end
+
+---按可见战斗数值选择攻击顺序。可选指定进入战斗阶段的分数。
+---@param score integer
+---@param enterScore? integer
+function plan_battle(score, enterScore) end
+
+---按卡号和可选的效果描述选择连锁。
+---@param code integer
+---@param score integer
+---@param description? integer
+function plan_chain(code, score, description) end
+
+---按提示和卡号对选卡询问评分。
+---@param code integer
+---@param hint integer
+---@param score integer
+function plan_card(code, hint, score) end
 
 ---@overload fun()
 ---@overload fun(callback: LuaDeckRuleFunc|string)

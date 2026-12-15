@@ -19,20 +19,20 @@ namespace WindBot.Game.AI.Decks
             public const int SpiritReaper = 23205979;
             public const int NaturiaBeans = 44789585;
             public const int ThunderShort = 20264508;
-            public const int Ookazi = 19523799;
-            public const int GoblinThief = 45311864;
-            public const int TremendousFire = 46918794;
+            public const int Ookazi = _CardId.Ookazi;
+            public const int GoblinThief = _CardId.GoblinThief;
+            public const int TremendousFire = _CardId.TremendousFire;
             public const int SwordsOfRevealingLight = 72302403;
             public const int SupremacyBerry = 98380593;
             public const int ChainEnergy = 79323590;
-            public const int DarkRoomofNightmare = 85562745;
+            public const int DarkRoomofNightmare = _CardId.DarkRoomofNightmare;
             public const int PoisonOfTheOldMan = 8842266;
-            public const int OjamaTrio = 29843091;
+            public const int OjamaTrio = _CardId.OjamaTrio;
             public const int Ceasefire = 36468556;
             public const int MagicCylinder = 62279055;
-            public const int MinorGoblinOfficial = 1918087;
-            public const int ChainBurst = 48276469;
-            public const int SkullInvitation = 98139712;
+            public const int MinorGoblinOfficial = _CardId.MinorGoblinOfficial;
+            public const int ChainBurst = _CardId.ChainBurst;
+            public const int SkullInvitation = _CardId.SkullInvitation;
         }
 
         public BurnExecutor(GameAI ai, Duel duel)
@@ -42,10 +42,7 @@ namespace WindBot.Game.AI.Decks
             AddExecutor(ExecutorType.SpellSet, DefaultSpellSet);
 
             // Activate Spells
-            AddExecutor(ExecutorType.Activate, CardId.DarkRoomofNightmare);
-            AddExecutor(ExecutorType.Activate, CardId.Ookazi);
-            AddExecutor(ExecutorType.Activate, CardId.GoblinThief);
-            AddExecutor(ExecutorType.Activate, CardId.TremendousFire);
+            AddRuleGroup(DeckRuleGroup.BurnSpells);
             AddExecutor(ExecutorType.Activate, CardId.SwordsOfRevealingLight, SwordsOfRevealingLight);
             AddExecutor(ExecutorType.Activate, CardId.SupremacyBerry, SupremacyBerry);
             AddExecutor(ExecutorType.Activate, CardId.PoisonOfTheOldMan, PoisonOfTheOldMan);
@@ -70,10 +67,7 @@ namespace WindBot.Game.AI.Decks
             // Chain traps
             AddExecutor(ExecutorType.Activate, CardId.MagicCylinder, DefaultTrap);
             AddExecutor(ExecutorType.Activate, CardId.Ceasefire, Ceasefire);
-            AddExecutor(ExecutorType.Activate, CardId.OjamaTrio);
-            AddExecutor(ExecutorType.Activate, CardId.MinorGoblinOfficial);
-            AddExecutor(ExecutorType.Activate, CardId.ChainBurst);
-            AddExecutor(ExecutorType.Activate, CardId.SkullInvitation);
+            AddRuleGroup(DeckRuleGroup.BurnTraps);
             AddExecutor(ExecutorType.Activate, CardId.ChainEnergy);
         }
 

@@ -24,6 +24,15 @@ public sealed class WindBotPlayer
         _battle = battle;
     }
 
+    /// <summary>追加评分回调，保留已经声明的检索、召唤和战斗计划。</summary>
+    public WindBotPlayer WithSkills(params BotSkill[] skills)
+    {
+        ArgumentNullException.ThrowIfNull(skills);
+        if (skills.Any(skill => skill == null))
+            throw new ArgumentException("战术不能为空。", nameof(skills));
+        return new([.. _skills, .. skills], _plans, _summons, _battle);
+    }
+
     /// <summary>启用按可见战斗数值规划的攻击策略。与其他战术按分数竞争。</summary>
     public WindBotPlayer WithBattlePlan(BotBattlePlan plan) =>
         new(_skills, _plans, _summons, plan ?? throw new ArgumentNullException(nameof(plan)));

@@ -29,6 +29,7 @@ namespace WindBot.Game.AI.Lua
         /// xmake 风格声明式 DSL 宿主，包含脚本声明的卡组元数据。
         /// </summary>
         public LuaDeckDsl Dsl { get; }
+        public override WindBotPlayer DeclaredStrategy { get; }
 
         /// <summary>
         /// 是否已释放底层 Lua 资源。
@@ -112,6 +113,7 @@ namespace WindBot.Game.AI.Lua
                 if (Dsl.DeclaredThrowOnError.HasValue)
                     _throwOnScriptError = Dsl.DeclaredThrowOnError.Value;
 
+                DeclaredStrategy = Dsl.Plans.Build();
                 FlushPendingDslRules();
                 ResolveGeneratedHooks();
 
@@ -361,6 +363,15 @@ namespace WindBot.Game.AI.Lua
             AddDefaultExecutor(type, cardId, defaultRuleName);
         }
 
+        internal void QueueDslRuleGroup(DeckRuleGroup group)
+        {
+            ThrowIfDisposed();
+            if (_isLoadingScript)
+                _pendingDslRules.Add(new PendingDslRule(PendingDslRuleKind.RuleGroup, default, -1, null, null, group));
+            else
+                AddRuleGroup(group);
+        }
+
         internal void QueueDslNoExecutorRule(ExecutorType type)
         {
             ThrowIfDisposed();
@@ -385,6 +396,9 @@ namespace WindBot.Game.AI.Lua
                         break;
                     case PendingDslRuleKind.DefaultRule:
                         AddDefaultExecutor(rule.Type, rule.CardId, rule.DefaultRuleName);
+                        break;
+                    case PendingDslRuleKind.RuleGroup:
+                        AddRuleGroup(rule.Group);
                         break;
                     case PendingDslRuleKind.DefaultNoExecutor:
                         AddExecutor(rule.Type);
@@ -603,7 +617,8 @@ namespace WindBot.Game.AI.Lua
         {
             LuaExecutor,
             DefaultRule,
-            DefaultNoExecutor
+            DefaultNoExecutor,
+            RuleGroup
         }
 
         private readonly record struct PendingDslRule(
@@ -611,7 +626,8 @@ namespace WindBot.Game.AI.Lua
             ExecutorType Type,
             int CardId,
             object Callback,
-            string DefaultRuleName);
+            string DefaultRuleName,
+            DeckRuleGroup Group = default);
 
         private sealed class DelegateLuaFunction : ILuaFunction
         {

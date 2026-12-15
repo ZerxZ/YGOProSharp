@@ -13,9 +13,22 @@ namespace WindBot.Game
     {
         public GameClient Game { get; private set; }
         public Duel Duel { get; private set; }
-        public Executor Executor { get; set; }
+        private Executor _executor;
+        public Executor Executor
+        {
+            get => _executor;
+            set
+            {
+                if (ReferenceEquals(_executor, value))
+                    return;
+                _executor = value;
+                _rules.ResetTurn();
+                if (Game.Strategy == null)
+                    _skills = value?.DeclaredStrategy is { } plan ? new SkillDecisions(Game, Duel, plan) : null;
+            }
+        }
 
-        private readonly SkillDecisions _skills;
+        private SkillDecisions _skills;
         internal EffectPlanTracker EffectPlans => _skills?.EffectPlans;
         internal SummonTracker Summons => _skills?.Summons;
         internal BattleTracker Battles => _skills?.Battles;
@@ -31,8 +44,7 @@ namespace WindBot.Game
         private Dialogs _dialogs;
         private bool _disposed;
 
-        // record activated count to prevent infinite actions
-        private Dictionary<int, int> _activatedCards;
+        private readonly DeckRuleDispatcher _rules = new();
 
         private bool _selectingPendulumSummon;
 
@@ -46,9 +58,8 @@ namespace WindBot.Game
             Duel = duel;
 
             if (game.Strategy != null)
-                _skills = new SkillDecisions(game, duel);
+                _skills = new SkillDecisions(game, duel, game.Strategy);
             _dialogs = new Dialogs(game, duel);
-            _activatedCards = new Dictionary<int, int>();
         }
 
         public void Dispose()
@@ -75,13 +86,10 @@ namespace WindBot.Game
 
         private void CheckSurrender()
         {
-            foreach (CardExecutor exec in Executor.Executors)
+            if (_rules.Surrender(Executor))
             {
-                if (exec.Type == ExecutorType.Surrender && exec.Func())
-                {
-                    _dialogs.SendSurrender();
-                    Game.Surrender();
-                }
+                _dialogs.SendSurrender();
+                Game.Surrender();
             }
         }
 
@@ -167,7 +175,7 @@ namespace WindBot.Game
         public void OnNewTurn()
         {
             ResetPlans();
-            _activatedCards.Clear();
+            _rules.ResetTurn();
             Executor.OnNewTurn();
         }
 
@@ -335,26 +343,13 @@ namespace WindBot.Game
             if (!IsTag && _skills?.Select(battle, _attackersWithInvalidPreselectedTarget) is { } choice)
                 return choice;
 
-            foreach (CardExecutor exec in Executor.Executors)
+            if (_rules.Battle(Executor, battle) is { } decision)
             {
-                if (exec.Type == ExecutorType.GoToMainPhase2 && battle.CanMainPhaseTwo && exec.Func()) // check if should enter main phase 2 directly
-                {
-                    return ToMainPhase2();
-                }
-                if (exec.Type == ExecutorType.GoToEndPhase && battle.CanEndPhase && exec.Func()) // check if should enter end phase directly
-                {
-                    return ToEndPhase();
-                }
-                for (int i = 0; i < battle.ActivableCards.Count; ++i)
-                {
-                    ClientCard card = battle.ActivableCards[i];
-                    if (ShouldExecute(exec, card, ExecutorType.Activate, battle.ActivableDescs[i]))
-                    {
-                        _dialogs.SendChaining(ResolveDialogCardName(card));
-                        int actionIndex = i < battle.ActivableIndexes.Count ? battle.ActivableIndexes[i] : card.ActionIndex[0];
-                        return new BattlePhaseAction(BattlePhaseAction.BattleAction.Activate, actionIndex);
-                    }
-                }
+                if (decision.Command.Action == BattlePhaseAction.BattleAction.Activate)
+                    _dialogs.SendChaining(ResolveDialogCardName(decision.Card));
+                else if (decision.Command.Action == BattlePhaseAction.BattleAction.ToEndPhase)
+                    _dialogs.SendEndTurn();
+                return decision.Command;
             }
 
             // Sort the attackers and defenders, make monster with higher battle power go first.
@@ -610,17 +605,11 @@ namespace WindBot.Game
         public int OnSelectChain(IList<ClientCard> cards, IList<int> descs, IList<bool> forces, int timing = -1)
         {
             Executor.OnSelectChain(cards);
-            foreach (CardExecutor exec in Executor.Executors)
+            int index = _rules.Chain(Executor, cards, descs, timing);
+            if (index >= 0)
             {
-                for (int i = 0; i < cards.Count; ++i)
-                {
-                    ClientCard card = cards[i];
-                    if (ShouldExecute(exec, card, ExecutorType.Activate, descs[i], timing))
-                    {
-                        _dialogs.SendChaining(ResolveDialogCardName(card));
-                        return i;
-                    }
-                }
+                _dialogs.SendChaining(ResolveDialogCardName(cards[index]));
+                return index;
             }
             for (int i = 0; i < forces.Count; ++i)
             {
@@ -689,12 +678,7 @@ namespace WindBot.Game
         /// <returns>True for yes, false for no.</returns>
         public bool OnSelectEffectYn(ClientCard card, int desc)
         {
-            foreach (CardExecutor exec in Executor.Executors)
-            {
-                if (ShouldExecute(exec, card, ExecutorType.Activate, desc))
-                    return true;
-            }
-            return false;
+            return _rules.Effect(Executor, card, desc);
         }
 
         /// <summary>
@@ -711,80 +695,31 @@ namespace WindBot.Game
                 _selectingPendulumSummon = Summons.Materials?.Kind == BotMaterialKind.Pendulum;
                 return choice;
             }
-            foreach (CardExecutor exec in Executor.Executors)
+            if (_rules.Main(Executor, main) is { } selected)
             {
-            	if (exec.Type == ExecutorType.GoToEndPhase && main.CanEndPhase && exec.Func()) // check if should enter end phase directly
+                var card = selected.Card;
+                switch (selected.Command.Action)
                 {
-                    _dialogs.SendEndTurn();
-                    return new MainPhaseAction(MainPhaseAction.MainAction.ToEndPhase);
-                }
-                if (exec.Type==ExecutorType.GoToBattlePhase && main.CanBattlePhase && exec.Func()) // check if should enter battle phase directly
-                {
-                    return new MainPhaseAction(MainPhaseAction.MainAction.ToBattlePhase);
-                }
-                // NOTICE: GoToBattlePhase and GoToEndPhase has no "card" can be accessed to ShouldExecute(), so instead use exec.Func() to check ...
-                // enter end phase and enter battle pahse is in higher priority. 
-
-                for (int i = 0; i < main.ActivableCards.Count; ++i)
-                {
-                    ClientCard card = main.ActivableCards[i];
-                    if (ShouldExecute(exec, card, ExecutorType.Activate, main.ActivableDescs[i]))
-                    {
+                    case MainPhaseAction.MainAction.Activate:
                         _dialogs.SendActivate(ResolveDialogCardName(card));
-                        return new MainPhaseAction(MainPhaseAction.MainAction.Activate, main.ActivationIndex(i));
-                    }
-                }
-                foreach (ClientCard card in main.MonsterSetableCards)
-                {
-                    if (ShouldExecute(exec, card, ExecutorType.MonsterSet))
-                    {
+                        break;
+                    case MainPhaseAction.MainAction.SetMonster:
                         _dialogs.SendSetMonster();
-                        return new MainPhaseAction(MainPhaseAction.MainAction.SetMonster, card.ActionIndex);
-                    }
-                }
-                foreach (ClientCard card in main.ReposableCards)
-                {
-                    if (ShouldExecute(exec, card, ExecutorType.Repos))
-                        return new MainPhaseAction(MainPhaseAction.MainAction.Repos, card.ActionIndex);
-                }
-                for (int i = 0; i < main.SpecialSummonableCards.Count; i++)
-                {
-                    var card = main.SpecialSummonableCards[i];
-                    if (ShouldExecute(exec, card, ExecutorType.SpSummon))
-                    {
-                        ClientCard leftScale = Executor.Util.GetPZone(0, 0);
-                        ClientCard rightScale = Executor.Util.GetPZone(0, 1);
+                        break;
+                    case MainPhaseAction.MainAction.SpSummon:
                         _selectingPendulumSummon = card.HasType(CardType.Pendulum)
-                            && (card == leftScale || card == rightScale);
+                            && (card == Executor.Util.GetPZone(0, 0) || card == Executor.Util.GetPZone(0, 1));
                         if (!_selectingPendulumSummon)
                             _dialogs.SendSummon(ResolveDialogCardName(card));
-                        return main.SpecialSummonAction(i);
-                    }
-                }
-                for (int i = 0; i < main.SummonableCards.Count; i++)
-                {
-                    var card = main.SummonableCards[i];
-                    if (ShouldExecute(exec, card, ExecutorType.Summon))
-                    {
+                        break;
+                    case MainPhaseAction.MainAction.Summon:
                         _dialogs.SendSummon(ResolveDialogCardName(card));
-                        return main.SummonAction(i);
-                    }
-                    if (ShouldExecute(exec, card, ExecutorType.SummonOrSet))
-                    {
-                        if (main.MonsterSetableCards.Contains(card) && Executor.OnSelectMonsterSummonOrSet(card))
-                        {
-                            _dialogs.SendSetMonster();
-                            return new MainPhaseAction(MainPhaseAction.MainAction.SetMonster, card.ActionIndex);
-                        }
-                        _dialogs.SendSummon(ResolveDialogCardName(card));
-                        return main.SummonAction(i);
-                    }
+                        break;
+                    case MainPhaseAction.MainAction.ToEndPhase:
+                        _dialogs.SendEndTurn();
+                        break;
                 }
-                foreach (ClientCard card in main.SpellSetableCards)
-                {
-                    if (ShouldExecute(exec, card, ExecutorType.SpellSet))
-                        return new MainPhaseAction(MainPhaseAction.MainAction.SetSpell, card.ActionIndex);
-                }
+                return selected.Command;
             }
 
             if (main.CanBattlePhase && (Duel.Fields[0].HasAttackingMonster() || !main.CanEndPhase))
@@ -1601,36 +1536,6 @@ namespace WindBot.Game
         public BattlePhaseAction ToMainPhase2()
         {
             return new BattlePhaseAction(BattlePhaseAction.BattleAction.ToMainPhaseTwo);
-        }
-
-        private bool ShouldExecute(CardExecutor exec, ClientCard card, ExecutorType type, int desc = -1, int timing = -1)
-        {
-            if (card == null)
-                return false;
-            Executor.SetCard(type, card, desc, timing);
-            if (card.Id != 0 && type == ExecutorType.Activate)
-            {
-                if (_activatedCards.ContainsKey(card.Id) && _activatedCards[card.Id] >= 9)
-                    return false;
-                if (!Executor.OnPreActivate(card))
-                    return false;
-            }
-            bool result = exec.Type == type &&
-                (exec.CardId == -1 || card.IsOriginalCode(exec.CardId)) &&
-                (exec.Func == null || exec.Func());
-            if (card.Id != 0 && type == ExecutorType.Activate && result)
-            {
-                int count = card.IsDisabled() ? 3 : 1;
-                if (!_activatedCards.ContainsKey(card.Id))
-                {
-                    _activatedCards.Add(card.Id, count);
-                }
-                else
-                {
-                    _activatedCards[card.Id] += count;
-                }
-            }
-            return result;
         }
     }
 }
