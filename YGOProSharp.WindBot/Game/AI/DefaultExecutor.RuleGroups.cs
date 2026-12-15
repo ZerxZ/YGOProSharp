@@ -1,4 +1,5 @@
 using System;
+using YGOProSharp.Abstractions.Ocg.Enums;
 
 namespace WindBot.Game.AI;
 
@@ -11,7 +12,8 @@ public enum DeckRuleGroup
     OldSchoolMonsters,
     BattleTraps,
     BurnSpells,
-    BurnTraps
+    BurnTraps,
+    OldSchoolSummonPlan
 }
 
 public abstract partial class DefaultExecutor
@@ -37,6 +39,12 @@ public abstract partial class DefaultExecutor
                 AddExecutor(ExecutorType.Activate, _CardId.HammerShot, DefaultHammerShot);
                 AddExecutor(ExecutorType.Activate, _CardId.Fissure);
                 break;
+            case DeckRuleGroup.OldSchoolSummonPlan:
+                var plan = new Decks.OldSchoolSummonPlan(Duel);
+                AddExecutor(ExecutorType.GoToBattlePhase, () => plan.CanFinishDirectly(0));
+                AddExecutor(ExecutorType.Summon, () => Card.Level is >= 1 and <= 4 && plan.CanFinishDirectly(Card.Attack));
+                AddExecutor(ExecutorType.Activate, _CardId.DoubleSummon, plan.DoubleSummon);
+                break;
             case DeckRuleGroup.OldSchoolMonsters:
                 AddExecutor(ExecutorType.Summon, _CardId.AncientGearGolem, DefaultMonsterSummon);
                 AddExecutor(ExecutorType.Summon, _CardId.Frostosaurus, DefaultMonsterSummon);
@@ -58,7 +66,7 @@ public abstract partial class DefaultExecutor
                 AddExecutor(ExecutorType.Activate, _CardId.DarkRoomofNightmare);
                 AddExecutor(ExecutorType.Activate, _CardId.Ookazi);
                 AddExecutor(ExecutorType.Activate, _CardId.GoblinThief);
-                AddExecutor(ExecutorType.Activate, _CardId.TremendousFire);
+                AddExecutor(ExecutorType.Activate, _CardId.TremendousFire, CanSurviveTremendousFire);
                 break;
             case DeckRuleGroup.BurnTraps:
                 AddExecutor(ExecutorType.Activate, _CardId.OjamaTrio);
@@ -71,9 +79,27 @@ public abstract partial class DefaultExecutor
         }
     }
 
+    private bool CanSurviveTremendousFire()
+    {
+        // 火炎地狱对自己造成 500。仅从手牌发动时扣除双方已公开且生效的魔力之枷费用。
+        int cost = Card.Location == CardLocation.Hand ? ChainEnergyCost(Bot) + ChainEnergyCost(Enemy) : 0;
+        return Bot.LifePoints > cost + 500;
+    }
+
+    private static int ChainEnergyCost(ClientField field)
+    {
+        int cost = 0;
+        foreach (var spell in field.SpellZone)
+            if (spell != null && spell.IsFaceup() && !spell.IsDisabled() && spell.IsCode(_CardId.ChainEnergy))
+                cost += 500;
+        return cost;
+    }
+
     protected partial class _CardId
     {
         // 共享规则组与原卡组的公开常量沿用同一组卡号。
+        public const int DoubleSummon = 43422537;
+        public const int ChainEnergy = 79323590;
         public const int Fissure = 66788016;
         public const int AncientGearGolem = 83104731;
         public const int Frostosaurus = 6631034;

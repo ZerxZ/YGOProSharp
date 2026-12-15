@@ -9,11 +9,7 @@
 
 local CardId = {
     SwordsOfRevealingLight = 72302403,
-    DoubleSummon = 43422537,
 }
-
--- 脚本状态（每局独立上下文，不会与其他 Bot 实例串状态）
-local last_double_summon_turn = -1
 
 deck("ExampleOldSchool")
     -- 关联默认 .ydk 卡组名（可被命令行 DeckFile=... 覆盖）
@@ -25,7 +21,7 @@ deck("ExampleOldSchool")
     -- 规则组与具名回调按书写顺序注册，优先级与 C# OldSchool 一致。
     add_rule_group("OldSchoolOpening")
     on_activate(CardId.SwordsOfRevealingLight, "should_activate_swords")
-    on_activate(CardId.DoubleSummon, "should_activate_double_summon")
+    add_rule_group("OldSchoolSummonPlan")
     add_rule_group("OldSchoolMonsters")
     add_rule_group("BattleTraps")
 
@@ -66,40 +62,4 @@ function should_activate_swords(ctx)
         end
     end
     return ctx.Util:IsOneEnemyBetter(true)
-end
-
-function should_activate_double_summon(ctx)
-    if last_double_summon_turn == ctx.Duel.Turn then
-        return false
-    end
-
-    local summonables = ctx.Duel.MainPhase.SummonableCards
-    if summonables.Count == 0 then
-        return false
-    end
-
-    -- 统计手牌中的怪兽数量，确保二重召唤有足够怪兽可通召
-    local monstersInHand = 0
-    local hasLevel5TributeTarget = false
-    local hand = ctx.BotField.Hand
-    for i = 0, hand.Count - 1 do
-        local c = hand[i]
-        if c:IsMonster() then
-            monstersInHand = monstersInHand + 1
-            if c.Level > 4 and c.Level < 6 then
-                hasLevel5TributeTarget = true
-            end
-        end
-    end
-
-    if summonables.Count == 1 and summonables[0].Level < 5 and not hasLevel5TributeTarget then
-        return false
-    end
-
-    if monstersInHand <= 1 then
-        return false
-    end
-
-    last_double_summon_turn = ctx.Duel.Turn
-    return true
 end

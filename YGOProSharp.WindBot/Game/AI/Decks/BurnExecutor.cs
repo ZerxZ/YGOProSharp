@@ -1,5 +1,4 @@
 using YGOProSharp.Abstractions.Ocg.Enums;
-using System.Collections.Generic;
 using WindBot;
 using WindBot.Game;
 using WindBot.Game.AI;
@@ -24,7 +23,7 @@ namespace WindBot.Game.AI.Decks
             public const int TremendousFire = _CardId.TremendousFire;
             public const int SwordsOfRevealingLight = 72302403;
             public const int SupremacyBerry = 98380593;
-            public const int ChainEnergy = 79323590;
+            public const int ChainEnergy = _CardId.ChainEnergy;
             public const int DarkRoomofNightmare = _CardId.DarkRoomofNightmare;
             public const int PoisonOfTheOldMan = 8842266;
             public const int OjamaTrio = _CardId.OjamaTrio;
@@ -38,6 +37,9 @@ namespace WindBot.Game.AI.Decks
         public BurnExecutor(GameAI ai, Duel duel)
             : base(ai, duel)
         {
+            // 先检查单方面取胜的伤害，再按平时的顺序铺场、积累伤害。
+            AddExecutor(ExecutorType.Activate, CardId.ThunderShort, () => Enemy.GetMonsterCount() * 400 >= Enemy.LifePoints);
+
             // Set traps
             AddExecutor(ExecutorType.SpellSet, DefaultSpellSet);
 

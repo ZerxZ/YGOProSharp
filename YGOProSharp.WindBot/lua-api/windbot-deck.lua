@@ -716,7 +716,7 @@ function add_executors(type, cardIds, callback) end
 ---@param ruleName DefaultRuleName|string
 function add_default(type, cardId, ruleName) end
 
----按声明顺序展开内置规则组。可用组为 StandardRemoval, SolemnTraps, OldSchoolOpening, OldSchoolMonsters, BattleTraps, BurnSpells, BurnTraps。
+---按声明顺序展开内置规则组。可用组为 StandardRemoval, SolemnTraps, OldSchoolOpening, OldSchoolSummonPlan, OldSchoolMonsters, BattleTraps, BurnSpells, BurnTraps。
 ---@param name string
 function add_rule_group(name) end
 

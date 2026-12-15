@@ -355,6 +355,16 @@ try {
 
 `idle` 从主阶段收包测到取出 CTOS 回包，包含两个召唤选项与八个重复效果。`select-1` 和 `select-3` 测量从 48 张候选中选卡，`battle-3` 和 `battle-7` 测量同等数量的双方表侧怪兽。后四项直接调用 C# 决策接口。每批核对所有结果，输出预热后每批单次平均耗时的中位数与 P95（微秒），以及当前线程每次调用的平均托管分配（`B/op`）。这些数据不包含启动、引擎结算或网络延迟，也不反映胜率。完整单机流程见[双内核实战测试](../YGOProSharp.Tests/SinglePlayerTests.cs)。
 
+### 真实卡组对战
+
+[实卡测试](../YGOProSharp.Tests/WindBotRealDeckTests.cs)读取仓库里的 [OldSchool](Decks/AI_OldSchool.ydk) 和 [Burn](Decks/AI_Burn.ydk)。测试只调整牌序，关闭洗牌与禁限表检查，在 EgoOcg 和原生 Classic 上使用相同的起手。默认从 `YGOProSharp.Cli/bin/Release/net10.0` 读取 `cards.cdb` 和 `script/`，也可以用 `YGO_TEST_ASSETS` 指向本地资源目录。缺少资源时实卡用例会报告跳过，[协议回放](../YGOProSharp.Tests/WindBotDeckRuleTests.cs)仍可独立运行。
+
+```powershell
+dotnet run --project YGOProSharp.Tests/YGOProSharp.Tests.csproj -c Release --no-build -- -class YGOProSharp.Tests.WindBotRealDeckTests
+```
+
+三个固定局面检查二重召唤接六星上级召唤、保留两只直攻怪兽、低 LP 时避开自身伤害。第一组在 C#、Lua 示例与最小 ERS 规则组上分别验证。另有一场 8000 LP 的双 Bot 对战，核对魔法筒、噩梦之拷问室、后续攻击和双方重试次数。这些局面用于回归验证，无法据此估计随机起手的胜率。
+
 ## 命令行与库式运行
 
 ```powershell
@@ -399,8 +409,9 @@ deck_end()
 | 规则组 | 内容 |
 |---|---|
 | `StandardRemoval`、`SolemnTraps` | 黑洞与宇宙旋风，或神之宣告、警告和通告 |
+| `OldSchoolSummonPlan` | 优先用已有攻击者或一只下级直攻取胜，检查二重召唤的后续选择。放在 `OldSchoolMonsters` 之前，回合记录由每个执行器独立维护 |
 | `OldSchoolOpening`、`OldSchoolMonsters`、`BattleTraps` | 经典卡组的清场与盖放、怪兽召唤与转表示、战斗陷阱 |
-| `BurnSpells`、`BurnTraps` | Burn 卡组的直接伤害魔法与陷阱 |
+| `BurnSpells`、`BurnTraps` | Burn 卡组的直接伤害魔法与陷阱。火炎地狱会预留自身受到的伤害和已公开的魔力之枷费用 |
 
 **卡组计划**可与 `on_*` 规则共存。1v1 中优先使用宿主指定的 `WindBotInfo.Strategy`，未指定时采用卡组的 `DeclaredStrategy`。策略没有建议就使用原执行器。Tag 对局沿用原规则。参见示范起手检索的 [Lua 卡组](Decks/Lua/ExampleYubelPlans.lua)和 [EraScript 卡组](Decks/Lua/ExampleYubelPlans.ers)。选用 `Deck=ExampleYubelPlans.ers` 时使用示例声明的规则。若要保留完整 C# 尤贝尔执行器，可按上面的独立战术示例使用 `Deck = "AI_Yubel"`。
 
