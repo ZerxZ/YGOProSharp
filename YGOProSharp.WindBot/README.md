@@ -334,6 +334,27 @@ if (advisor.GetContext() is { PendingTactic: null } view)
 
 只有确认大厅席位的 1v1 对局可用。先尝试宿主或卡组的本地策略，再尝试已登记的建议，最后回退到原执行器。顾问只能在接下来的主要阶段或战斗菜单提出一次合法选择，不能发包、打断当前评分或替换素材与连锁选卡。每局使用新通道。需要从外部 MCP 客户端调用时，见[授权配置与 Skill](../YGOProSharp.Mcp/README.md#windbot-单局顾问)。
 
+## 回放与性能复测
+
+收到 `MSG_RETRY` 时，客户端先清空当前计划，再按[本次询问的备选顺序](Game/PromptResponses.cs)尝试未用过的响应。每次询问最多重试三次，提示或等待消息不会重置计数。没有可用备选或超过次数时终止连接。卡片移动、阶段变化或新询问等会清除旧备选，迟到的重试不会重发旧动作。
+
+[固定回放](../YGOProSharp.Tests/WindBotReplayTests.cs)默认只核对决策与回包。完成 Release 构建后，在仓库根目录用 PowerShell 开启重复采样。建议在同一台机器、相同运行时和负载下对比。
+
+```powershell
+$oldBench = $env:YGOPROSHARP_BENCH
+$oldTiering = $env:DOTNET_TieredCompilation
+try {
+    $env:YGOPROSHARP_BENCH = "1"
+    $env:DOTNET_TieredCompilation = "0"
+    dotnet run --project YGOProSharp.Tests/YGOProSharp.Tests.csproj -c Release --no-build -- -class YGOProSharp.Tests.WindBotReplayTests -showLiveOutput
+} finally {
+    $env:YGOPROSHARP_BENCH = $oldBench
+    $env:DOTNET_TieredCompilation = $oldTiering
+}
+```
+
+`idle` 从主阶段收包测到取出 CTOS 回包，包含两个召唤选项与八个重复效果。`select-1` 和 `select-3` 测量从 48 张候选中选卡，`battle-3` 和 `battle-7` 测量同等数量的双方表侧怪兽。后四项直接调用 C# 决策接口。每批核对所有结果，输出预热后每批单次平均耗时的中位数与 P95（微秒），以及当前线程每次调用的平均托管分配（`B/op`）。这些数据不包含启动、引擎结算或网络延迟，也不反映胜率。完整单机流程见[双内核实战测试](../YGOProSharp.Tests/SinglePlayerTests.cs)。
+
 ## 命令行与库式运行
 
 ```powershell

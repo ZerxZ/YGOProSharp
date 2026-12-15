@@ -159,7 +159,7 @@ public sealed class BotAdvisor
     {
         internal bool Expired => channel._clock.GetElapsedTime(submitted) >= TimeSpan.FromSeconds(LifetimeSeconds);
 
-        internal BotDecision? Decide(BotObservation board, BotAction[] actions)
+        internal BotDecision? Decide(BotObservation board, ReadOnlySpan<BotAction> actions)
         {
             if (!board.IsMyTurn || Expired || strategy.Decide(board, actions) is not { } choice)
                 return null;

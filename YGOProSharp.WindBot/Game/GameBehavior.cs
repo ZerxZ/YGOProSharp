@@ -1,5 +1,4 @@
 using System;
-using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -40,13 +39,8 @@ namespace WindBot.Game
         private int _select_hint;
         private GameMessage _lastMessage;
 
-        private const int MaxRetriesPerPrompt = 3;
         private GameMessage _lastPromptMessage;
-        private readonly Queue<byte[]> _retryFallbackResponses = new();
-        private byte[] _lastSentResponse;
-        private int _consecutiveRetryCount;
-        private bool _handlingPrompt;
-        private bool _responseSentForCurrentPrompt;
+        private readonly PromptResponses _responses = new();
 
         public GameBehavior(GameClient game)
             : this(game, CardDatabase.Repository)
@@ -141,15 +135,14 @@ namespace WindBot.Game
 
                 GameMessage msg = (GameMessage)packet.ReadByte();
                 Game.SetCurrentSTOCMessage(msg.ToString());
-                if (msg != GameMessage.Retry)
-                    _consecutiveRetryCount = 0;
+                bool isPrompt = IsPromptMessage(msg);
+                if (msg is not (GameMessage.Retry or GameMessage.Hint or GameMessage.Waiting))
+                    _responses.Reset();
+                if (isPrompt)
+                    _lastPromptMessage = msg;
 
                 if (msg is GameMessage.Start or GameMessage.Win or GameMessage.DuelWinner or GameMessage.TagSwap or GameMessage.ReloadField)
                     Game.Advisor?.Close(Game.InstanceId);
-
-                bool isPrompt = IsPromptMessage(msg);
-                if (isPrompt)
-                    BeginPrompt(msg);
 
                 try
                 {
@@ -158,18 +151,22 @@ namespace WindBot.Game
                     if (Game.Advisor != null && !isPrompt && msg != GameMessage.Start)
                         Game.Advisor.Refresh(Game.InstanceId, _duel, msg == GameMessage.Retry);
                 }
+                catch (EndOfStreamException) when (isPrompt && !_responses.HasAnswered)
+                {
+                    // 截断包没有完整的合法候选，不能猜测一个响应交给引擎。
+                    _responses.Reset();
+                    _select_hint = 0;
+                    _ai.ResetPlans();
+                    Logger.WriteErrorLine($"WindBot 收到不完整的 {msg} 询问，未提交响应。");
+                }
                 catch (Exception ex)
                 {
                     Logger.WriteErrorLine($"WindBot faulted while handling {msg} [{Game.GetLogContext()}]: {ex}");
-                    if (_handlingPrompt && !_responseSentForCurrentPrompt)
+                    if (isPrompt && !_responses.HasAnswered)
                     {
                         if (!TrySendNextFallbackResponse())
                             SendResponseInt(GetEmergencyFallbackInt(_lastPromptMessage));
                     }
-                }
-                finally
-                {
-                    _handlingPrompt = false;
                 }
 
                 if (msg != GameMessage.Retry)
@@ -180,7 +177,10 @@ namespace WindBot.Game
             try
             {
                 if (id is StocMessage.JoinGame or StocMessage.TypeChange or StocMessage.ChangeSide or StocMessage.DuelEnd)
+                {
+                    _responses.Reset();
                     Game.Advisor?.Close(Game.InstanceId);
+                }
                 if (_packets.TryGetValue(id, out Action<BinaryReader> packetHandler))
                     packetHandler(packet);
             }
@@ -231,76 +231,36 @@ namespace WindBot.Game
             _ => 0
         };
 
-        private void BeginPrompt(GameMessage msg)
-        {
-            _lastPromptMessage = msg;
-            _handlingPrompt = true;
-            _responseSentForCurrentPrompt = false;
-            _lastSentResponse = null;
-            _retryFallbackResponses.Clear();
-        }
-
-        private static byte[] EncodeIntResponse(int value)
-        {
-            byte[] payload = new byte[sizeof(int)];
-            BinaryPrimitives.WriteInt32LittleEndian(payload, value);
-            return payload;
-        }
-
-        private void RegisterFallbackInt(int value)
-        {
-            RegisterFallbackBytes(EncodeIntResponse(value));
-        }
-
-        private void RegisterFallbackBytes(byte[] payload)
-        {
-            if (payload == null || payload.Length == 0 || payload.Length > 64)
-                return;
-
-            foreach (byte[] existing in _retryFallbackResponses)
-            {
-                if (existing.AsSpan().SequenceEqual(payload))
-                    return;
-            }
-
-            _retryFallbackResponses.Enqueue(payload);
-        }
-
-        private void SendResponseInt(int value)
-        {
-            _lastSentResponse = EncodeIntResponse(value);
-            _responseSentForCurrentPrompt = true;
-            Connection.Send(CtosMessage.Response, value);
-        }
+        private void SendResponseInt(int value) => SendResponse(new(value));
 
         private void SendResponseBytes(byte[] payload)
         {
-            if (payload == null || payload.Length == 0)
-            {
+            if (payload is { Length: > 0 })
+                SendResponse(new(payload));
+            else
                 SendResponseInt(GetEmergencyFallbackInt(_lastPromptMessage));
+        }
+
+        private void SendResponse(PromptResponses.Response response)
+        {
+            _responses.Record(response);
+            if (response.Payload == null)
+            {
+                Connection.Send(CtosMessage.Response, response.Value);
                 return;
             }
 
-            _lastSentResponse = payload;
-            _responseSentForCurrentPrompt = true;
             using BinaryWriter reply = GamePacketFactory.Create(CtosMessage.Response);
-            reply.Write(payload);
+            reply.Write(response.Payload);
             Connection.Send(reply);
         }
 
         private bool TrySendNextFallbackResponse()
         {
-            while (_retryFallbackResponses.Count > 0)
-            {
-                byte[] candidate = _retryFallbackResponses.Dequeue();
-                if (_lastSentResponse != null && candidate.AsSpan().SequenceEqual(_lastSentResponse))
-                    continue;
-
-                SendResponseBytes(candidate);
-                return true;
-            }
-
-            return false;
+            if (!_responses.TryTake(out var response))
+                return false;
+            SendResponse(response);
+            return true;
         }
 
         private void RegisterPackets()
@@ -624,19 +584,21 @@ namespace WindBot.Game
         private void OnRetry(BinaryReader packet)
         {
             _ai.ResetPlans();
-            _consecutiveRetryCount++;
-            Logger.WriteErrorLine(
-                $"Got MSG_RETRY (#{_consecutiveRetryCount}/{MaxRetriesPerPrompt}). LastPrompt={_lastPromptMessage}, LastMessage={_lastMessage}, Context=[{Game.GetLogContext()}]");
-
-            if (_consecutiveRetryCount <= MaxRetriesPerPrompt && TrySendNextFallbackResponse())
+            if (!_responses.HasAnswered)
             {
-                Logger.DebugWriteLine($"WindBot recovered from MSG_RETRY #{_consecutiveRetryCount} for {_lastPromptMessage} using legal fallback response.");
+                Logger.DebugWriteLine($"Ignoring MSG_RETRY without a pending response. LastMessage={_lastMessage}");
+                return;
+            }
+
+            if (TrySendNextFallbackResponse())
+            {
+                Logger.DebugWriteLine($"WindBot recovered from MSG_RETRY #{_responses.Retries} for {_lastPromptMessage} using legal fallback response.");
                 return;
             }
 
             _ai.OnRetry();
             Connection.Close();
-            Logger.WriteErrorLine($"Got MSG_RETRY exceeding limit ({MaxRetriesPerPrompt}). LastPrompt={_lastPromptMessage}, LastMessage={_lastMessage}");
+            Logger.WriteErrorLine($"MSG_RETRY: no unused response or retry budget left ({PromptResponses.MaxRetries}). LastPrompt={_lastPromptMessage}, LastMessage={_lastMessage}");
         }
 
         private void OnHint(BinaryReader packet)
@@ -1382,13 +1344,13 @@ namespace WindBot.Game
             }
 
             // ocgcore sort_card accepts 0xff as "keep original order".
-            RegisterFallbackBytes([0xff]);
+            _responses.Add([0xff]);
             if (count > 0 && count <= 64)
             {
                 byte[] identity = new byte[count];
                 for (int i = 0; i < count; ++i)
                     identity[i] = (byte)i;
-                RegisterFallbackBytes(identity);
+                _responses.Add(identity);
             }
 
             IList<ClientCard> selected = _ai.OnCardSorting(cards);
@@ -1443,7 +1405,7 @@ namespace WindBot.Game
 
         private void OnChainSorting(BinaryReader packet)
         {
-            RegisterFallbackInt(-1);
+            _responses.Add(-1);
             SendResponseInt(-1);
         }
 
@@ -1610,23 +1572,13 @@ namespace WindBot.Game
             battle.CanMainPhaseTwo = prompt.CanMainPhaseTwo;
             battle.CanEndPhase = prompt.CanEnd;
 
-            // 预登记合法兜底响应，保证异常或 MSG_RETRY 时总能平稳推进战斗阶段
-            if (battle.CanMainPhaseTwo)
-                RegisterFallbackInt(new BattlePhaseAction(BattlePhaseAction.BattleAction.ToMainPhaseTwo).ToValue());
-            if (battle.CanEndPhase)
-                RegisterFallbackInt(new BattlePhaseAction(BattlePhaseAction.BattleAction.ToEndPhase).ToValue());
-            if (atkCount > 0)
-                RegisterFallbackInt(new BattlePhaseAction(BattlePhaseAction.BattleAction.Attack, 0).ToValue());
-            if (actCount > 0)
-                RegisterFallbackInt(new BattlePhaseAction(BattlePhaseAction.BattleAction.Activate, 0).ToValue());
-
+            _responses.AddBattle(prompt);
             BattlePhaseAction chosen = _ai.OnSelectBattleCmd(battle);
             int value = chosen?.ToValue() ?? -1;
             if (chosen == null || !prompt.Allows(value))
             {
                 Logger.WriteErrorLine($"Invalid BattlePhaseAction (value=0x{value:X8}, act={actCount}, atk={atkCount}, m2={battle.CanMainPhaseTwo}, ep={battle.CanEndPhase}); using legal fallback.");
-                if (!TrySendNextFallbackResponse())
-                    SendResponseInt(new BattlePhaseAction(BattlePhaseAction.BattleAction.ToEndPhase).ToValue());
+                TrySendNextFallbackResponse();
                 return;
             }
 
@@ -1727,23 +1679,16 @@ namespace WindBot.Game
             int min, int max, bool cancelable, bool isTribute)
         {
             if (cancelable)
-                RegisterFallbackInt(-1);
+                _responses.Add(-1);
 
-            IList<ClientCard> legalSelection = null;
             if (isTribute)
             {
-                legalSelection = _ai.FindTributeSelection(cards, min, max);
+                var legal = _ai.FindTributeSelection(cards, min, max);
+                if (legal is { Count: > 0 and <= 63 })
+                    _responses.Add(EncodeCardSelection(cards, legal));
             }
-            else if (cards.Count >= min && min > 0)
-            {
-                int take = Math.Min(Math.Min(min, max), Math.Min(cards.Count, 63));
-                legalSelection = cards.Take(take).ToList();
-            }
-
-            if (legalSelection != null && legalSelection.Count > 0 && legalSelection.Count <= 63)
-                RegisterFallbackBytes(EncodeCardSelection(cards, legalSelection));
-            else if (cards.Count > 0 && max > 0)
-                RegisterFallbackBytes([1, 0]);
+            else if (max > 0 && min <= max)
+                _responses.AddCardGroups(cards.Count, Math.Max(1, min));
         }
 
         private static byte[] EncodeCardSelection(IList<ClientCard> cards, IList<ClientCard> selected)
@@ -1838,11 +1783,8 @@ namespace WindBot.Game
             int selectedCount = prompt.Selected.Length;
             bool canStop = prompt.Cancelable || prompt.Finishable;
             if (canStop)
-                RegisterFallbackInt(-1);
-            if (count > 0)
-                RegisterFallbackBytes([1, 0]);
-            else if (selectedCount > 0)
-                RegisterFallbackBytes([1, (byte)count]);
+                _responses.Add(-1);
+            _responses.AddCardGroups(count > 0 ? count : selectedCount, 1);
 
             // 没有可加入的卡时，只能结束选择，或撤回第一张已选卡。
             if (count == 0)
@@ -1872,6 +1814,7 @@ namespace WindBot.Game
             _ai.EffectPlans?.FinishActivation();
             if (!ClassicChainPrompt.TryRead(packet, out var prompt))
             {
+                _ai.ResetPlans();
                 Logger.WriteErrorLine("连锁询问不完整，未提交响应。");
                 return;
             }
@@ -1900,9 +1843,8 @@ namespace WindBot.Game
             }
 
             int firstForced = forces.IndexOf(true);
-            RegisterFallbackInt(firstForced);
-            if (count > 0)
-                RegisterFallbackInt(0);
+            _responses.Add(firstForced);
+            _responses.AddIndices(count);
             if (count == 0 || count == 1 && firstForced == 0)
             {
                 SendResponseInt(firstForced);
@@ -1938,7 +1880,7 @@ namespace WindBot.Game
             }
 
             byte[] greedyFallback = BuildCounterResponse(BuildGreedyCounterAllocation(quantity, counters));
-            RegisterFallbackBytes(greedyFallback);
+            _responses.Add(greedyFallback);
 
             IList<int> used = _ai.OnSelectCounter(type, quantity, cards, counters);
             if (!IsValidCounterAllocation(used, quantity, counters))
@@ -2001,8 +1943,8 @@ namespace WindBot.Game
             packet.ReadByte();
             int desc = packet.ReadInt32();
 
-            RegisterFallbackInt(0);
-            RegisterFallbackInt(1);
+            _responses.Add(0);
+            _responses.Add(1);
 
             int promptDescription = desc;
             if (desc == 0 || desc == 221)
@@ -2031,23 +1973,12 @@ namespace WindBot.Game
         {
             if (!ClassicIdlePrompt.TryRead(packet, out var options, out var cards))
             {
+                _ai.ResetPlans();
                 Logger.WriteErrorLine("主要阶段询问不完整或没有可用命令，未提交响应。");
                 return;
             }
 
-            // 重试顺序保持兼容。登记依据是原包，不能因本地缺卡而丢失可用命令。
-            if (options.CanEnd)
-                RegisterFallbackInt((int)ClassicIdleCommand.EndPhase);
-            if (options.CanBattle)
-                RegisterFallbackInt((int)ClassicIdleCommand.BattlePhase);
-            foreach (var choice in cards)
-            {
-                if (choice.Index == 0)
-                    RegisterFallbackInt(choice.Response);
-            }
-            if (options.CanShuffle)
-                RegisterFallbackInt((int)ClassicIdleCommand.ShuffleHand);
-
+            _responses.AddIdle(options, cards.AsSpan());
             _duel.MainPhase = MainPhase.FromPrompt(_duel, options, cards.AsSpan());
             int value = _ai.OnSelectIdleCmd(_duel.MainPhase)?.ToValue() ?? -1;
             if (options.Allows(value))
@@ -2068,9 +1999,7 @@ namespace WindBot.Game
             for (int i = 0; i < count; ++i)
                 options.Add(packet.ReadInt32());
 
-            RegisterFallbackInt(0);
-            if (count > 1)
-                RegisterFallbackInt(1);
+            _responses.AddIndices(count);
 
             int selected = _ai.OnSelectOption(options);
             if (count <= 0)
@@ -2089,9 +2018,9 @@ namespace WindBot.Game
             int required = Math.Max(1, count);
             uint safeMask = BuildValidPlaceSelection(0u, field, required);
             if (safeMask != 0u)
-                RegisterFallbackBytes(EncodePlaceSelection(safeMask, required));
+                _responses.Add(EncodePlaceSelection(safeMask, required));
             else if (count == 0)
-                RegisterFallbackBytes([0, 0, 0]);
+                _responses.Add([0, 0, 0]);
 
             uint selected = func(_select_hint, count, field);
             _select_hint = 0;
@@ -2199,9 +2128,9 @@ namespace WindBot.Game
                 positions.Add(CardPosition.FaceDownDefence);
 
             foreach (CardPosition allowed in positions)
-                RegisterFallbackInt((int)allowed);
+                _responses.Add((int)allowed);
             if (positions.Count == 0)
-                RegisterFallbackInt((int)CardPosition.FaceUpAttack);
+                _responses.Add((int)CardPosition.FaceUpAttack);
 
             if (pos == 0x1 || pos == 0x2 || pos == 0x4 || pos == 0x8)
             {
@@ -2240,7 +2169,7 @@ namespace WindBot.Game
 
             var fallback = _ai.FindSumSelection(cards, mandatoryCards, sumval, min, max, exactEqual);
             if (fallback != null)
-                RegisterFallbackBytes(Encode(fallback));
+                _responses.Add(Encode(fallback));
 
             if (_ai.SelectSumWithSkills(prompt, hint) is { } planned)
             {
@@ -2294,8 +2223,8 @@ namespace WindBot.Game
         {
             packet.ReadByte(); // player
             int desc = packet.ReadInt32();
-            RegisterFallbackInt(0);
-            RegisterFallbackInt(1);
+            _responses.Add(0);
+            _responses.Add(1);
             int reply;
             if (desc == 30)
                 reply = _ai.OnSelectBattleReplay() ? 1 : 0;
@@ -2321,7 +2250,7 @@ namespace WindBot.Game
             }
 
             int fallbackMask = BuildBitmaskFallback(available, 7, count);
-            RegisterFallbackInt(fallbackMask);
+            _responses.Add(fallbackMask);
 
             IList<CardAttribute> chosen = _ai.OnAnnounceAttrib(count, attributes);
             int reply = 0;
@@ -2507,8 +2436,8 @@ namespace WindBot.Game
                 Logger.WriteErrorLine($"OnAnnounceCard found no exact match in CardRepository; falling back to {avail.Count} candidate(s).");
             }
 
-            for (int i = 0; i < avail.Count && i < 3; ++i)
-                RegisterFallbackInt(avail[i]);
+            for (int i = 0; i < avail.Count && i <= PromptResponses.MaxRetries; ++i)
+                _responses.Add(avail[i]);
 
             int selected = _ai.OnAnnounceCard(avail);
             if (avail.Count > 0 && !avail.Contains(selected))
@@ -2524,9 +2453,7 @@ namespace WindBot.Game
             for (int i = 0; i < count; ++i)
                 numbers.Add(packet.ReadInt32());
 
-            RegisterFallbackInt(0);
-            if (count > 1)
-                RegisterFallbackInt(1);
+            _responses.AddIndices(count);
 
             int selected = _ai.OnAnnounceNumber(numbers);
             if (count <= 0 || selected < 0 || selected >= count)
@@ -2549,7 +2476,7 @@ namespace WindBot.Game
             }
 
             int fallbackMask = BuildBitmaskFallback(available, 26, count);
-            RegisterFallbackInt(fallbackMask);
+            _responses.Add(fallbackMask);
 
             IList<CardRace> chosen = _ai.OnAnnounceRace(count, races);
             int reply = 0;
@@ -2583,9 +2510,9 @@ namespace WindBot.Game
         private void OnRockPaperScissors(BinaryReader packet)
         {
             packet.ReadByte(); // player
-            RegisterFallbackInt(1);
-            RegisterFallbackInt(2);
-            RegisterFallbackInt(3);
+            _responses.Add(1);
+            _responses.Add(2);
+            _responses.Add(3);
             int result;
             if (_hand > 0)
                 result = _hand;

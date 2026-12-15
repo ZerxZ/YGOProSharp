@@ -7,7 +7,7 @@ internal sealed class StrategyEvaluator(WindBotPlayer player, Action<BotSuggesti
 {
     internal EffectPlanTracker EffectPlans { get; } = new();
 
-    internal BotDecision? Decide(BotObservation board, BotAction[] actions,
+    internal BotDecision? Decide(BotObservation board, ReadOnlySpan<BotAction> actions,
         BotContinuation continuation = null, SummonTracker.Trigger trigger = null)
     {
         try

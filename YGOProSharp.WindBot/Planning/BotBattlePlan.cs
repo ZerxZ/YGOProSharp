@@ -54,7 +54,8 @@ public sealed class BotBattlePlan(int score = 100)
             || board.OpponentMonsters.Length > 7 || board.OpponentLifePoints <= 0)
             return null;
 
-        var attackers = new List<(int Index, BotAction Action)>();
+        Span<int> attackers = stackalloc int[7];
+        int count = 0;
         int? main2 = null, end = null;
         for (int i = 0; i < actions.Length; i++)
         {
@@ -66,16 +67,20 @@ public sealed class BotBattlePlan(int score = 100)
             else if (action is { Kind: BotActionKind.Attack, Attack: > 0, IsOpponent: not true,
                 Location: null or CardLocation.MonsterZone })
             {
-                if (attackers.Count == 7 || action.MonsterSlot != null
-                    && attackers.Any(pair => pair.Action.MonsterSlot == action.MonsterSlot))
+                if (count == attackers.Length)
                     return null;
-                attackers.Add((i, action));
+                if (action.MonsterSlot is int slot)
+                {
+                    foreach (int previous in attackers[..count])
+                        if (actions[previous].MonsterSlot == slot)
+                            return null;
+                }
+                attackers[count++] = i;
             }
         }
 
         var defenders = board.OpponentMonsters;
-        var memo = new Dictionary<(int Attackers, int Defenders), Line>();
-        Line best = Solve((1 << attackers.Count) - 1, (1 << defenders.Length) - 1);
+        var best = BattleSearch.Find(actions, attackers[..count], defenders.AsSpan(), board.OpponentLifePoints);
         if (best.Index < 0)
             return (main2 ?? end) is int exit ? new BotDecision(exit, Score) : null;
         return new BotDecision(best.Index, Score)
@@ -83,45 +88,6 @@ public sealed class BotBattlePlan(int score = 100)
             Attack = new BotAttackIntent(best.Target, best.Target is int defender ? defenders[defender].Slot : null,
                 best.Damage, best.Total, best.Defeated)
         };
-
-        // 至多七个攻击者和七个目标。攻击者与场上目标各占一个位掩码，重复局面只求解一次。
-        Line Solve(int ready, int remaining)
-        {
-            if (memo.TryGetValue((ready, remaining), out var cached))
-                return cached;
-            var result = new Line(-1, null, 0, 0, 0);
-            for (int a = 0; a < attackers.Count; a++)
-            {
-                if ((ready & (1 << a)) == 0)
-                    continue;
-                var (index, action) = attackers[a];
-                int attack = action.Attack.Value;
-                int rest = ready & ~(1 << a);
-                // 清场后估算剩余怪兽的直攻机会。实际直攻始终要等新菜单授权。
-                if (action.CanDirectAttack || remaining == 0 && !defenders.IsEmpty)
-                    Consider(index, null, attack, Solve(rest, remaining));
-                for (int d = 0; d < defenders.Length; d++)
-                {
-                    if ((remaining & (1 << d)) != 0 && Damage(attack, defenders[d]) is int damage)
-                        Consider(index, d, damage, Solve(rest, remaining & ~(1 << d)));
-                }
-            }
-            return memo[(ready, remaining)] = result;
-
-            void Consider(int index, int? target, int damage, Line tail)
-            {
-                var line = new Line(index, target, damage, damage + tail.Total, tail.Defeated + (target.HasValue ? 1 : 0));
-                if (line.Rank(board.OpponentLifePoints).CompareTo(result.Rank(board.OpponentLifePoints)) > 0)
-                    result = line;
-            }
-        }
-    }
-
-    private readonly record struct Line(int Index, int? Target, int Damage, long Total, int Defeated)
-    {
-        // 当前可取胜优先。否则先保留本轮取胜机会，再比较清场数量和伤害。
-        internal (bool, bool, bool, int, long, int) Rank(int life) =>
-            (Damage >= life, Damage >= life && Target == null, Total >= life, Defeated, Total, Damage);
     }
 
     internal static int? Damage(int attack, BotMonster monster) => monster.Position switch

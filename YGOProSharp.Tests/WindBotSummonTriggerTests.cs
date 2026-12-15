@@ -121,7 +121,8 @@ public sealed class WindBotSummonTriggerTests
                 match.Feed([(byte)message, .. Code((int)DuelPhase.Main2)[..2]]);
                 break;
             case GameMessage.Retry:
-                match.Ask([(byte)message]);
+                match.Feed([(byte)message]);
+                Assert.Empty(match.Bot.DrainCtosPackets());
                 break;
             case GameMessage.Move: // 离场后另一张同名卡进入相同格位
                 match.Feed([(byte)message, .. Code(Source), 0, (byte)CardLocation.MonsterZone, 2, 1,

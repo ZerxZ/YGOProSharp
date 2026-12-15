@@ -70,6 +70,81 @@ public sealed class WindBotBattlePlanTests
         Assert.Null(strategy.Decide(main with { Monsters = [] }, [new(BotActionKind.BattlePhase)]));
     }
 
+    [Fact]
+    public void BattleSearchMatchesExhaustiveChoicesOnSmallPublicBoards()
+    {
+        var random = new Random(2471);
+        for (int sample = 0; sample < 256; sample++)
+        {
+            var defenders = Enumerable.Range(0, random.Next(5)).Select(i => random.Next(4) switch
+            {
+                0 => new BotMonster(null, null, null, CardPosition.FaceDownDefence) { Slot = 6 - i },
+                1 => new BotMonster(Other, 0, random.Next(5) * 500, CardPosition.FaceUpDefence) { Slot = 6 - i },
+                _ => AttackMode(random.Next(5) * 500, 6 - i)
+            }).ToArray();
+            var board = Board with { OpponentLifePoints = random.Next(1, 10) * 500, OpponentMonsters = [.. defenders] };
+            BotAction[] menu = [new(BotActionKind.EndPhase), .. Enumerable.Range(0, random.Next(1, 5))
+                .Select(i => Attack(random.Next(1, 7) * 500, random.Next(3) == 0) with { MonsterSlot = i })];
+            var expected = Enumerate(Enumerable.Range(1, menu.Length - 1).ToArray(),
+                Enumerable.Range(0, defenders.Length).ToArray());
+            Assert.Equal(expected, Bot.Decide(board, menu));
+
+            // 独立枚举每个允许的动作，移除已用下标，不使用生产代码的位掩码、缓存或比较器。
+            BotDecision Enumerate(int[] attackers, int[] targets)
+            {
+                var best = new BotDecision(0, 100);
+                foreach (int i in attackers)
+                {
+                    int power = menu[i].Attack!.Value;
+                    int[] rest = [.. attackers.Where(index => index != i)];
+                    if (menu[i].CanDirectAttack || targets.Length == 0 && defenders.Length > 0)
+                        Consider(null, power, targets);
+                    foreach (int d in targets)
+                    {
+                        var target = defenders[d];
+                        if (target.Position == CardPosition.FaceUpAttack && target.Attack < power)
+                            Consider(d, power - target.Attack.Value, [.. targets.Where(index => index != d)]);
+                        if (target.Position == CardPosition.FaceUpDefence && target.Defense < power)
+                            Consider(d, 0, [.. targets.Where(index => index != d)]);
+                    }
+
+                    void Consider(int? target, int damage, int[] left)
+                    {
+                        var tail = Enumerate(rest, left).Attack.GetValueOrDefault();
+                        var attack = new BotAttackIntent(target, target is int d ? defenders[d].Slot : null, damage,
+                            damage + tail.ProjectedDamage, tail.MonstersDefeated + (target.HasValue ? 1 : 0));
+                        if (Rank(attack).CompareTo(Rank(best.Attack.GetValueOrDefault())) > 0)
+                            best = new BotDecision(i, 100) { Attack = attack };
+                    }
+                }
+                return best;
+            }
+
+            (bool, bool, bool, int, long, int) Rank(BotAttackIntent intent) =>
+                (intent.Damage >= board.OpponentLifePoints, intent.Direct && intent.Damage >= board.OpponentLifePoints,
+                    intent.ProjectedDamage >= board.OpponentLifePoints, intent.MonstersDefeated, intent.ProjectedDamage, intent.Damage);
+        }
+    }
+
+    [Fact]
+    public void PooledSearchKeepsConcurrentBoardsIndependentAndTotalsWide()
+    {
+        BotAction[] menu = [.. Enumerable.Range(0, 7).Select(i => Attack(int.MaxValue) with { MonsterSlot = i })];
+        Parallel.For(0, 64, sample =>
+        {
+            int defense = sample % 2 == 0 ? int.MaxValue : sample;
+            var board = Board with { OpponentMonsters = [.. Enumerable.Range(0, 7).Select(i => AttackMode(defense, i))] };
+            var decision = Bot.Decide(board, menu);
+            if (defense == int.MaxValue)
+                Assert.Null(decision);
+            else
+                Assert.Equal(new BotAttackIntent(0, 0, int.MaxValue - defense, 7L * (int.MaxValue - defense), 7),
+                    decision!.Value.Attack);
+        });
+        Assert.Null(Bot.Decide(Board, [.. menu, Attack(2000, true)]));
+        Assert.Null(Bot.Decide(Board, [menu[0], menu[0] with { CanDirectAttack = true }]));
+    }
+
     private static void Start(WindBotTestMatch match)
     {
         match.Feed([(byte)GameMessage.NewTurn, 0]);

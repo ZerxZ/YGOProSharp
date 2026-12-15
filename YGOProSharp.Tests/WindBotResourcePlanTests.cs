@@ -132,7 +132,10 @@ public sealed class WindBotResourcePlanTests
         if (reason != "missing end")
             match.Feed([(byte)GameMessage.ChainEnd]);
         if (reason == "retry")
-            match.Ask([(byte)GameMessage.Retry]);
+        {
+            match.Feed([(byte)GameMessage.Retry]);
+            Assert.Empty(match.Bot.DrainCtosPackets());
+        }
         if (reason == "phase")
             match.Feed([(byte)GameMessage.NewPhase, .. Code((int)DuelPhase.Main2)[..2]]);
         Assert.Equal((int)ClassicIdleCommand.EndPhase, Idle(match, Other, CardLocation.Hand));

@@ -25,7 +25,9 @@ internal sealed class SkillDecisions
 
     internal MainPhaseAction Select(MainPhase main, BotAdvisor.Offer advice)
     {
-        var menu = new Menu<MainPhaseAction>();
+        var menu = new Menu<MainPhaseAction>(main.SummonableCards.Count + main.SpecialSummonableCards.Count
+            + main.ReposableCards.Count + main.MonsterSetableCards.Count + main.SpellSetableCards.Count
+            + main.ActivableCards.Count + 2);
         for (int i = 0; i < main.SummonableCards.Count; i++)
         {
             var card = main.SummonableCards[i];
@@ -60,7 +62,7 @@ internal sealed class SkillDecisions
     internal BattlePhaseAction Select(BattlePhase battle, ISet<ClientCard> rejected, BotAdvisor.Offer advice)
     {
         Battles.Reset();
-        var menu = new Menu<BattlePhaseAction>();
+        var menu = new Menu<BattlePhaseAction>(battle.ActivableCards.Count + battle.AttackableCards.Count + 2);
         for (int i = 0; i < battle.ActivableCards.Count; i++)
         {
             int index = i < battle.ActivableIndexes.Count ? battle.ActivableIndexes[i] : i;
@@ -175,21 +177,23 @@ internal sealed class SkillDecisions
         return [.. indices.Select(i => order[i])];
     }
 
-    private sealed class Menu<T> where T : class
+    // 两个阶段至多各有两个阶段切换选项。只把实际可选的部分传给决策器。
+    private sealed class Menu<T>(int capacity) where T : class
     {
-        private readonly List<BotAction> _actions = new();
-        private readonly List<(T Response, ClientCard Source)> _responses = new();
+        private readonly BotAction[] _actions = new BotAction[capacity];
+        private readonly (T Response, ClientCard Source)[] _responses = new (T, ClientCard)[capacity];
+        private int _count;
 
         internal void Add(BotAction action, T response, ClientCard source = null)
         {
-            _actions.Add(action);
-            _responses.Add((response, source));
+            _actions[_count] = action;
+            _responses[_count++] = (response, source);
         }
 
         internal T Choose(StrategyEvaluator evaluator, BotObservation board, BotContinuation continuation = null,
             SummonTracker summons = null, BattleTracker battles = null, BotAdvisor.Offer advice = null)
         {
-            var actions = _actions.ToArray();
+            var actions = _actions.AsSpan(0, _count);
             if ((evaluator.Decide(board, actions, continuation) ?? advice?.Decide(board, actions)) is not { } decision)
                 return null;
             var (response, source) = _responses[decision.ActionIndex];

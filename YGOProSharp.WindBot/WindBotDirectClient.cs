@@ -79,14 +79,23 @@ public sealed class WindBotDirectClient : IDisposable
     /// </summary>
     public void FeedStocPacket(ReadOnlySpan<byte> packet, bool autoTick = true)
     {
-        ThrowIfDisposed();
-        if (!IsStarted)
-            throw new InvalidOperationException("WindBotDirectClient must be started before feeding STOC packets.");
+        EnsureStartedForPacket();
         if (packet.IsEmpty)
             throw new ArgumentException("STOC packet cannot be empty.", nameof(packet));
 
-        _hostTransport.BeginSend(packet.ToArray());
+        SendPacket(packet.ToArray(), autoTick);
+    }
 
+    private void EnsureStartedForPacket()
+    {
+        ThrowIfDisposed();
+        if (!IsStarted)
+            throw new InvalidOperationException("WindBotDirectClient must be started before feeding STOC packets.");
+    }
+
+    private void SendPacket(byte[] packet, bool autoTick)
+    {
+        _hostTransport.BeginSend(packet);
         if (autoTick)
             Client.Tick();
     }
@@ -96,12 +105,14 @@ public sealed class WindBotDirectClient : IDisposable
     /// </summary>
     public void FeedStocPacket(StocMessage message, ReadOnlySpan<byte> payload = default, bool autoTick = true)
     {
+        EnsureStartedForPacket();
+
         byte[] packet = new byte[1 + payload.Length];
         packet[0] = (byte)message;
         if (!payload.IsEmpty)
             payload.CopyTo(packet.AsSpan(1));
 
-        FeedStocPacket(packet, autoTick);
+        SendPacket(packet, autoTick);
     }
 
     /// <summary>

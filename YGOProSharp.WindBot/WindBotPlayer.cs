@@ -185,24 +185,44 @@ public sealed class WindBotPlayer
         if (selection.Min < 0 || selection.Max < selection.Min)
             throw new ArgumentOutOfRangeException(nameof(board), "选卡数量范围无效。");
 
-        var ranked = new List<BotDecision>();
+        int take = selection.Stepwise ? 1 : Math.Max(1, selection.Min);
+        // 单选只跟踪最高分。多选只排索引和分数，不为每张卡携带效果、召唤和战斗计划。
+        int capacity = take == 1 ? 0 : candidates.Length;
+        Span<RankedCard> ranked = capacity <= 128 ? stackalloc RankedCard[capacity] : new RankedCard[capacity];
+        int count = 0;
+        RankedCard best = default;
         for (int i = 0; i < candidates.Length; ++i)
         {
             if (candidates[i].Kind != BotActionKind.SelectCard)
                 throw new ArgumentException("只能传入选卡候选。", nameof(candidates));
-            if (Score(board, candidates[i]) is int score)
-                ranked.Add(new(i, score));
+            if (Score(board, candidates[i]) is not int score)
+                continue;
+            if (take > 1)
+                ranked[count] = new(i, score);
+            else if (count == 0 || score > best.Score)
+                best = new(i, score);
+            count++;
         }
-        int? stopScore = selection.StopKind is { } stop ? Score(board, new(stop)) : null;
-        int take = selection.Stepwise ? 1 : Math.Max(1, selection.Min);
-        if (ranked.Count < take || (!selection.Stepwise && take > selection.Max))
-            return stopScore.HasValue ? ImmutableArray<int>.Empty : null;
 
-        ranked.Sort(static (a, b) => a.Score != b.Score
-            ? b.Score.CompareTo(a.Score) : a.ActionIndex.CompareTo(b.ActionIndex));
+        int? stopScore = selection.StopKind is { } stop ? Score(board, new(stop)) : null;
+        if (count < take || (!selection.Stepwise && take > selection.Max))
+            return stopScore.HasValue ? ImmutableArray<int>.Empty : null;
+        if (take == 1)
+            return stopScore > best.Score ? ImmutableArray<int>.Empty : [best.Index];
+
+        ranked[..count].Sort();
         if (stopScore > ranked[0].Score)
             return ImmutableArray<int>.Empty;
-        return [.. ranked.Take(take).Select(choice => choice.ActionIndex)];
+        var result = ImmutableArray.CreateBuilder<int>(take);
+        for (int i = 0; i < take; i++)
+            result.Add(ranked[i].Index);
+        return result.MoveToImmutable();
+    }
+
+    private readonly record struct RankedCard(int Index, int Score) : IComparable<RankedCard>
+    {
+        public int CompareTo(RankedCard other) =>
+            Score != other.Score ? other.Score.CompareTo(Score) : Index.CompareTo(other.Index);
     }
 
     private int? Score(BotObservation board, BotAction action)

@@ -142,7 +142,9 @@ public sealed class WindBotContinuationTests
                 match.Feed([(byte)GameMessage.NewPhase, (byte)DuelPhase.Main1, 0]);
                 break;
             case GameMessage.Retry:
-                match.Ask([(byte)GameMessage.Retry]);
+                // 已收到入手移动，迟到的重试必须清空计划，不能再提交上一轮的选卡。
+                match.Feed([(byte)GameMessage.Retry]);
+                Assert.Empty(match.Bot.DrainCtosPackets());
                 EndChain(match);
                 break;
             default:

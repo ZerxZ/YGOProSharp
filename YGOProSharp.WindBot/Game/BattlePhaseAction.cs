@@ -31,9 +31,8 @@ namespace WindBot.Game
             Index = indexes[(int)action];
         }
 
-        public int ToValue()
-        {
-            return (Index << 16) + (int)Action;
-        }
+        internal static int Encode(BattleAction action, int index) => (index << 16) + (int)action;
+
+        public int ToValue() => Encode(Action, Index);
     }
 }

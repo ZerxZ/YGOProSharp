@@ -171,9 +171,12 @@ public sealed class WindBotPromptSkillTests
     public void TruncatedPromptsCannotEmitResponsesOrReuseCandidates()
     {
         using var match = new Match(new WindBotPlayer(BotSkills.ChainEffect(1001)));
-        foreach (var packet in new[] { Chain(), Cards() })
+        byte[] option = [(byte)GameMessage.SelectOption, 0, 1, 123, 0, 0, 0];
+        byte[] position = [(byte)GameMessage.SelectPosition, 0, 0xe9, 3, 0, 0, 1];
+        foreach (var packet in new[] { Chain(), Cards(), option, position })
         {
             match.Feed(packet[..^1]);
+            match.Feed([(byte)GameMessage.Retry]);
             Assert.Empty(match.Bot.DrainCtosPackets());
         }
         Assert.Equal(0, match.Legacy.Chains + match.Legacy.Selections);
