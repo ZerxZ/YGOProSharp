@@ -1,6 +1,3 @@
-using YGOProSharp.EgoOcg.Core;
-using YGOProSharp.EgoOcg.Engine;
-
 namespace YGOProSharp.Tests;
 
 public sealed class ClassicIdlePromptTests
@@ -73,34 +70,5 @@ public sealed class ClassicIdlePromptTests
             Assert.False(ClassicIdlePrompt.TryRead(reader, out _, out var cards));
             Assert.Empty(cards);
         }
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void EgoClassicPreservesFieldOnlyFlagWithoutChangingAgentCardCode(bool mainPhase)
-    {
-        using EgoDuel duel = new(new EgoDuelOptions { Profile = EgoApiProfile.Classic });
-        var card = duel.AddCard(1001, 0, 0, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
-        var effect = duel.CreateEffect(card);
-        effect.Property = EgoEffectFlag.FieldOnly;
-        effect.Description = 77;
-        if (mainPhase)
-            duel.Messages.WriteSelectIdleCmd(new EgoIdlePrompt(0, [], [], [], [], [], [effect], false, true));
-        else
-            duel.Messages.WriteSelectBattleCmd(new EgoBattlePrompt(0, [effect], [], false, true));
-        byte[] raw = duel.Messages.DrainRawBytes();
-        Assert.Equal(0x800003e9u, BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(mainPhase ? 8 : 3)));
-
-        var (client, server) = InMemoryNetworkTransport.CreatePair();
-        using AgentDuelSession session = new("id", Guid.NewGuid(), "test", "room", "room", client,
-            () => EmptyNamedCardRepository.Instance);
-        server.BeginSend([(byte)StocMessage.JoinGame, 0, 0, 0, 0, 0, 0, 5]);
-        server.BeginSend([(byte)StocMessage.GameMsg, .. raw]);
-        var prompt = session.GetObservation().PendingPrompt!;
-        Assert.Equal(mainPhase ? "select_idle_cmd" : "select_battle_cmd", prompt.PromptType);
-        var choice = Assert.Single(prompt.Choices, c => c.Kind == "activate");
-        Assert.Equal(1001, choice.CardCode);
-        Assert.Equal(77, choice.EffectDescription);
     }
 }

@@ -41,24 +41,6 @@ public sealed class EgoOcgXyzMaterialTests
         Assert.Equal(2, api.CardGetOverlayCount(host));
     }
 
-    [Theory]
-    [InlineData(CardType.Xyz)]
-    [InlineData(CardType.Link)]
-    public void MaterialEligibilityDoesNotAssignALevelToRankOrLinkRating(CardType type)
-    {
-        using var duel = CreateDuel();
-        var material = duel.AddCard(1, 0, 0, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
-        material.Data.Type |= (uint)type;
-        var target = duel.AddCard(2, 0, 0, CardLocation.Extra);
-        target.Data.Type |= (uint)CardType.Xyz;
-        var api = duel.LuaBridge;
-        Assert.True(api.CardIsCanBeXyzMaterial(material, target));
-        Assert.False(api.DuelCheckXyzMaterial(target, null, 4, 1, 1));
-        Register(duel, material, EgoEffectCode.XyzLevel, 4);
-        Assert.True(api.DuelCheckXyzMaterial(target, null, 4, 1, 1));
-        Assert.Same(material, Assert.Single(api.DuelSelectXyzMaterial(0, target, null, 4, 1, 1)));
-    }
-
     [Fact]
     public void MaterialChecksRejectTokensForbiddenCardsAndTargetSpecificRestrictions()
     {

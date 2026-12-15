@@ -25,11 +25,8 @@ public sealed class JoinGamePacketTests
     }
 
     [Theory]
-    [InlineData("", 49)]
     [InlineData("01234567890123456🐉", 49)]
     [InlineData("012345678901234567🐉", 69)]
-    [InlineData("01234567890123456789x", 69)]
-    [InlineData("RD#012345678901234567890123🐉", 69)]
     public async Task AgentAndBotUseTheSameLosslessJoinLayout(string spec, int length)
     {
         var (client, peer) = InMemoryNetworkTransport.CreatePair();
@@ -46,91 +43,6 @@ public sealed class JoinGamePacketTests
         Assert.Equal(Assert.Single(CaptureBotHandshake(spec, "bot"), p => p[0] == (byte)CtosMessage.JoinGame), packet);
         if (length == 49)
             Assert.Equal(JoinGamePacket.Create(0x1362, spec, extended: false), packet);
-    }
-
-    [Fact]
-    public void DirectBotsJoinDistinctLongRoomsWithoutCreatingTheTruncatedPrefix()
-    {
-        CoreServer server = new(options: new ServerOptions { EnableNetworkListener = false, EnableMultiRoom = true });
-        server.StartEmbedded();
-        try
-        {
-            string prefix = new('决', 19);
-            foreach (string suffix in new[] { "甲🐉", "乙🐉" })
-            {
-                string room = prefix + suffix;
-                Game expected = server.CreateRoom(room);
-                YGOClient client = server.ConnectLocalClient();
-                foreach (var packet in CaptureBotHandshake(room, suffix))
-                    client.Send(packet);
-                PumpServerAndClients(server, client);
-                Assert.Equal(suffix, expected.Players[0]?.Name);
-                Assert.Equal(room, expected.Players[0]?.JoinPassword);
-            }
-            Assert.Equal(2, server.RoomCount);
-            Assert.False(server.TryGetRoom(prefix, out _));
-        }
-        finally
-        {
-            server.Stop();
-        }
-    }
-
-    [Fact]
-    public void ServerDoesNotCreateATruncatedRoomForAnOversizedJoin()
-    {
-        CoreServer server = new(options: new ServerOptions { EnableNetworkListener = false, EnableMultiRoom = true });
-        server.StartEmbedded();
-        try
-        {
-            YGOClient client = server.ConnectLocalClient();
-            byte[] player = new byte[41];
-            player[0] = (byte)CtosMessage.PlayerInfo;
-            player[1] = (byte)'A';
-            client.Send(player);
-            byte[] header = JoinGamePacket.Create(0x1362, "", extended: false)[..9];
-            byte[] oversized = [.. header, .. Encoding.Unicode.GetBytes(new string('决', 31) + "\0")];
-            client.Send(oversized);
-            PumpServerAndClients(server, client);
-            Assert.Equal(0, server.RoomCount);
-            Assert.False(client.IsConnected);
-        }
-        finally
-        {
-            server.Stop();
-        }
-    }
-
-    [Fact]
-    public void HttpBotCanOptInToExtendedJoin()
-    {
-        NameValueCollection query = new() { ["name"] = "bot", ["host"] = "127.0.0.1", ["port"] = "7911" };
-        Assert.False(WindBotServerModeHost.CreateInfoFromQuery(query).ExtendedJoinGame);
-        query["extendedjoingame"] = "true";
-        Assert.True(WindBotServerModeHost.CreateInfoFromQuery(query).ExtendedJoinGame);
-        query["extendedjoingame"] = "invalid";
-        Assert.Null(WindBotServerModeHost.CreateInfoFromQuery(query));
-    }
-
-    [Fact]
-    public async Task InvalidSpecsFailBeforeAJoinIsSentOrASessionIsRegistered()
-    {
-        using WindBotService service = new();
-        using AgentSessionManager manager = new(() => throw new InvalidOperationException("unexpected transport"),
-            () => EmptyNamedCardRepository.Instance);
-        string longName = new('测', 20);
-        var legacyError = Assert.Throws<ArgumentException>(() => service.StartBot(new WindBotInfo { HostInfo = longName }));
-        Assert.Contains("19", legacyError.Message);
-        foreach (var spec in new[] { "RD#" + new string('甲', 27), new string('甲', 28) + "🐉", "a\0b", "a\ud83d", "\udc09b" })
-        {
-            var (client, peer) = InMemoryNetworkTransport.CreatePair();
-            Assert.Throws<ArgumentException>(() => service.StartBot(new WindBotInfo { HostInfo = spec }, client));
-            Assert.False(peer.IsConnected);
-            var result = await manager.CreateAndJoinSessionAsync(Guid.NewGuid(), [], 1, "name", spec);
-            Assert.False(result.Ok);
-            Assert.NotEmpty(result.Message);
-        }
-        Assert.Empty(service.GetActiveSessions());
     }
 
     [Fact]

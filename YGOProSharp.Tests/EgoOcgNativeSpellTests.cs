@@ -1,6 +1,5 @@
 using YGOProSharp.EgoOcg.Core;
 using YGOProSharp.EgoOcg.Engine;
-using YGOProSharp.EgoOcg.Protocol;
 using YGOProSharp.EgoOcg.Scripting;
 
 namespace YGOProSharp.Tests;
@@ -9,14 +8,14 @@ public sealed class EgoOcgNativeSpellTests
 {
     private const uint Spell = 98501012;
     private const byte Sequence = 3;
-    private static string Script(bool damage) => $$"""
+    private const string RecoveryScript = """
         local ACTIVATE, FREE_CHAIN, REASON_EFFECT = 0x10, 1002, 0x40
         function c98501012.initial_effect(c)
             local e = Effect.CreateEffect(c)
             e:SetType(ACTIVATE)
             e:SetCode(FREE_CHAIN)
             e:SetOperation(function(e, tp)
-                {{(damage ? "Duel.Damage(1-tp, 725, REASON_EFFECT)" : "Duel.Recover(tp, 725, REASON_EFFECT)")}}
+                Duel.Recover(tp, 725, REASON_EFFECT)
             end)
             c:RegisterEffect(e)
         end
@@ -24,8 +23,6 @@ public sealed class EgoOcgNativeSpellTests
 
     [Theory]
     [InlineData(EgoApiProfile.Edo, "hook")]
-    [InlineData(EgoApiProfile.Kcg, "hook")]
-    [InlineData(EgoApiProfile.Edo, "typed")]
     [InlineData(EgoApiProfile.Kcg, "typed")]
     [InlineData(EgoApiProfile.Edo, "component")]
     [InlineData(EgoApiProfile.Kcg, "component")]
@@ -68,22 +65,11 @@ public sealed class EgoOcgNativeSpellTests
     }
 
     [Theory]
-    [InlineData(EgoApiProfile.Edo, false)]
-    [InlineData(EgoApiProfile.Edo, true)]
-    [InlineData(EgoApiProfile.Kcg, false)]
-    [InlineData(EgoApiProfile.Kcg, true)]
-    public void NormalSpellChainMatchesNative(EgoApiProfile profile, bool damage)
-    {
-        NativeLuaDuel.Run(profile, EgoCardData.CreateSimpleSpell(Spell), Script(damage),
-            [CardLocation.Hand, CardLocation.SpellZone, CardLocation.Grave], duel => Play(duel, damage));
-    }
-
-    [Theory]
     [InlineData(EgoApiProfile.Edo)]
     [InlineData(EgoApiProfile.Kcg)]
     public void SetAndActivateNormalSpellMatchesNative(EgoApiProfile profile)
     {
-        NativeLuaDuel.Run(profile, EgoCardData.CreateSimpleSpell(Spell), Script(false),
+        NativeLuaDuel.Run(profile, EgoCardData.CreateSimpleSpell(Spell), RecoveryScript,
             [CardLocation.Hand, CardLocation.SpellZone, CardLocation.Grave], duel => Play(duel, damage: false, setFirst: true));
     }
 

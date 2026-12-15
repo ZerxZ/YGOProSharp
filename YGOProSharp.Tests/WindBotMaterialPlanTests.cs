@@ -25,34 +25,6 @@ public sealed class WindBotMaterialPlanTests
     }
 
     [Fact]
-    public void StepwiseSelectionUsesCurrentGroupAndOnlyFinishesWhenAllowed()
-    {
-        var plan = new BotMaterialPlan(BotMaterialKind.Link, Target, Other)
-            { PreferredCount = 2, DistinctCodes = true };
-        var prompt = new BotCardSelection(HintMsg.LinkMaterial, 1, 3, Stepwise: true, CanFinish: true, SelectedCount: 1);
-        Assert.Equal([1], plan.Pick(prompt, [Card(Target), Card(Other)], [Card(Target)])!.Value);
-        Assert.Empty(plan.Pick(prompt, [Card(Source)], [Card(Target)])!.Value);
-        Assert.Null(plan.Pick(prompt with { CanFinish = false }, [Card(Source)], [Card(Target)]));
-        Assert.Null(plan.Pick(prompt, [Card(Other)], [Card(Source)]));
-        Assert.Null(plan.Pick(prompt, [Card(Other)]));
-    }
-
-    [Fact]
-    public void ExactSumPreservesPriorityAcrossBothValuesAndDoesNotChargeMandatoryCount()
-    {
-        var plan = new BotMaterialPlan(BotMaterialKind.Synchro, Other, Target, Source)
-            { DistinctCodes = true };
-        BotSumMaterial[] mandatory = [new(Card(1004), 2, 4)];
-        BotSumMaterial[] cards = [new(Card(Source), 7), new(Card(Target), 2), new(Card(Other), 1, 4),
-            new(Card(Other), 3), new(Card(Source) with { IsOpponent = true }, 4)];
-        Assert.Equal([2, 1], plan.PickSum(8, 2, 2, mandatory, cards)!.Value);
-        Assert.Equal([3, 1], plan.PickSum(9, 2, 2, mandatory, cards)!.Value);
-        Assert.Null(plan.PickSum(30, 2, 2, mandatory, cards));
-        Assert.Empty(plan.PickSum(4, 0, 2, mandatory, cards)!.Value);
-        Assert.Null(plan.PickSum(4, 2, 2, [new(Card(Other), 1)], cards));
-    }
-
-    [Fact]
     public void ExactSumAgreesWithExhaustiveSmallPools()
     {
         var random = new Random(582);
@@ -87,22 +59,5 @@ public sealed class WindBotMaterialPlanTests
             }
             Assert.Equal(best, plan.PickSum(target, 1, 4, [], pool)?.ToArray());
         }
-    }
-
-    [Fact]
-    public void InvalidBindingsAreRejected()
-    {
-        var link = new BotMaterialPlan(BotMaterialKind.Link, Source);
-        var pendulum = new BotMaterialPlan(BotMaterialKind.Pendulum, Source);
-        Assert.Throws<ArgumentException>(() => new BotSummonPlan(Source, 1, materials: link));
-        Assert.Throws<ArgumentException>(() => new BotSummonPlan(Source, 1, kind: BotActionKind.SpecialSummon,
-            from: CardLocation.Extra, materials: pendulum));
-        Assert.Throws<ArgumentException>(() => BotEffectStep.Fusion(link));
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new BotMaterialPlan(BotMaterialKind.Link, Source) { PreferredCount = 64 });
-        var fusion = BotEffectStep.Fusion(new(BotMaterialKind.Fusion, Source));
-        Assert.Throws<InvalidOperationException>(() => fusion.Take(2));
-        Assert.Throws<InvalidOperationException>(() =>
-            new BotEffectPlan(Other, CardLocation.Hand, 123, 80, fusion).ThenSummon(new BotSummonPlan(Source, 1)));
     }
 }

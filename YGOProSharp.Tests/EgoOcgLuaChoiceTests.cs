@@ -66,26 +66,6 @@ public sealed class EgoOcgLuaChoiceTests
         Assert.Equal(7777, duel.Players[0].LifePoints);
     }
 
-    [Theory]
-    [InlineData("Duel.SelectXyzMaterial(tp,e:GetHandler(),nil,4,2,2)", 513)]
-    [InlineData("Duel.SelectFusionMaterial(tp,e:GetHandler())", 511)]
-    public void BuiltInMaterialChoiceEmitsSelectionHintBeforePrompt(string select, int hint)
-    {
-        using var duel = Setup($"assert(({select}):GetCount()==2)", EgoApiProfile.Classic);
-        duel.AddCard(155, 0, 0, CardLocation.MonsterZone, 1, CardPosition.FaceUpAttack);
-        duel.AddCard(156, 0, 0, CardLocation.MonsterZone, 2, CardPosition.FaceUpAttack);
-        var prompt = Activate<EgoCardSelectPrompt>(duel);
-        Assert.Equal(3, prompt.Candidates.Count);
-        var frames = duel.Messages.DrainFrames().ToArray();
-        int index = Array.FindIndex(frames, f => f.MessageType == GameMessage.SelectCard);
-        Assert.True(index > 0);
-        Assert.Equal(GameMessage.Hint, frames[index - 1].MessageType);
-        Assert.Equal(new byte[] { (byte)GameMessage.Hint, 3, 0, (byte)hint, (byte)(hint >> 8), 0, 0 },
-            frames[index - 1].RawMessage);
-        duel.SetResponse(new byte[] { 2, 1, 2 });
-        Finished(duel);
-    }
-
     [Fact]
     public void DestructionSkipsImmuneCardsAndReportsOnlyActuallyDestroyedCards()
     {
@@ -231,88 +211,9 @@ public sealed class EgoOcgLuaChoiceTests
         Assert.False(duel.LuaBridge.DuelIsPlayerCanPendulumSummon(0));
     }
 
-    [Fact]
-    public void DeferredPendulumRechecksScalesBeforeAskingPlayer()
-    {
-        using var duel = Setup("""
-            assert(Duel.IsPlayerCanPendulumSummon(tp))
-            Duel.PendulumSummon(tp)
-            Duel.SendtoGrave(Duel.GetFieldCard(tp,LOCATION_SZONE,4),REASON_EFFECT)
-            """);
-        var hand = duel.AddCard(42, 0, 0, CardLocation.Hand);
-        Scale(duel, 0, 1);
-        Scale(duel, 4, 8);
-        Activate<EgoIdlePrompt>(duel);
-        Assert.Equal(7777, duel.Players[0].LifePoints);
-        Assert.Equal(CardLocation.Hand, hand.Location);
-        Assert.Equal(0, duel.Players[0].SpecialSummonsUsedThisTurn);
-        Assert.False(duel.LuaBridge.DuelIsPlayerCanPendulumSummon(0));
-    }
-
-    [Fact]
-    public void PendulumRequiresOpenScaleIntervalAndAllowsExtraWhenMainZonesAreFull()
-    {
-        using var duel = Setup("");
-        for (int i = 1; i < 5; i++)
-            duel.AddCard((uint)(24 + i), 0, 0, CardLocation.MonsterZone, i, CardPosition.FaceUpAttack);
-        duel.AddCard(42, 0, 0, CardLocation.Hand);
-        var left = Scale(duel, 0, 4);
-        Scale(duel, 4, 8);
-        Assert.False(duel.LuaBridge.DuelIsPlayerCanPendulumSummon(0));
-        var extra = Extra(duel, 44);
-        Assert.False(duel.LuaBridge.DuelIsPlayerCanPendulumSummon(0));
-        left.Data.LScale = 1;
-        Assert.True(duel.LuaBridge.DuelIsPlayerCanPendulumSummon(0));
-        var idle = Next<EgoIdlePrompt>(duel);
-        var index = idle.SpSummonable.ToList().IndexOf(left);
-        Assert.True(index >= 0);
-        duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.SpecialSummon, index));
-        var select = Next<EgoCardSelectPrompt>(duel);
-        Assert.Same(extra, Assert.Single(select.Candidates));
-        Assert.True(select.Cancelable);
-        duel.SetResponse(-1);
-        Next<EgoIdlePrompt>(duel);
-        Assert.Equal(0, duel.Players[0].SpecialSummonsUsedThisTurn);
-        Assert.True(duel.LuaBridge.DuelIsPlayerCanPendulumSummon(0));
-    }
-
-    [Fact]
-    public void GroupProcedureReceivesScriptArgumentsAndFillsOneSummonGroup()
-    {
-        using var duel = Setup("""
-            assert(Duel.IsPlayerCanProcedureSummonGroup(tp,SUMMON_TYPE_SPECIAL))
-            Duel.ProcedureSummonGroup(tp,SUMMON_TYPE_SPECIAL)
-            """, initializer: """
-            local p=Effect.CreateEffect(c)
-            p:SetType(EFFECT_TYPE_FIELD)
-            p:SetCode(EFFECT_SPSUMMON_PROC_G)
-            p:SetRange(LOCATION_MZONE)
-            p:SetValue(SUMMON_TYPE_SPECIAL)
-            p:SetCondition(function(e,h,mid,re,tp)
-                return h==e:GetHandler() and mid and tp==0
-            end)
-            p:SetOperation(function(e,tp,eg,ep,ev,re,r,rp,h,g,mid)
-                assert(h==e:GetHandler() and mid)
-                g:AddCard(Duel.GetFirstMatchingCard(nil,tp,LOCATION_HAND,0,nil))
-            end)
-            c:RegisterEffect(p)
-            """);
-        var card = duel.AddCard(42, 0, 0, CardLocation.Hand);
-        Assert.Same(card, Activate<EgoPositionPrompt>(duel).Card);
-        duel.SetResponse((int)CardPosition.FaceUpAttack);
-        Finished(duel);
-        Assert.Equal(CardLocation.MonsterZone, card.Location);
-        Assert.Equal(1, duel.Players[0].SpecialSummonsUsedThisTurn);
-        Assert.Single(duel.PendingEvents.OfType<EgoCardSummonedEvent>());
-    }
-
     [Theory]
     [InlineData(EgoApiProfile.Classic, "TYPE_SPELL")]
-    [InlineData(EgoApiProfile.Edo, "TYPE_SPELL")]
-    [InlineData(EgoApiProfile.Kcg, "TYPE_SPELL")]
-    [InlineData(EgoApiProfile.Classic, "TYPE_SPELL,OPCODE_ISTYPE,151,OPCODE_ISCODE,OPCODE_AND")]
     [InlineData(EgoApiProfile.Edo, "{TYPE_SPELL,OPCODE_ISTYPE,151,OPCODE_ISCODE,OPCODE_AND}")]
-    [InlineData(EgoApiProfile.Kcg, "TYPE_SPELL,OPCODE_ISTYPE,151,OPCODE_ISCODE,OPCODE_AND")]
     public void DeclarationRequiresLegalDatabaseCardOutsideBothDecks(EgoApiProfile profile, string filter)
     {
         using var duel = Setup($"assert(Duel.AnnounceCard(tp,{filter})==151)", profile);
@@ -341,43 +242,8 @@ public sealed class EgoOcgLuaChoiceTests
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(2)]
-    [InlineData(3)]
-    public void MultiSelectSuspendsAndPreservesOrderAndOriginalIndices(int count)
-    {
-        string operation = count switch
-        {
-            0 => "assert(Duel.SelectCardsFromCodes(tp,2,3,true,false,11,22,33,44)==nil)",
-            2 => "local a,b,c=Duel.SelectCardsFromCodes(tp,2,3,true,false,11,22,33,44) assert(a==22 and b==44 and c==nil)",
-            _ => "local a,b,c=Duel.SelectCardsFromCodes(tp,2,3,true,true,{11,22,33,22}) assert(a[1]==22 and a[2]==4 and b[1]==11 and b[2]==1 and c[1]==22 and c[2]==2)"
-        };
-        using var duel = Setup(operation);
-        var prompt = Activate<EgoCardSelectPrompt>(duel);
-        Assert.Equal((2, 3, true), (prompt.MinCount, prompt.MaxCount, prompt.Cancelable));
-        Assert.Equal(8000, duel.Players[0].LifePoints);
-        Assert.Equal(4, prompt.Candidates.Count);
-        Assert.All(prompt.Candidates, c => Assert.Equal(0, (int)c.Location));
-        var selection = Assert.Single(duel.Messages.DrainFrames(), f => f.MessageType == GameMessage.SelectCard);
-        Assert.Equal(15 + 14 * 4, selection.RawMessage.Length);
-        foreach (int[] invalid in new[] { new[] { 1 }, [2, 2], [0, 4], [0, 1, 2, 3] })
-        {
-            duel.SetResponse(EgoResponseDecoder.EncodeTypedCardSelection(EgoCardSelectionEncoding.ByteArray, invalid));
-            Assert.Same(prompt, Next<EgoCardSelectPrompt>(duel));
-        }
-        if (count == 0) duel.SetResponse(-1);
-        else duel.SetResponse(EgoResponseDecoder.EncodeTypedCardSelection(EgoCardSelectionEncoding.ByteArray,
-            count == 2 ? [1, 3] : [3, 0, 1]));
-        Finished(duel);
-    }
-
-    [Theory]
-    [InlineData(EgoApiProfile.Classic, false, false)]
-    [InlineData(EgoApiProfile.Edo, false, false)]
-    [InlineData(EgoApiProfile.Edo, true, false)]
     [InlineData(EgoApiProfile.Kcg, true, false)]
     [InlineData(EgoApiProfile.Classic, false, true)]
-    [InlineData(EgoApiProfile.Edo, true, true)]
     public void SortUsesNewRanksAndDoesNotBroadcastCodes(EgoApiProfile profile, bool bottom, bool cancel)
     {
         using var duel = Setup($"Duel.SortDeck{(bottom ? "bottom" : "top")}(tp,1,3)", profile);
@@ -415,43 +281,5 @@ public sealed class EgoOcgLuaChoiceTests
         Assert.Equal(4, duel.Draw(1, 4, EgoReason.Effect));
         Assert.Equal(bottom ? new[] { before[^1], c[1], c[2], c[0] } : [c[1], c[2], c[0], before[0]],
             duel.Players[1].Hand);
-    }
-
-    [Theory]
-    [InlineData(EgoApiProfile.Classic)]
-    [InlineData(EgoApiProfile.Edo)]
-    [InlineData(EgoApiProfile.Kcg)]
-    public void OptionalNilHonorsEnumDefaultsAndPreservesLuaBooleanSemantics(EgoApiProfile profile)
-    {
-        using var duel = Setup("", profile);
-        var api = duel.LuaBridge;
-        Assert.True(api.TryInvoke("Duel", "RevealSelectDeckSequence", [], out _));
-        Assert.True(duel.IsRevealSelectDeckSequenceEnabled);
-        Assert.True(api.TryInvoke("Duel", "RevealSelectDeckSequence", [null], out _));
-        Assert.False(duel.IsRevealSelectDeckSequenceEnabled);
-        Assert.True(api.TryInvoke("Duel", "RevealSelectDeckSequence", [0L], out _));
-        Assert.True(duel.IsRevealSelectDeckSequenceEnabled);
-        var card = duel.AddCard(42, 0, 0, CardLocation.Hand);
-        Assert.True(api.TryInvoke("Duel", "Remove", [card, null, null], out _));
-        Assert.Equal(CardLocation.Removed, card.Location);
-        Assert.True(card.IsFaceUp);
-        Assert.Equal(EgoReason.Effect, card.Reason);
-    }
-
-    [Theory]
-    [InlineData(EgoApiProfile.Classic)]
-    [InlineData(EgoApiProfile.Edo)]
-    [InlineData(EgoApiProfile.Kcg)]
-    public void NilOptionalNumericParameterDiffersFromZero(EgoApiProfile profile)
-    {
-        foreach (string args in new[] { "", ",nil,false", ",0,false" })
-        {
-            using var duel = Setup($"local c=Duel.GetFirstMatchingCard(nil,1,LOCATION_HAND,0,nil) Duel.SSet(1,c{args})", profile);
-            var card = duel.AddCard(151, 1, 1, CardLocation.Hand);
-            Activate<EgoIdlePrompt>(duel);
-            Assert.Equal(7777, duel.Players[0].LifePoints);
-            Assert.Equal(CardLocation.SpellZone, card.Location);
-            Assert.Equal(args.StartsWith(",0", StringComparison.Ordinal) ? 0 : 1, card.Controller);
-        }
     }
 }

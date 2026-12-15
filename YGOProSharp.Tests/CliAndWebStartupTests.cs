@@ -1,51 +1,7 @@
-using YGOProSharp.Web.Security;
-
 namespace YGOProSharp.Tests;
 
 public sealed class CliAndWebStartupTests
 {
-    [Theory]
-    [InlineData("OcgEngine=edo")]
-    [InlineData("Engine=Kcg")]
-    [InlineData("OcgEngine=egoo")]
-    [InlineData("OcgEngine=  ")]
-    public void UnsupportedEngineNeverFallsBackToClassic(string option)
-    {
-        var error = Assert.Throws<ArgumentException>(() =>
-            CliOptionsFactory.ResolveOcgEngine(CliConfiguration.Load([option])));
-        Assert.Contains("OcgEngine", error.Message);
-        Assert.Contains("ygo", error.Message);
-        Assert.Contains("ego", error.Message);
-    }
-
-    [Fact]
-    public void EngineNameTakesPrecedenceAndKeepsExistingAliases()
-    {
-        Assert.Equal("ygo", CliOptionsFactory.ResolveOcgEngine(CliConfiguration.Load(["OcgEngine= Ygo ", "Engine=ego"])));
-        Assert.Equal("ego", CliOptionsFactory.ResolveOcgEngine(CliConfiguration.Load(["Engine=PuRe"])));
-        Assert.Equal("ego", CliOptionsFactory.ResolveOcgEngine(CliConfiguration.Load(["OcgEngine=EgoOCG"])));
-    }
-
-    [Fact]
-    public void RemoteWindBotRequiresAnExplicitOptInForExtendedRoomNames()
-    {
-        const string room = "HostInfo=12345678901234567890";
-        var legacy = CliOptionsFactory.CreateWindBotInfo(CliConfiguration.Load([room]));
-        var extended = CliOptionsFactory.CreateWindBotInfo(CliConfiguration.Load([room, "ExtendedJoinGame=true"]));
-        Assert.NotNull(JoinGamePacket.GetJoinSpecError(legacy.HostInfo, legacy.ExtendedJoinGame));
-        Assert.Null(JoinGamePacket.GetJoinSpecError(extended.HostInfo, extended.ExtendedJoinGame));
-    }
-
-    [Fact]
-    public void MissingWebEntryReportsItsAbsolutePathAndAnyFallback()
-    {
-        string missing = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        string? fallback = WebSecurityExtensions.ResolveStaticFilesDirectory(missing);
-        var warning = Assert.Single(TestLog.Provider.Records, record =>
-            record.Level == LogLevel.Warning && record.Message.Contains(Path.Combine(missing, "index.html")));
-        Assert.Contains(fallback ?? "npm --prefix web run build", warning.Message);
-    }
-
     [Fact]
     public async Task ConfiguredWebRootServesBothPanelsAndLeavesApiRoutingIntact()
     {

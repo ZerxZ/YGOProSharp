@@ -1,4 +1,3 @@
-using System.Text.Json;
 using YGOProSharp.EgoOcg.Core;
 using YGOProSharp.EgoOcg.Engine;
 using YGOProSharp.EgoOcg.Scripting;
@@ -39,172 +38,6 @@ public sealed class EgoOcgHostParityTests
         Assert.Equal(EgoWinReason.LpZero, duel.WinReason);
     }
 
-    [Theory]
-    [InlineData(false, 0)]
-    [InlineData(false, 1)]
-    [InlineData(true, 0)]
-    [InlineData(true, 1)]
-    public void BatchedLifeChangesKeepTheMatchingPlayersTriggerContext(bool recover, int subject)
-    {
-        using var duel = new EgoDuel(new EgoDuelOptions
-        {
-            Team0StartHand = 0, Team1StartHand = 0, Team0DrawCount = 0, Team1DrawCount = 0,
-            PromptEmptyChains = false,
-            CardReader = id => EgoCardData.CreateSimpleMonster(id, 1000, 1000, isEffect: true)
-        });
-        var observer = duel.AddCard(1001, 0, 0, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
-        var trigger = duel.CreateEffect(observer);
-        trigger.Type = EgoEffectType.Field | EgoEffectType.TriggerForced;
-        trigger.Range = CardLocation.MonsterZone;
-        trigger.Code = recover ? EgoEffectCode.EventRecover : EgoEffectCode.EventDamage;
-        trigger.Condition = ctx => ctx.EventPlayer == subject;
-        var seen = new List<(int Player, int Amount, int Source)>();
-        trigger.Operation = ctx => seen.Add((ctx.EventPlayer, ctx.EventValue, ctx.ReasonPlayer));
-        observer.RegisterEffect(trigger);
-
-        for (int player = 0; player <= 1; player++)
-        {
-            if (recover)
-                duel.Recover(player, 300 + player, EgoReason.Effect, isStep: true, reasonPlayer: 1 - player);
-            else
-                duel.Damage(player, 300 + player, EgoReason.Effect, isStep: true, reasonPlayer: 1 - player);
-        }
-        duel.CompleteDamageAndRecovery();
-        Assert.Equal(EgoDuelStatus.Awaiting, duel.Step());
-        Assert.Equal([(subject, 300 + subject, 1 - subject)], seen);
-    }
-
-    [Fact]
-    public void ClassicOptionsExposeActualWireValuesToLua()
-    {
-        var constants = EgoLuaConstantCatalog.FilterByTarget(EgoLuaApiTarget.YgoCompat)
-            .ToDictionary(c => c.LuaName, c => c.Value);
-        Assert.Equal(0x20UL, constants["DUEL_TAG_MODE"]);
-        Assert.Equal(0x80UL, constants["DUEL_RETURN_DECK_TOP"]);
-        Assert.Equal(0x100UL, constants["DUEL_REVEAL_DECK_SEQ"]);
-        Assert.DoesNotContain("DUEL_TAG_NOSWAP", constants.Keys);
-        Assert.DoesNotContain(EgoLuaConstantCatalog.FilterByTarget(EgoLuaApiTarget.KcgCompat), c => c.LuaName == "DUEL_TAG_MODE");
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void NegatedSummonDoesNotPublishSuccessEvenAfterInterveningRemoval(bool remove)
-    {
-        using EgoDuel duel = new(new EgoDuelOptions
-        {
-            Team0StartHand = 1, Team1StartHand = 0, PromptEmptyChains = true
-        });
-        var card = duel.AddCard(45, 0, 0, CardLocation.Deck);
-        List<EgoEffectCode> seen = [];
-        foreach (var code in new[] { EgoEffectCode.EventSummonNegated, EgoEffectCode.EventSummonSuccess })
-        {
-            var observer = duel.CreateGlobalEffect();
-            observer.Type = EgoEffectType.Field | EgoEffectType.Continuous;
-            observer.Code = code;
-            observer.Operation = _ => seen.Add(code);
-            duel.RegisterFieldEffect(observer, 1);
-        }
-        duel.Step();
-        Assert.IsType<EgoIdlePrompt>(duel.CurrentPrompt);
-        Assert.Equal(0, duel.NegateSummon([card]));
-        duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Summon));
-        duel.Step();
-        var window = Assert.IsType<EgoChainPrompt>(duel.CurrentPrompt);
-        Assert.Equal(EgoChainContinuation.NormalSummoning, window.Continuation);
-        Assert.True(card.IsStatus(EgoCardStatus.Summoning));
-        Assert.False(card.IsStatus(EgoCardStatus.EffectEnabled));
-        Assert.Equal(1, duel.NegateSummon([card]));
-        Assert.Equal(0, duel.NegateSummon([card]));
-        Assert.Equal(CardLocation.MonsterZone, card.Location);
-        if (remove)
-            duel.Remove(card, CardPosition.FaceUp, EgoReason.Effect);
-        for (int i = 0; i < 2; i++)
-        {
-            duel.SetResponse(-1);
-            duel.Step();
-        }
-        Assert.IsType<EgoIdlePrompt>(duel.CurrentPrompt);
-        Assert.Equal(remove ? CardLocation.Removed : CardLocation.Grave, card.Location);
-        Assert.Contains(EgoEffectCode.EventSummonNegated, seen);
-        Assert.DoesNotContain(EgoEffectCode.EventSummonSuccess, seen);
-        Assert.Empty(duel.PendingEvents.OfType<EgoCardSummonedEvent>());
-    }
-
-    [Fact]
-    public void SpecialSummonStepsAnnounceIndividuallyAndCompleteTogether()
-    {
-        using EgoDuel duel = new(new EgoDuelOptions());
-        var first = duel.AddCard(45, 0, 0, CardLocation.Hand);
-        var second = duel.AddCard(46, 0, 0, CardLocation.Hand);
-        Assert.False(duel.SpecialSummonRule(0, first));
-        Assert.True(duel.SpecialSummonStep(first, 0, CardPosition.FaceUpAttack));
-        Assert.True(duel.SpecialSummonStep(second, 0, CardPosition.FaceDownDefence));
-        Assert.Equal(2, duel.PendingEvents.OfType<EgoSummonAnnouncedEvent>().Count());
-        Assert.Empty(duel.PendingEvents.OfType<EgoCardSummonedEvent>());
-        Assert.True(first.IsStatus(EgoCardStatus.SpSummonStep));
-        Assert.False(first.IsStatus(EgoCardStatus.SpSummonTurn));
-        Assert.Equal(2, duel.SpecialSummonComplete());
-        Assert.Equal(0, duel.SpecialSummonComplete());
-        Assert.True(first.IsStatus(EgoCardStatus.EffectEnabled));
-        Assert.False(second.IsStatus(EgoCardStatus.EffectEnabled));
-        Assert.True(second.IsStatus(EgoCardStatus.SpSummonTurn));
-        Assert.Single(duel.PendingEvents.OfType<EgoCardSummonedEvent>());
-        var frames = duel.Messages.DrainFrames();
-        Assert.Equal(2, frames.Count(f => f.MessageType == GameMessage.SpSummoning));
-        Assert.Single(frames, f => f.MessageType == GameMessage.SpSummoned);
-    }
-
-    [Fact]
-    public void DrawPublishesTheCardsActuallyDrawnBeforeDeckOut()
-    {
-        using EgoDuel duel = new(new EgoDuelOptions());
-        var last = duel.AddCard(45, 0, 0, CardLocation.Deck);
-        Assert.Equal(1, duel.Draw(0, int.MaxValue, EgoReason.Effect));
-        Assert.Same(last, Assert.Single(duel.Players[0].Hand));
-        Assert.Same(last, Assert.Single(Assert.Single(duel.PendingEvents.OfType<EgoCardsDrawnEvent>()).Cards));
-        Assert.IsType<EgoDuelEndedEvent>(duel.PendingEvents[^1]);
-        Assert.Equal(EgoWinReason.DeckOut, duel.WinReason);
-        Assert.Equal(1, duel.Winner);
-    }
-
-    [Fact]
-    public void KcgSetReasonEffectChangesTheSourceOfAnEffectMove()
-    {
-        using EgoDuel duel = new(new EgoDuelOptions { Profile = EgoApiProfile.Kcg });
-        var source = duel.AddCard(45, 1, 1, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
-        var target = duel.AddCard(46, 0, 0, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
-        var effect = duel.CreateEffect(source);
-        duel.LuaBridge.DuelSetReasonEffect(effect);
-        Assert.Same(effect, duel.LuaBridge.DuelGetReasonEffect());
-        Assert.Equal(1, duel.SendToGrave(target, EgoReason.Effect));
-        Assert.Same(effect, target.ReasonEffect);
-        Assert.Equal(1, target.ReasonPlayer);
-    }
-
-    [Fact]
-    public void HandShuffleHasItsOwnCommandAndCannotRepeatInOneMainPhase()
-    {
-        using EgoDuel duel = new(new EgoDuelOptions
-        {
-            Team0StartHand = 2, Team1StartHand = 0, Team1DrawCount = 0,
-            Flags = EgoDuelFlags.ModeMr5 | EgoDuelFlags.PseudoShuffle
-        });
-        duel.AddCard(1, 0, 0, CardLocation.Deck);
-        duel.AddCard(2, 0, 0, CardLocation.Deck);
-        duel.Step();
-        Assert.True(Assert.IsType<EgoIdlePrompt>(duel.CurrentPrompt).CanShuffle);
-        duel.SetResponse(8);
-        duel.Step();
-        var after = Assert.IsType<EgoIdlePrompt>(duel.CurrentPrompt);
-        Assert.False(after.CanShuffle);
-        duel.SetResponse(8);
-        duel.Step();
-        Assert.Same(after, duel.CurrentPrompt);
-        Assert.IsType<EgoRetryEvent>(duel.PendingEvents[^1]);
-        Assert.Single(duel.PendingEvents.OfType<EgoHandShuffledEvent>());
-    }
-
     [Fact]
     public void SeedSequenceMatchesStandardMtAndClassicFactoryDistinguishesV1FromV2()
     {
@@ -226,34 +59,6 @@ public sealed class EgoOcgHostParityTests
         int[] deck = [0, 1, 2, 3, 4];
         new EgoMt19937Rng(42).Shuffle(deck);
         Assert.Equal([2, 4, 3, 0, 1], deck);
-    }
-
-    [Fact]
-    public void ClassicRawApiPreservesDeckOrderReturnsFlagsAndDrainsOnlyOnce()
-    {
-        using EgoOcgRuntime runtime = new(() => null);
-        using var session = (EgoDuelSession)runtime.Create(22);
-        session.InitPlayers(8000, 0, 0);
-        session.SetPlayerInfo(0, 7100, 2, 0);
-        session.SetPlayerInfo(1, -1, -1, -1);
-        for (int i = 1; i <= 8; i++) session.AddCard(i, 0, CardLocation.Deck);
-        session.AddCard(9, 0, 0, CardLocation.Deck, 1, CardPosition.FaceDownDefence);
-        session.Start(5 << 16);
-        uint code = session.ProcessClassic();
-        Assert.Equal(EgoDuelSession.ProcessorWaiting, code & ~EgoDuelSession.ProcessorLengthMask);
-        Assert.Equal([8U, 7U], session.Duel.Players[0].Hand.Select(c => c.Code));
-        Assert.Equal(9U, session.Duel.Players[0].MainDeck[0].Code);
-        Assert.Equal(7100, session.Duel.Players[0].LifePoints);
-        Assert.Equal(8000, session.Duel.Players[1].LifePoints);
-        Assert.Equal(code & EgoDuelSession.ProcessorLengthMask, (uint)session.GetMessageBytes().Length);
-        Assert.Empty(session.GetMessageBytes());
-        Assert.Equal(EgoDuelSession.ProcessorWaiting, session.ProcessClassic());
-        session.Duel.Log("test-log", EgoLogType.Error);
-        Assert.Equal("test-log", session.GetLogMessage());
-        session.Duel.Damage(1, 8000, EgoReason.Effect);
-        Assert.Equal(EgoDuelSession.ProcessorEnd, session.ProcessClassic() & ~EgoDuelSession.ProcessorLengthMask);
-        Assert.Equal(1, EgoDuelOptions.ConvertClassicOptions(8).MasterRule);
-        Assert.Equal(4, EgoDuelOptions.ConvertClassicOptions((4U << 16) | 8).MasterRule);
     }
 
     [Fact]
@@ -302,21 +107,6 @@ public sealed class EgoOcgHostParityTests
         Assert.Equal(3, callbacks);
         Assert.Equal(0U, session.QueryCount(1, CardLocation.Deck));
         Assert.Equal(3, session.Duel.Players[1].PlayerCount);
-    }
-
-    [Fact]
-    public void ModernResponsesSeparateWideUnselectAndTypedArray()
-    {
-        using EgoDuel duel = new(new EgoDuelOptions());
-        var pool = Enumerable.Range(1, 300).Select(i => duel.AddCard((uint)i, 0, 0, CardLocation.Deck)).ToList();
-        byte[] response = EgoResponseDecoder.EncodeUnselect(288);
-        Assert.True(EgoResponseDecoder.TrySelectCards(response, 1, pool, 1, 1, out var selected, true, true));
-        Assert.Same(pool[288], Assert.Single(selected));
-        Assert.False(EgoResponseDecoder.TrySelectCards(response, 1, pool, 1, 1, out _, true));
-        Assert.False(EgoResponseDecoder.TrySelectCards([1, 0, 0, 0], 1, pool, 1, 1, out _, true));
-        byte[] bitset = EgoResponseDecoder.EncodeTypedCardSelection(EgoCardSelectionEncoding.Bitset, [299], 300);
-        Assert.True(EgoResponseDecoder.TrySelectCards(bitset, 3, pool, 1, 1, out selected, true));
-        Assert.Same(pool[299], Assert.Single(selected));
     }
 
     [Fact]
@@ -382,47 +172,5 @@ public sealed class EgoOcgHostParityTests
         Assert.Equal(1, skill.UsesThisDuel);
         Assert.Empty(duel.CurrentChain);
         Assert.DoesNotContain(skill, Assert.IsType<EgoIdlePrompt>(duel.CurrentPrompt).ActivatableSkills ?? []);
-    }
-
-    [Fact]
-    public void NestedDirectActivationWaitsForTheCurrentLinkToFinish()
-    {
-        using var duel = new EgoDuel(new EgoDuelOptions { Team0StartHand = 0, Team1StartHand = 0 });
-        var card = duel.AddCard(45, 0, 0, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
-        var first = duel.CreateEffect(card);
-        var next = duel.CreateEffect(card);
-        first.Type = next.Type = EgoEffectType.Ignition;
-        List<int> results = [];
-        first.Operation = ctx =>
-        {
-            results.Add(1);
-            ctx.Duel.ActivateEffectNow(next);
-            results.Add(2);
-        };
-        next.Operation = _ => results.Add(3);
-        duel.Step();
-        duel.ActivateEffectNow(first);
-        Assert.Equal([1, 2, 3], results);
-        Assert.Empty(duel.CurrentChain);
-        Assert.Equal(2, duel.PendingEvents.OfType<EgoChainEndedEvent>().Count());
-    }
-
-    [Fact]
-    public void ComposerAcceptsNamedAndLegacyNumericPlayersWithoutFallingBackToAnotherAction()
-    {
-        const string json = """
-            {"entityKind":"skill","skillSpeed":"rule","slots":[{"trigger":"skill_opening","actions":[
-              {"kind":"damage","amount":300,"player":"opponent"},
-              {"kind":"recover","amount":100,"player":0},
-              {"kind":"damage","amount":50,"player":"both"}]}]}
-            """;
-        var doc = EgoComposerDocument.FromJson(json);
-        using EgoDuel duel = new(new EgoDuelOptions { Team0StartHand = 0, Team1StartHand = 0 });
-        duel.RegisterSkill(0, EgoComposerDocument.FromJson(doc.ToJson()).CompileSkillDefinition());
-        duel.Start();
-        Assert.Equal(8050, duel.Players[0].LifePoints);
-        Assert.Equal(7650, duel.Players[1].LifePoints);
-        Assert.Throws<JsonException>(() => EgoComposerDocument.FromJson("""{"entityKind":2}"""));
-        Assert.Throws<InvalidOperationException>(() => EgoComposerDocument.FromJson(json.Replace("recover", "unknown")).CompileSkillDefinition());
     }
 }

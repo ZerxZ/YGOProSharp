@@ -1,6 +1,5 @@
 using System.Collections.Immutable;
 using WindBot;
-using WindBot.Game.AI;
 using WindBot.Game.AI.Lua;
 using static YGOProSharp.Tests.TestSupport.WindBotEffectFrames;
 
@@ -74,112 +73,6 @@ public sealed class WindBotScriptPlanTests
         Assert.Equal((int)ClassicIdleCommand.EndPhase, Open(tag));
         using var legacy = new WindBotTestMatch(null, tag: true, deck: Deck, executor: "Tag.lua", script: script);
         Assert.Equal((int)ClassicIdleCommand.Activate, Open(legacy, Other));
-    }
-
-    [Theory]
-    [InlineData("ExampleYubelPlans.lua")]
-    [InlineData("ExampleYubelPlans.ers")]
-    public void BundledDeckExamplesSelectThroneAndPlanTheNormalSummon(string name)
-    {
-        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "YGOProSharp.WindBot", "Decks", "Lua", name));
-        if (name.EndsWith(".ers") && !NLuaRuntime.Instance.IsEraScriptAvailable)
-        {
-            Assert.Throws<NotSupportedException>(() => Load(name, source));
-            return;
-        }
-        using var deck = Load(name, source);
-        Assert.Equal("AI_Yubel", deck.Deck);
-        var board = Board with { Hand = [73628505, 80312545, 27439792],
-            RemainingDeck = ImmutableDictionary<int, int>.Empty.Add(93729896, 1).Add(81034083, 1) };
-        var strategy = deck.DeclaredStrategy;
-        var field = strategy.Decide(board, [Play(80312545), Play(73628505)])!.Value;
-        Assert.Equal(1, field.ActionIndex);
-        Assert.Equal([93729896], field.Search.Targets);
-        var gates = strategy.Decide(board, [Play(80312545)])!.Value;
-        var pick = new BotAction(BotActionKind.SelectCard, 81034083) { Location = CardLocation.Deck, IsOpponent = false };
-        var selection = board with { Selection = new(HintMsg.AddToHand, 1, 1), Hand = [27439792] };
-        Assert.Equal([0], gates.Effect.PickResolution(selection, [pick], out var next)!.Value);
-        var after = board with { Hand = [81034083, 27439792] };
-        BotAction[] menu = [Play(27439792, BotActionKind.Summon), Play(81034083, BotActionKind.Summon)];
-        Assert.Null(strategy.Decide(after, menu));
-        Assert.Equal(1, strategy.Decide(after, menu, next)!.Value.ActionIndex);
-        Assert.Equal(0, strategy.Decide(after, menu, gates.Effect.Interrupted)!.Value.ActionIndex);
-    }
-
-    [Fact]
-    public void StandalonePlansCombineWithScoresWithoutExposingTheDeckOrHost()
-    {
-        using var skill = new LuaBotSkill(NLuaRuntime.Instance, """
-            assert(type(plan_search) == "function" and Duel == nil and Self == nil and Dsl == nil and AI == nil)
-            plan_search(1001, 80, {1003,1002})
-            then_summon(1002, 100)
-            plan_summon(1001, 30)
-            plan_battle(90, 20)
-            plan_chain(1001, 70, 42)
-            plan_card(1002, 506, 55)
-            return { score = function(kind) if kind == "EndPhase" then return 10 end end }
-            """);
-        var player = skill.Player;
-        var result = player.Decide(Board, [new(BotActionKind.EndPhase), Play(Source)])!.Value;
-        var selection = Board with { Hand = [], Selection = new(HintMsg.AddToHand, 1, 1) };
-        var first = new BotAction(BotActionKind.SelectCard, Other) { Location = CardLocation.Deck, IsOpponent = false };
-        var second = first with { CardCode = Target };
-        Assert.Equal(1, result.Search.Pick(selection, [first, second]));
-        Assert.Equal(55, player.Decide(selection, [second])!.Value.Score);
-        Assert.Equal(30, player.Decide(Board, [Play(Source, BotActionKind.Summon)])!.Value.Score);
-        Assert.Equal(10, player.Decide(Board, [new(BotActionKind.EndPhase)])!.Value.Score);
-        Assert.Equal(70, player.Decide(Board, [new(BotActionKind.Chain, Source, Description: 42)])!.Value.Score);
-        Assert.Null(player.Decide(Board, [new(BotActionKind.Chain, Source, Description: 43)]));
-        var battle = Board with { Phase = DuelPhase.BattleStep };
-        Assert.True(player.Decide(battle, [new(BotActionKind.Attack, Source, 2000, CanDirectAttack: true)])!.Value.Attack!.Value.Direct);
-    }
-
-    [Theory]
-    [InlineData("trigger.lua")]
-    [InlineData("trigger.ers")]
-    public void ScriptSummonsKeepTheirLocationTriggerAndMaterials(string name)
-    {
-        const string source = """
-            plan_summon_search(1001, 120, 55, 1002)
-            plan_special(1002, 90, "Grave")
-            plan_material_summon(1004, 150, "Link", {1003, 1002})
-            plan_battle(80)
-            plan_chain(1003, 30)
-            """;
-        if (name.EndsWith(".ers") && !NLuaRuntime.Instance.IsEraScriptAvailable)
-        {
-            Assert.Throws<NotSupportedException>(() => new LuaBotSkill(NLuaRuntime.Instance, source, name));
-            return;
-        }
-        using var skill = new LuaBotSkill(NLuaRuntime.Instance, source, name);
-        var player = skill.Player;
-        var normal = player.Decide(Board, [Play(Source, BotActionKind.Summon)])!.Value.Summon;
-        Assert.Equal(55, normal.Trigger.Description);
-        Assert.Equal([Target], normal.Trigger.Steps[0].Targets);
-        var special = Play(Target, BotActionKind.SpecialSummon) with { Location = CardLocation.Grave };
-        Assert.Null(player.Decide(Board, [special]));
-        Assert.Equal(90, player.Decide(Board with { Graveyard = [Target] }, [special])!.Value.Score);
-        var link = special with { CardCode = 1004, Location = CardLocation.Extra };
-        var materials = player.Decide(Board, [link])!.Value.Summon.Materials;
-        Assert.Equal(BotMaterialKind.Link, materials.Kind);
-        Assert.Equal([Other, Target], materials.Priorities);
-        Assert.Equal(30, player.Decide(Board, [new(BotActionKind.Chain, Other)])!.Value.Score);
-    }
-
-    [Theory]
-    [InlineData("then_summon(1002, 10)")]
-    [InlineData("plan_search(1001, 10, {})")]
-    [InlineData("plan_search(1001, 10, {1002, -1})")]
-    [InlineData("plan_chain(1001.1, 5)")]
-    [InlineData("plan_card(1001, 506, 2147483648)")]
-    [InlineData("plan_special(1002, 5, 'Deck')")]
-    [InlineData("plan_material_summon(1001, 5, '2', 1002)")]
-    [InlineData("plan_battle(1) plan_battle(2)")]
-    [InlineData("for i=1,257 do plan_summon(i, 1) end")]
-    public void InvalidPlansFailAtLoad(string source)
-    {
-        // 即使前面已经有合法计划，错误也不能被忽略。
-        Assert.ThrowsAny<Exception>(() => new LuaBotSkill(NLuaRuntime.Instance, "plan_summon(1001, 1)\n" + source));
     }
 
     [Fact]

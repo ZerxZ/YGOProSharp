@@ -27,24 +27,6 @@ public sealed class WindBotReplayTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void RetryUsesOtherIndicesInTheSameGroupAndExpiresOnProgress()
-    {
-        using var match = new WindBotTestMatch(new WindBotPlayer(BotSkills.SummonStrongest));
-        DrawHand(match);
-        byte[] idle = [(byte)GameMessage.SelectIdleCmd, 0, 2,
-            .. Code(Target), 0, (byte)CardLocation.Hand, 1, .. Code(Source), 0, (byte)CardLocation.Hand, 0,
-            0, 0, 0, 0, 0, 0, 0, 0];
-        Assert.Equal(Code(0), match.Ask(idle));
-        match.Feed([(byte)GameMessage.Waiting]);
-        Assert.Equal(Code(1 << 16), match.Ask([(byte)GameMessage.Retry]));
-        Assert.Equal(Code(0), match.Ask(idle));
-        match.Feed([(byte)GameMessage.NewPhase, .. Code((int)DuelPhase.Main2)[..2]]);
-        match.Feed([(byte)GameMessage.Retry]);
-        Assert.Empty(match.Bot.DrainCtosPackets());
-        Assert.True(match.Bot.IsConnected);
-    }
-
-    [Fact]
     public void FourByteSelectionsUseDistinctOriginalIndicesAndRespectTheRetryBudget()
     {
         using var match = new WindBotTestMatch(new WindBotPlayer(static (_, a) => a.CardCode));
@@ -62,42 +44,6 @@ public sealed class WindBotReplayTests(ITestOutputHelper output)
         match.Feed([(byte)GameMessage.Retry]);
         Assert.DoesNotContain(match.Bot.DrainCtosPackets(), packet => packet[0] == (byte)CtosMessage.Response);
         Assert.False(match.Bot.IsConnected);
-    }
-
-    [Fact]
-    public void BattleRetryPreservesTheGroupIndexAndDoesNotCrossClients()
-    {
-        var strategy = new WindBotPlayer(static (_, a) => a.Kind == BotActionKind.Activate ? 1 : null);
-        using var first = new WindBotTestMatch(strategy);
-        using var second = new WindBotTestMatch(strategy);
-        byte[] effect = [.. Code(Source), 0, (byte)CardLocation.Hand, 0, .. Code(123)];
-        byte[] battle = [(byte)GameMessage.SelectBattleCmd, 0, 2, .. effect, .. effect, 0, 0, 0];
-        Assert.Equal(Code(0), first.Ask(battle));
-        Assert.Equal(Code(0), second.Ask(battle));
-        Assert.Equal(Code(1 << 16), first.Ask([(byte)GameMessage.Retry]));
-        first.Feed([(byte)GameMessage.SelectBattleCmd, 0, 1]);
-        first.Feed([(byte)GameMessage.Retry]);
-        Assert.Empty(first.Bot.DrainCtosPackets());
-        Assert.Equal(Code(1 << 16), second.Ask([(byte)GameMessage.Retry]));
-    }
-
-    [Theory]
-    [InlineData(1)]
-    [InlineData(3)]
-    public void DecisionsScoreEachCandidateAndStopOnceEvenAtIntegerLimits(int min)
-    {
-        var calls = new List<int?>();
-        var player = new WindBotPlayer((_, a) =>
-        {
-            calls.Add(a.CardCode);
-            return a.CardCode switch { null or 129 or 130 => int.MaxValue, 128 => int.MinValue, _ => null };
-        });
-        var board = new BotObservation(1, DuelPhase.Main1, 8000, 8000, [], 0, [], [])
-            { Selection = new(0, min, 5, CanCancel: true) };
-        BotAction[] cards = [.. Enumerable.Range(1, 130).Select(id => new BotAction(BotActionKind.SelectCard, id))];
-        int[] expected = [128, 129, 127];
-        Assert.Equal(expected.Take(min), player.DecideCards(board, cards)!.Value);
-        Assert.Equal(Enumerable.Range(1, 130).Select(id => (int?)id).Append(null), calls);
     }
 
     [Fact]

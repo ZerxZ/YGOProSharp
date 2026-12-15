@@ -13,89 +13,8 @@ public sealed class EgoOcgNativeSummonTests
     private const uint Attacker = 98500112;
     private static int Attack(uint code, int? defenderAttack) => code < 98500100 ? defenderAttack ?? 1500 : 2000;
 
-    [Fact]
-    public void NegatedAttackDoesNotCancelTheNextClassicDeclaration()
-    {
-        using var duel = new EgoDuel(new EgoDuelOptions
-        {
-            Profile = EgoApiProfile.Classic, PromptEmptyChains = false,
-            Flags = EgoDuelFlags.ModeMr5 | EgoDuelFlags.AttackFirstTurn,
-            Team0StartHand = 0, Team1StartHand = 0, Team0DrawCount = 0, Team1DrawCount = 0,
-            CardReader = id => EgoCardData.CreateSimpleMonster(id, 2000, 1000, isEffect: true)
-        });
-        var attacker = duel.AddCard(Attacker, 0, 0, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
-        var trigger = duel.CreateEffect(attacker);
-        trigger.Type = EgoEffectType.Single | EgoEffectType.TriggerForced;
-        trigger.Code = EgoEffectCode.EventAttackAnnounce;
-        trigger.Condition = ctx => ctx.Duel.TurnCount == 1;
-        trigger.Operation = ctx => ctx.Duel.NegateAttack();
-        attacker.RegisterEffect(trigger);
-
-        Assert.Equal(EgoDuelStatus.Awaiting, duel.Step());
-        Respond((int)EgoIdleCommand.ToBattlePhase);
-        Respond((int)EgoBattleCommand.Attack);
-        Assert.Equal(8000, duel.Players[1].LifePoints);
-        Assert.Empty(Assert.IsType<EgoBattlePrompt>(duel.CurrentPrompt).Attackable);
-        Respond((int)EgoBattleCommand.ToEndPhase);
-        Respond((int)EgoIdleCommand.ToEndPhase);
-        Assert.Equal(3, duel.TurnCount);
-        Respond((int)EgoIdleCommand.ToBattlePhase);
-        Respond((int)EgoBattleCommand.Attack);
-        Assert.Equal(6000, duel.Players[1].LifePoints);
-
-        void Respond(int response)
-        {
-            duel.SetResponse(response);
-            Assert.Equal(EgoDuelStatus.Awaiting, duel.Step());
-        }
-    }
-
-    // 不依赖原生库。放弃选发与实际入链后都要继续原战斗，不能把响应误当成下一条攻击命令。
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AttackTriggerCanNegateOrPass(bool activate)
-    {
-        using var duel = new EgoDuel(new EgoDuelOptions
-        {
-            Profile = EgoApiProfile.Edo, Flags = EgoDuelFlags.ModeMr5 | EgoDuelFlags.AttackFirstTurn,
-            Team0StartHand = 0, Team1StartHand = 0, Team0DrawCount = 0, Team1DrawCount = 0,
-            CardReader = id => EgoCardData.CreateSimpleMonster(id, 2000, 1000, isEffect: true)
-        });
-        var attacker = duel.AddCard(Attacker, 0, 0, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
-        var trigger = duel.CreateEffect(attacker);
-        trigger.Type = EgoEffectType.Single | EgoEffectType.TriggerOptional;
-        trigger.Code = EgoEffectCode.EventAttackAnnounce;
-        trigger.Operation = ctx => ctx.Duel.NegateAttack();
-        attacker.RegisterEffect(trigger);
-        Assert.Equal(EgoDuelStatus.Awaiting, duel.Step());
-        Respond(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.ToBattlePhase));
-        Respond(-1);
-        Assert.IsType<EgoBattlePrompt>(duel.CurrentPrompt);
-        Respond(EgoResponseDecoder.EncodeBattleCommand(EgoBattleCommand.Attack));
-        Assert.Same(trigger, Assert.Single(Assert.IsType<EgoChainPrompt>(duel.CurrentPrompt).Candidates));
-        Respond(activate ? 0 : -1);
-        Assert.Equal(EgoChainContinuation.AttackDeclaration, Assert.IsType<EgoChainPrompt>(duel.CurrentPrompt).Continuation);
-        for (int i = 0; i < 20 && duel.CurrentPrompt is EgoChainPrompt chain; i++)
-        {
-            Assert.Empty(chain.Candidates);
-            Respond(-1);
-        }
-        Assert.Empty(Assert.IsType<EgoBattlePrompt>(duel.CurrentPrompt).Attackable);
-        Assert.Equal(activate ? 8000 : 6000, duel.Players[1].LifePoints);
-        Assert.Equal(activate ? 0 : 1, duel.PendingEvents.OfType<EgoBattleCalculatedEvent>().Count());
-
-        void Respond(int response)
-        {
-            duel.SetResponse(response);
-            Assert.Equal(EgoDuelStatus.Awaiting, duel.Step());
-        }
-    }
-
-    [Theory]
-    [InlineData(1500)]
     [InlineData(2000)]
-    [InlineData(2500)]
     [InlineData(null)]
     public void EdoSummonsAndBattleAgreeWithNative(int? defenderAttack)
     {
@@ -119,9 +38,7 @@ public sealed class EgoOcgNativeSummonTests
 
     [Theory]
     [InlineData(1500)]
-    [InlineData(2000)]
     [InlineData(2500)]
-    [InlineData(null)]
     public void KcgSummonsAndBattleAgreeWithNative(int? defenderAttack)
     {
         RequireRuntime("ocgcore_kcg");

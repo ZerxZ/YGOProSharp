@@ -607,29 +607,6 @@ internal sealed class FakeLuaContext : ILuaScriptContext
     public void Dispose() => Disposed = true;
 }
 
-internal sealed class FakeLuaTable : ILuaTable
-{
-    public Dictionary<string, object?> Fields { get; } = new(StringComparer.Ordinal);
-    public Dictionary<string, FakeLuaFunction> Functions { get; } = new(StringComparer.Ordinal);
-    public bool Disposed { get; private set; }
-
-    public bool TryGet(string key, out object? value) => Fields.TryGetValue(key, out value);
-
-    public bool TryGetFunction(string key, out ILuaFunction? function)
-    {
-        if (Functions.TryGetValue(key, out FakeLuaFunction? found))
-        {
-            function = found;
-            return true;
-        }
-
-        function = null;
-        return false;
-    }
-
-    public void Dispose() => Disposed = true;
-}
-
 internal sealed class FakeLuaFunction : ILuaFunction
 {
     private readonly Func<object?[], object?> _handler;
@@ -649,11 +626,6 @@ internal sealed class FakeLuaFunction : ILuaFunction
 internal sealed record FakeRawLuaClosure(Func<object?[], object?> Callback);
 
 internal sealed record FakeLuaCardArray(IReadOnlyList<WindBot.Game.ClientCard> Cards);
-
-internal sealed class ServerTestDelegateDeckValidator(Func<DeckValidationContext, int> validator) : IDeckValidator
-{
-    public int Validate(DeckValidationContext context) => validator(context);
-}
 
 internal sealed class ServerTestRecordingAddon : AddonBase
 {

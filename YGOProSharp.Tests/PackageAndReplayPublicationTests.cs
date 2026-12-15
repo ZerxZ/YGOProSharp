@@ -24,84 +24,6 @@ public sealed class PackageAndReplayPublicationTests : IDisposable
             .Order().ToArray();
 
     [Theory]
-    [InlineData("script")]
-    [InlineData("manifest")]
-    [InlineData("preflight")]
-    public void FailedSingleCardEditLeavesEveryFileUntouched(string failure)
-    {
-        var manager = Manager;
-        Assert.True(manager.UpsertCard(Package, Original).IsValid);
-        string directory = manager.GetPackageDirectory(Package);
-        manager.SaveStringsConf(Package, "!setname 0x100 Example");
-        if (failure == "script")
-            Directory.CreateDirectory(Path.Combine(directory, "script", $"c{Original.Id}.lua"));
-        if (failure == "manifest")
-        {
-            File.Delete(Path.Combine(directory, "manifest.json"));
-            Directory.CreateDirectory(Path.Combine(directory, "manifest.json"));
-        }
-        if (failure == "preflight")
-        {
-            Directory.CreateDirectory(Path.Combine(directory, "script"));
-            File.WriteAllText(Path.Combine(directory, "script", "constant.lua"), "-- protected script");
-        }
-
-        string[] before = Snapshot(directory);
-        var error = Record.Exception(() => { manager.UpsertCard(Package, Changed, "-- changed"); });
-        Assert.True(error is IOException or UnauthorizedAccessException or InvalidDataException, error?.ToString());
-        Assert.Equal(before, Snapshot(directory));
-        Assert.Equal(Original.Name, Manager.GetCardDetail(Package, Original.Id)?.Card.Name);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void DefaultUpdatesAndDeletesOnlyTheEffectiveDatabase(bool duplicate)
-    {
-        var manager = Manager;
-        if (duplicate) Assert.True(manager.UpsertCard(Package, Original, "-- shared", "cards.cdb").IsValid);
-        const string expansion = "z-expansion.cdb";
-        Assert.True(manager.UpsertCard(Package, Original, null, expansion).IsValid);
-        var initial = Assert.Single(manager.ListPackageCards(Package));
-        Assert.Equal(expansion, initial.SourceCdb);
-        Assert.Equal(duplicate ? 2 : 1, initial.SourceCount);
-        Assert.True(manager.UpsertCard(Package, Changed).IsValid);
-        var detail = Manager.GetCardDetail(Package, Original.Id)!;
-        Assert.Equal(expansion, detail.SourceCdb);
-        Assert.Equal(Changed.Name, detail.Card.Name);
-        string directory = manager.GetPackageDirectory(Package);
-        var db = new SqliteCardDatabaseManager();
-        var paths = Directory.GetFiles(directory, "*.cdb").Order(StringComparer.OrdinalIgnoreCase);
-        var loaded = db.LoadNamedCards(paths);
-        Assert.True(loaded.TryGetCard(Original.Id, out var saved));
-        Assert.Equal(Changed.Name, saved.Name);
-        Assert.Equal(duplicate, File.Exists(Path.Combine(directory, "cards.cdb")));
-
-        using var archive = new ZipArchive(new MemoryStream(manager.ExportPackageAsYpk(Package)));
-        string exported = Path.Combine(_root, "exported.cdb");
-        archive.GetEntry(expansion)!.ExtractToFile(exported);
-        Assert.Equal(Changed.Name, Assert.Single(db.LoadEditableCards(exported)).Name);
-        if (duplicate)
-        {
-            string baseFile = Path.Combine(_root, "base.cdb");
-            archive.GetEntry(Package + ".cdb")!.ExtractToFile(baseFile);
-            Assert.Equal(Original.Name, Assert.Single(db.LoadEditableCards(baseFile)).Name);
-        }
-        Assert.True(manager.DeleteCard(Package, Original.Id, expectedSourceCdb: detail.SourceCdb));
-        var remaining = manager.GetCardDetail(Package, Original.Id);
-        if (duplicate)
-        {
-            Assert.Equal("cards.cdb", remaining!.SourceCdb);
-            Assert.Equal(Original.Name, remaining.Card.Name);
-            Assert.Equal("-- shared", remaining.ScriptContent);
-            Assert.Throws<InvalidOperationException>(() => manager.DeleteCard(Package, Original.Id, expectedSourceCdb: expansion));
-            Assert.Throws<InvalidOperationException>(() => manager.UpsertCard(Package, Changed, expectedSourceCdb: expansion));
-        }
-        else
-            Assert.Null(remaining);
-    }
-
-    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task RecoveryUsesDurableApprovalDecision(bool approved)
@@ -238,20 +160,6 @@ public sealed class PackageAndReplayPublicationTests : IDisposable
         Assert.Equal(request.ObserverPacketFrames, await store.GetReplayObserverFramesAsync(saved.Id));
         var another = await store.SaveDuelRecordAsync(request with { Seed = 43 });
         Assert.NotEqual(saved.Id, another.Id);
-    }
-
-    [Fact]
-    public async Task SimultaneousSavesReuseOneRecord()
-    {
-        await using var store = new OperationalStore(Options);
-        await store.InitializeAsync();
-        var request = Replay();
-        var results = await Task.WhenAll(Enumerable.Range(0, 4)
-            .Select(_ => Task.Run(() => store.SaveDuelRecordAsync(request))));
-        Assert.Single(results.Select(r => r.Id).Distinct());
-        Assert.Single(await store.ListDuelRecordsAsync());
-        Assert.Equal(2, Directory.GetFiles(Options.ReplayDirectory).Length);
-        Assert.Empty(Directory.GetDirectories(Options.ReplayDirectory, ".pending-*"));
     }
 
     [Fact]

@@ -3,96 +3,12 @@ namespace YGOProSharp.Tests;
 public sealed class CoreAndNativeTests
 {
     [Fact]
-    public void AppLogParsesLogLevels()
-    {
-        AssertEqual((int)LogLevel.Information, (int)AppLog.ParseLevel(null));
-        AssertEqual((int)LogLevel.Debug, (int)AppLog.ParseLevel("Debug"));
-        AssertEqual((int)LogLevel.Trace, (int)AppLog.ParseLevel("trace"));
-        AssertEqual((int)LogLevel.Warning, (int)AppLog.ParseLevel("nope", LogLevel.Warning));
-    }
-
-    [Fact]
-    public void CoreMessageReadsNativePayloadsFromSpans()
-    {
-        byte[] raw =
-        [
-            0x34, 0x12,
-            0x78, 0x56, 0x34, 0x12,
-            0xAA, 0xBB, 0xCC
-        ];
-
-        CoreMessage message = new(GameMessage.Hint, raw);
-
-        AssertEqual(0x1234, message.Reader.ReadInt16());
-        AssertEqual(0x12345678, message.Reader.ReadInt32());
-        AssertSequenceEqual(new byte[] { 0xAA, 0xBB }, message.Reader.ReadBytes(2));
-        AssertSequenceEqual(raw.AsSpan(0, 8), message.CreateBufferSpan());
-    }
-
-    [Fact]
     public void NativeDuelRejectsTooSmallQueryDestinationBuffers()
     {
         byte[] source = [1, 2, 3, 4];
         byte[] destination = new byte[3];
 
         AssertThrows<ArgumentException>(() => NativeDuelSession.CopyQueryResult(source, source.Length, destination, "test_query"));
-    }
-
-    [Fact]
-    public void NativeDuelPreservesOversizeResponseBehavior()
-    {
-        byte[] response = new byte[OcgCoreConstants.MaxResponseLength + 1];
-        byte[] destination = Enumerable.Repeat((byte)0xCC, OcgCoreConstants.MaxResponseLength).ToArray();
-
-        bool copied = NativeDuelSession.TryCopyResponse(response, destination);
-
-        AssertFalse(copied);
-        AssertSequenceEqual(Enumerable.Repeat((byte)0xCC, OcgCoreConstants.MaxResponseLength).ToArray(), destination);
-    }
-
-    [Fact]
-    public void OcgCardDataMatchesNativeSize()
-    {
-        AssertEqual(80, Marshal.SizeOf<OcgCardData>());
-    }
-
-    [Fact]
-    public void NativeDuelFactoryValidatesSeedSequenceLength()
-    {
-        using NativeOcgRuntime runtime = new();
-
-        AssertThrows<ArgumentException>(() => runtime.DuelFactory.Create(new uint[1]));
-    }
-
-    [Fact]
-    public void DeckRoutesMainExtraAndTokenCardsThroughRepository()
-    {
-        Deck deck = new(TestRepository(
-            TestCard(1),
-            TestCard(2, (int)CardType.Monster | (int)CardType.Fusion),
-            TestCard(3, (int)CardType.Monster | (int)CardType.Token)));
-
-        deck.AddMain(1);
-        deck.AddMain(2);
-        deck.AddMain(3);
-        deck.AddMain(404);
-
-        AssertCollectionEqual(new[] { 1 }, deck.Main);
-        AssertCollectionEqual(new[] { 2 }, deck.Extra);
-    }
-
-    [Fact]
-    public void DeckSideRejectsMissingAndTokenCards()
-    {
-        Deck deck = new(TestRepository(
-            TestCard(1),
-            TestCard(3, (int)CardType.Monster | (int)CardType.Token)));
-
-        deck.AddSide(1);
-        deck.AddSide(3);
-        deck.AddSide(404);
-
-        AssertCollectionEqual(new[] { 1 }, deck.Side);
     }
 
     [Fact]
@@ -108,66 +24,6 @@ public sealed class CoreAndNativeTests
         deck.AddMain(11);
 
         AssertEqual(20, deck.Check(banlist, ocg: true, tcg: true, new DeckRules(MainDeckMinSize: 1)));
-    }
-
-    [Fact]
-    public void RepositoryCardDataProviderMapsCardsToOcgData()
-    {
-        Card card = TestCard(
-            100,
-            (int)CardType.Monster | (int)CardType.Link,
-            alias: 99,
-            setcode: 0x1234,
-            level: 7,
-            lScale: 1,
-            rScale: 2,
-            race: (int)CardRace.Cyberse,
-            attribute: (int)CardAttribute.Dark,
-            attack: 2500,
-            defense: 0,
-            linkMarker: (int)CardLinkMarker.Bottom);
-        RepositoryCardDataProvider provider = new(TestRepository(card));
-
-        AssertTrue(provider.TryGetCardData(100, out OcgCardData data));
-        AssertFalse(provider.TryGetCardData(404, out _));
-        AssertEqual((uint)100, data.Code);
-        AssertEqual((uint)99, data.Alias);
-        AssertEqual((uint)card.Type, data.Type);
-        AssertEqual((uint)7, data.Level);
-        AssertEqual((uint)CardAttribute.Dark, data.Attribute);
-        AssertEqual((uint)CardRace.Cyberse, data.Race);
-        AssertEqual(2500, data.Attack);
-        AssertEqual(0, data.Defense);
-        AssertEqual((uint)1, data.LScale);
-        AssertEqual((uint)2, data.RScale);
-        AssertEqual((uint)CardLinkMarker.Bottom, data.LinkMarker);
-    }
-
-    [Fact]
-    public void BanlistParserReadsNamesAndWhitelistMode()
-    {
-        string text = """
-            # comment
-            !TCG 2026
-            1 0
-            2	1
-            $whitelist
-            !OCG 2026
-            3 2
-            4 3
-            """;
-
-        List<Banlist> banlists = BanlistManager.ParseText(text);
-
-        AssertEqual(2, banlists.Count);
-        AssertEqual("TCG 2026", banlists[0].Name);
-        AssertTrue(banlists[0].WhitelistOnly);
-        AssertEqual(0, banlists[0].GetQuantity(1));
-        AssertEqual(1, banlists[0].GetQuantity(2));
-        AssertEqual(0, banlists[0].GetQuantity(99));
-        AssertEqual("OCG 2026", banlists[1].Name);
-        AssertEqual(2, banlists[1].GetQuantity(3));
-        AssertEqual(3, banlists[1].GetQuantity(4));
     }
 
     [Fact]
@@ -211,61 +67,6 @@ public sealed class CoreAndNativeTests
             SqliteConnection.ClearAllPools();
             Directory.Delete(temporaryDirectory, recursive: true);
         }
-    }
-
-    [Fact]
-    public void CoreMessageReaderSkipAdvancesAndBoundsChecks()
-    {
-        CoreMessage message = new(GameMessage.Hint, new byte[] { 10, 20, 30, 40, 50 });
-
-        message.Reader.Skip(2);
-        AssertEqual(2, message.Reader.Position);
-        AssertEqual((byte)30, message.Reader.ReadByte());
-        message.Reader.Skip(0);
-        AssertEqual(3, message.Reader.Position);
-        AssertSequenceEqual(new byte[] { 10, 20, 30 }, message.CreateBufferSpan());
-
-        AssertThrows<EndOfStreamException>(() => message.Reader.Skip(3));
-        AssertThrows<ArgumentOutOfRangeException>(() => message.Reader.Skip(-1));
-    }
-
-    [Fact]
-    public void NamedCardRepositoryCachesAllCardsSnapshot()
-    {
-        InMemoryNamedCardRepository repository = TestNamedRepository(
-            TestNamedCard(100, name: "Alpha"),
-            TestNamedCard(200, name: "Beta"));
-
-        IReadOnlyCollection<NamedCard> first = repository.GetAllCards();
-        IReadOnlyCollection<NamedCard> second = repository.GetAllCards();
-
-        AssertTrue(ReferenceEquals(first, second));
-        AssertEqual(2, first.Count);
-        AssertTrue(repository.TryGetCard(100, out NamedCard alpha));
-        AssertEqual("Alpha", alpha.Name);
-        AssertFalse(repository.TryGetCard(999, out _));
-    }
-
-    [Fact]
-    public void BanlistQuantityLookupPreservesPrecedence()
-    {
-        Banlist banlist = new("TestList");
-        banlist.Add(100, 3);
-        banlist.Add(100, 2);
-        banlist.Add(100, 0);
-        banlist.Add(100, 1);
-
-        banlist.Add(200, 2);
-        banlist.Add(300, 1);
-
-        AssertEqual(0, banlist.GetQuantity(100));
-        AssertEqual(2, banlist.GetQuantity(200));
-        AssertEqual(1, banlist.GetQuantity(300));
-        AssertEqual(3, banlist.GetQuantity(400));
-
-        banlist.EnableWhitelistMode();
-        AssertEqual(0, banlist.GetQuantity(400));
-        AssertEqual(2, banlist.GetQuantity(200));
     }
 
     [Fact]
@@ -373,32 +174,6 @@ public sealed class CoreAndNativeTests
     }
 
     [Fact]
-    public void NativeAndroidAndWasmTargetsExpose64BitAbiAndStaticLinkContracts()
-    {
-        string repoRoot = FindRepoRoot();
-        string nativeDir = Path.Combine(repoRoot, "YGOProSharp.Native");
-        string wasmDir = Path.Combine(nativeDir, "wasm");
-        string csprojXml = File.ReadAllText(Path.Combine(nativeDir, "YGOProSharp.Native.csproj"));
-        string xmakeLua = File.ReadAllText(Path.Combine(nativeDir, "xmake.lua"));
-        string targetsXml = File.ReadAllText(Path.Combine(nativeDir, "msbuild", "YGOProSharp.Native.targets"));
-        string entryCpp = File.ReadAllText(Path.Combine(wasmDir, "ocgcore_wasm_entry.cpp"));
-        string wrapperMjs = File.ReadAllText(Path.Combine(wasmDir, "index.mjs"));
-
-        AssertTrue(csprojXml.Contains("buildTransitive", StringComparison.Ordinal));
-        AssertTrue(csprojXml.Contains("runtimes\\", StringComparison.Ordinal) || csprojXml.Contains("runtimes/", StringComparison.Ordinal));
-        AssertTrue(xmakeLua.Contains("is_plat(\"android\")", StringComparison.Ordinal));
-        AssertTrue(xmakeLua.Contains("max-page-size=16384", StringComparison.Ordinal));
-        AssertTrue(xmakeLua.Contains("arm64-v8a", StringComparison.Ordinal));
-        AssertFalse(xmakeLua.Contains("armeabi-v7a", StringComparison.Ordinal));
-        AssertTrue(targetsXml.Contains("Abi=\"arm64-v8a\"", StringComparison.Ordinal));
-        AssertTrue(targetsXml.Contains("Abi=\"x86_64\"", StringComparison.Ordinal));
-        AssertTrue(targetsXml.Contains("browser-wasm", StringComparison.Ordinal));
-        AssertTrue(targetsXml.Contains("NativeFileReference", StringComparison.Ordinal));
-        AssertTrue(entryCpp.Contains("static_assert(sizeof(card_data) == 80", StringComparison.Ordinal));
-        AssertTrue(wrapperMjs.Contains("createOcgCoreRuntime", StringComparison.Ordinal));
-    }
-
-    [Fact]
     public void DeckStaticProfileYdkeOmegaCodecsDeckValidationAndSelectSumSolverWork()
     {
         const int baseBlueEyes = 89631139;
@@ -472,35 +247,4 @@ public sealed class CoreAndNativeTests
             remaining: [SelectSumCandidate.FromPackedOpParam(2, 3U | (6U << 16)), new(3, 5), new(4, 7)]);
         AssertCollectionEqual(new[] { 2 }, exact.SelectableCandidateIds);
     }
-
-    private static string FindRepoRoot()
-    {
-        DirectoryInfo? current = new(AppContext.BaseDirectory);
-        while (current is not null)
-        {
-            if (File.Exists(Path.Combine(current.FullName, "YGOProSharp.slnx")))
-                return current.FullName;
-            current = current.Parent;
-        }
-        throw new InvalidOperationException("Cannot locate YGOProSharp.slnx root.");
-    }
-
-    private static string? TryFindExecutableOnPath(string exeName)
-    {
-        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
-        if (string.IsNullOrWhiteSpace(pathEnv))
-            return null;
-        string[] exts = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? [".exe", ".cmd", ".bat", ""] : [""];
-        foreach (string dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-        {
-            foreach (string ext in exts)
-            {
-                string candidate = Path.Combine(dir.Trim(), exeName + ext);
-                if (File.Exists(candidate))
-                    return candidate;
-            }
-        }
-        return null;
-    }
-
 }

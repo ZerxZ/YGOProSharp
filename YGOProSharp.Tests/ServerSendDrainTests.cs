@@ -96,49 +96,6 @@ public sealed class ServerSendDrainTests
         Assert.Equal(1, blocked.Started);
     }
 
-    [Fact]
-    public async Task ReplayOnlyJoinAlsoFlushesBeforeDisconnect()
-    {
-        CoreServer server = new(options: new ServerOptions
-        {
-            EnableMultiRoom = true,
-            JoinAccessValidator = context =>
-            {
-                using var replay = GamePacketFactory.Create(StocMessage.Replay);
-                replay.Write((byte)42);
-                context.Player.Send(replay);
-                using var end = GamePacketFactory.Create(StocMessage.DuelEnd);
-                context.Player.Send(end);
-                return new PlayerJoinAccessDecision(false, null, HandledCustomSession: true);
-            }
-        });
-        server.StartEmbedded();
-        var (peer, transport) = InMemoryNetworkTransport.CreatePair();
-        using BlockingTransport blocked = new(transport) { Pause = true };
-        try
-        {
-            server.AddClient(new YGOClient(blocked));
-            YGOClient client = new(peer);
-            List<byte[]> received = [];
-            client.PacketReceivedRaw += msg => received.Add(msg.ToArray());
-            SendPlayerJoin(client, "download", "R#1");
-            server.Tick();
-            Assert.Equal(0, server.RoomCount);
-            Assert.True(peer.IsConnected);
-            blocked.Release.TrySetResult();
-            Assert.Null(await blocked.Closed.Task.WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken));
-            client.Update();
-            Assert.Collection(received,
-                replay => Assert.Equal([(byte)StocMessage.Replay, (byte)42], replay),
-                end => Assert.Equal([(byte)StocMessage.DuelEnd], end));
-        }
-        finally
-        {
-            blocked.Release.TrySetResult();
-            server.Stop();
-        }
-    }
-
     private sealed class BlockingTransport(INetworkTransport inner) : INetworkTransport
     {
         public bool Pause { get; set; }

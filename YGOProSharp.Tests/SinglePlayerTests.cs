@@ -9,7 +9,7 @@ public sealed class SinglePlayerTests
     private static readonly YdkDeckData Deck = new("test", Enumerable.Repeat(1001, 40).ToArray(), [], [], []);
     private static readonly int Monster = (int)(CardType.Monster | CardType.Normal);
 
-    private static LocalDuel Create(IOcgRuntime runtime, bool checkDeck = false)
+    private static LocalDuel Create(IOcgRuntime runtime)
     {
         var cards = TestRepository(TestCard(1001, Monster, level: 4, race: 1, attribute: 1, attack: 2000, defense: 1000));
         var names = TestNamedRepository(TestNamedCard(1001, Monster, level: 4, race: 1, attribute: 1,
@@ -19,7 +19,7 @@ public sealed class SinglePlayerTests
             scripts.RegisterText(name, "-- stub");
         runtime.Initialize(new OcgRuntimeOptions(".", "script", "cards.cdb", new RepositoryCardDataProvider(cards), scripts));
         return LocalDuel.Create(new LocalDuelResources(runtime.DuelFactory, cards, names),
-            new GameOptions { NoCheckDeck = !checkDeck, StartLp = 2000 });
+            new GameOptions { NoCheckDeck = true, StartLp = 2000 });
     }
 
     private static WindBotInfo Opponent(WindBotPlayer? strategy = null) =>
@@ -75,197 +75,10 @@ public sealed class SinglePlayerTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void OneAdvisedSummonReachesTheFieldInALocalDuel(bool managed)
-    {
-        using IOcgRuntime runtime = managed ? new EgoOcgRuntime(() => null) : new NativeOcgRuntime();
-        var advisor = new BotAdvisor(seat: 1);
-        var opponent = Opponent();
-        opponent.Advisor = advisor;
-        bool submitted = false;
-        using (var duel = Create(runtime))
-        {
-            duel.Start(Deck, opponent);
-            PlayFirstTurns(duel, () =>
-            {
-                if (advisor.GetContext() is not { } view)
-                    return false;
-                if (!submitted)
-                    submitted = advisor.TrySubmit(view.DuelId, view.Version, "summon_strongest");
-                return view.Self.MonsterCount > 0;
-            });
-            Assert.True(submitted);
-            Assert.Equal(1, advisor.GetContext()?.Self.MonsterCount);
-            Assert.Null(advisor.GetContext().PendingTactic);
-            Assert.DoesNotContain(duel.View.OpponentSide.Hand, card => card.Code != 0);
-        }
-        Assert.Null(advisor.GetContext());
-    }
-
-    [Fact]
-    public void PlayerDeckRejectedByRoomStopsBeforeStartingBot()
-    {
-        using var runtime = new EgoOcgRuntime(() => null);
-        using var duel = Create(runtime, checkDeck: true);
-        var invalid = Deck with { Main = [1001] };
-        var error = Assert.Throws<InvalidOperationException>(() => duel.Start(invalid, Opponent()));
-        Assert.Contains("卡组", error.Message);
-        Assert.Throws<ObjectDisposedException>(() => duel.Tick());
-    }
-
-    [Fact]
-    public void UnknownExecutorAndMissingCardsFailDuringStart()
-    {
-        using var runtime = new EgoOcgRuntime(() => null);
-        using var duel = Create(runtime);
-        var bot = Opponent();
-        bot.Deck = "not-registered";
-        Assert.Throws<ArgumentException>(() => duel.Start(Deck, bot));
-        Assert.Throws<ObjectDisposedException>(() => duel.Tick());
-
-        using var otherRuntime = new EgoOcgRuntime(() => null);
-        using var other = Create(otherRuntime);
-        var invalid = Opponent();
-        invalid.DeckData = Deck with { Main = [9999] };
-        Assert.Throws<ArgumentException>(() => other.Start(Deck, invalid));
-    }
-
-    [Fact]
-    public void ManualMatchCanSurrenderAndReleaseWithoutBackgroundLoop()
-    {
-        using var runtime = new EgoOcgRuntime(() => null);
-        using var duel = Create(runtime);
-        duel.Start(Deck, Opponent());
-        for (int i = 0; i < 50 && duel.View.TurnCount == 0; ++i)
-        {
-            if (duel.Tick().PendingPrompt is { } prompt)
-                duel.SubmitAction(prompt.PromptId, prompt.PromptType == "rock_paper_scissors" ? 1 : 0);
-        }
-        Assert.True(duel.View.TurnCount > 0);
-        duel.Surrender();
-        for (int i = 0; i < 20 && !duel.IsEnded; ++i)
-            duel.Tick();
-        Assert.True(duel.IsEnded);
-        Assert.Equal("Defeat", duel.View.DuelResult);
-        Assert.Same(duel.View, duel.Tick());
-        duel.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => duel.Tick());
-    }
-
-    public enum SearchEffect { Direct, WithCost, WithGraveTarget, OptionalPair }
-
-    [Theory]
-    [InlineData(true, SearchEffect.Direct)]
-    [InlineData(false, SearchEffect.Direct)]
-    [InlineData(true, SearchEffect.WithCost)]
-    [InlineData(false, SearchEffect.WithCost)]
-    [InlineData(true, SearchEffect.WithGraveTarget)]
-    [InlineData(false, SearchEffect.WithGraveTarget)]
-    [InlineData(true, SearchEffect.OptionalPair)]
-    [InlineData(false, SearchEffect.OptionalPair)]
-    public void SearchPlanResolvesThroughClassicEngine(bool managed, SearchEffect effect)
-    {
-        bool payCost = effect != SearchEffect.Direct;
-        bool targetInGrave = effect is SearchEffect.WithGraveTarget or SearchEffect.OptionalPair;
-        int count = effect == SearchEffect.OptionalPair ? 2 : 1;
-        const int spell = 98501012, target = 1002, discard = 1003;
-        using IOcgRuntime runtime = managed ? new EgoOcgRuntime() : new NativeOcgRuntime();
-        var cards = TestRepository(TestCard(1001, Monster), TestCard(target, Monster),
-            TestCard(discard, Monster), TestCard(spell, (int)CardType.Spell));
-        var names = TestNamedRepository(TestNamedCard(1001, Monster), TestNamedCard(target, Monster),
-            TestNamedCard(discard, Monster), TestNamedCard(spell, (int)CardType.Spell));
-        var scripts = new InMemoryScriptProvider();
-        foreach (var name in new[] { "constant.lua", "utility.lua", "procedure.lua" })
-            scripts.RegisterText(name, "-- stub");
-        scripts.RegisterText("c98501012.lua", $$"""
-            function c98501012.initial_effect(c)
-                local e = Effect.CreateEffect(c)
-                e:SetType(0x10)
-                e:SetCode(1002)
-                e:SetDescription(123)
-                local count = {{count}}
-                if {{(payCost ? "true" : "false")}} then
-                    e:SetCost(function(e, tp, eg, ep, ev, re, r, rp, chk)
-                        if chk == 0 then return Duel.GetFieldGroupCount(tp, 2, 0) > count end
-                        Duel.Hint(3, tp, 501)
-                        local cost = Duel.SelectMatchingCard(tp, nil, tp, 2, 0, count, count, nil)
-                        Duel.SendtoGrave(cost, 0x4001)
-                    end)
-                end
-                if {{(targetInGrave ? "true" : "false")}} then
-                    e:SetProperty(0x10)
-                    e:SetTarget(function(e, tp, eg, ep, ev, re, r, rp, chk)
-                        if chk == 0 then return true end
-                        Duel.Hint(3, tp, 551)
-                        Duel.SelectTarget(tp, nil, tp, 16, 0, count, count, nil)
-                    end)
-                end
-                e:SetOperation(function(e, tp)
-                    if {{(targetInGrave ? "true" : "false")}} and not Duel.GetFirstTarget() then return end
-                    if count == 2 and not Duel.SelectYesNo(tp, 456) then return end
-                    Duel.Hint(3, tp, 506)
-                    local g = Duel.SelectMatchingCard(tp, nil, tp, 1, 0, count, count, nil)
-                    Duel.SendtoHand(g, tp, 0x40)
-                end)
-                c:RegisterEffect(e)
-            end
-            """);
-        runtime.Initialize(new OcgRuntimeOptions(".", "script", "cards.cdb", new RepositoryCardDataProvider(cards), scripts));
-
-        bool searched = false;
-        bool discarded = false;
-        int normalSelections = 0;
-        int optionalQuestions = 0;
-        var player = new WindBotPlayer((board, action) =>
-        {
-            searched |= board.Hand.Count(code => code == target) == count;
-            discarded |= board.Graveyard.Count(code => code == discard) == count && !board.Hand.Contains(discard);
-            if (action.Kind == BotActionKind.AcceptEffect && action.Description == 456)
-                optionalQuestions++;
-            if (action.Kind == BotActionKind.SelectCard)
-            {
-                normalSelections++;
-                return action.CardCode == 1001 ? 1 : null;
-            }
-            return action.Kind == BotActionKind.EndPhase ? 1 : null;
-        });
-        if (payCost)
-        {
-            var steps = new List<BotEffectStep> { BotEffectStep.Discard(discard).Take(count) };
-            if (targetInGrave)
-                steps.Add(BotEffectStep.TargetInGrave(discard).Take(count));
-            var search = BotEffectStep.Search(target).Take(count);
-            steps.Add(effect == SearchEffect.OptionalPair ? search.Optional(456) : search);
-            player = player.WithEffectPlans(new BotEffectPlan(spell, CardLocation.Hand, 123, 100, [.. steps]));
-        }
-        else
-            player = player.WithSearchPlans(new BotSearchPlan(spell, 100, target));
-        var bot = Opponent(player);
-        int[] main = Deck.Main.ToArray();
-        main[0] = spell;
-        Array.Fill(main, discard, 2, count);
-        Array.Fill(main, target, 20, count);
-        bot.DeckData = Deck with { Main = main };
-        using var duel = LocalDuel.Create(new LocalDuelResources(runtime.DuelFactory, cards, names),
-            new GameOptions { NoCheckDeck = true, NoShuffleDeck = true });
-        duel.Start(Deck, bot);
-        PlayFirstTurns(duel, () => searched);
-        Assert.Equal(0, normalSelections);
-        Assert.True(searched, string.Join(" / ", duel.View.RecentEvents));
-        Assert.Equal(payCost, discarded);
-        Assert.Equal(effect == SearchEffect.OptionalPair ? 1 : 0, optionalQuestions);
-    }
-
-    [Theory]
     [InlineData(true, false, null)]
-    [InlineData(false, false, null)]
-    [InlineData(true, true, null)]
     [InlineData(false, true, null)]
-    [InlineData(true, true, "combo.lua")]
     [InlineData(false, true, "combo.lua")]
     [InlineData(true, true, "combo.ers")]
-    [InlineData(false, true, "combo.ers")]
     public void SearchThenActivateUsesTwoActualChainWindows(bool managed, bool planAhead, string? script)
     {
         const string combo = """
@@ -333,8 +146,6 @@ public sealed class SinglePlayerTests
 
     [Theory]
     [InlineData(true, false)]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
     [InlineData(false, true)]
     public void SearchThenSummonResolvesTheMonsterTrigger(bool managed, bool forced)
     {

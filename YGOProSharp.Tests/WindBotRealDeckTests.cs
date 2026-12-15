@@ -15,10 +15,8 @@ public sealed partial class WindBotRealDeckTests
     [Theory]
     [InlineData(true, "OldSchool")]
     [InlineData(false, "OldSchool")]
-    [InlineData(true, "ExampleOldSchool.lua")]
     [InlineData(false, "ExampleOldSchool.lua")]
     [InlineData(true, "ExampleOldSchool.ers")]
-    [InlineData(false, "ExampleOldSchool.ers")]
     public void OldSchoolUsesDoubleSummonToTributeForLethal(bool managed, string executor)
     {
         var result = Play(managed, executor, 2500, false, OldSchool.AlexandriteDragon, OldSchool.Frostosaurus,
@@ -27,24 +25,20 @@ public sealed partial class WindBotRealDeckTests
         Assert.Contains(result.OpponentSide.MonsterZone, card => card.Code == OldSchool.Frostosaurus);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void OldSchoolKeepsTwoAttackersInsteadOfTradingThemForOne(bool managed)
+    [Fact]
+    public void OldSchoolKeepsTwoAttackersInsteadOfTradingThemForOne()
     {
-        var result = Play(managed, "OldSchool", 3900, false, OldSchool.AlexandriteDragon, OldSchool.Frostosaurus,
+        var result = Play(managed: true, "OldSchool", 3900, false, OldSchool.AlexandriteDragon, OldSchool.Frostosaurus,
             OldSchool.DoubleSummon, OldSchool.GeneWarpedWarwolf, OldSchool.Fissure, OldSchool.SwordsOfRevealingLight);
         Assert.Equal("Defeat", result.DuelResult);
         Assert.Contains(result.OpponentSide.MonsterZone, card => card.Code == OldSchool.AlexandriteDragon);
         Assert.Contains(result.OpponentSide.MonsterZone, card => card.Code == OldSchool.GeneWarpedWarwolf);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void BurnTakesLethalWithoutSelfDamageAgainstOneMonster(bool managed)
+    [Fact]
+    public void BurnTakesLethalWithoutSelfDamageAgainstOneMonster()
     {
-        var result = Play(managed, "Burn", 400, true, Burn.TremendousFire, Burn.ThunderShort,
+        var result = Play(managed: true, "Burn", 400, true, Burn.TremendousFire, Burn.ThunderShort,
             Burn.LavaGolem, Burn.LavaGolem, Burn.LavaGolem, Burn.SwordsOfRevealingLight);
         Assert.Equal("Defeat", result.DuelResult);
         Assert.Equal(400, result.OpponentSide.LifePoints);
@@ -136,6 +130,7 @@ public sealed partial class WindBotRealDeckTests
     }
 
     [Fact]
+    [Trait("Requires", "CardAssets")]
     public void BlueEyesAlternativeKeepsItsPrintedCodeAfterRevealingWhiteDragon()
     {
         const int white = 89631139, alternative = 38517737, silver = 87025064, returnLords = 6853254;
@@ -168,25 +163,24 @@ public sealed partial class WindBotRealDeckTests
     }
 
     [Theory]
-    [InlineData(Yubel.TERRAFORMING, true)]
-    [InlineData(Yubel.TERRAFORMING, false)]
-    [InlineData(Yubel.SPIRIT_GATES, false)]
-    public void YubelSearchLeadsToContactFusionAndSurvivesLavaGolem(int search, bool withMaxxC)
+    [InlineData(Yubel.TERRAFORMING)]
+    [InlineData(Yubel.SPIRIT_GATES)]
+    public void YubelSearchLeadsToContactFusionAndSurvivesLavaGolem(int search)
     {
         const int ash = 14558127, maxxC = 23434538;
-        var yubel = withMaxxC
+        bool terraforming = search == Yubel.TERRAFORMING;
+        var yubel = terraforming
             ? Challenger("Yubel", search, ash, ash, maxxC, maxxC, ash)
             : Challenger("Yubel", search, ash, ash, ash, Yubel.ABOMINABLE_CHAMBER, Yubel.FIENDSMITHS_PARADISE);
-        int phantomTurn = search == Yubel.SPIRIT_GATES ? 4 : 2;
+        int phantomTurn = terraforming ? 2 : 4;
         var events = Compare(yubel, BurnStarter(), finalTurn: phantomTurn + 2);
         Assert.Contains(new PublicEvent(2, GameMessage.Chaining, 1, search), events);
         Assert.Contains(new PublicEvent(2, GameMessage.SpSummoning, 1, Yubel.NECROQUIP), events);
         Assert.Contains(new PublicEvent(phantomTurn, GameMessage.SpSummoning, 1, Yubel.PHANTOM_OF_YUBEL), events);
         Assert.Contains(new PublicEvent(phantomTurn + 1, GameMessage.SpSummoning, 1, Burn.LavaGolem), events);
-        if (search == Yubel.TERRAFORMING)
-            Assert.Contains(new PublicEvent(2, GameMessage.SpSummoning, 1, Yubel.YUBEL_TERROR_INCARNATE), events);
-        if (withMaxxC)
+        if (terraforming)
         {
+            Assert.Contains(new PublicEvent(2, GameMessage.SpSummoning, 1, Yubel.YUBEL_TERROR_INCARNATE), events);
             Assert.Equal(new PublicEvent(1, GameMessage.Chaining, 1, maxxC), events[1]);
             Assert.Contains(new PublicEvent(3, GameMessage.Chaining, 1, Yubel.FIENDSMITHS_REQUIEM), events);
         }

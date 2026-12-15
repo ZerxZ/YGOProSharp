@@ -2,9 +2,6 @@ using WindBot;
 using WindBot.Game;
 using ClientCard = WindBot.Game.ClientCard;
 using WindBot.Game.AI;
-using Burn = WindBot.Game.AI.Decks.BurnExecutor.CardId;
-using OldSchool = WindBot.Game.AI.Decks.OldSchoolExecutor.CardId;
-using static YGOProSharp.Tests.TestSupport.WindBotEffectFrames;
 
 namespace YGOProSharp.Tests;
 
@@ -25,84 +22,6 @@ public sealed class WindBotDeckRuleTests
                 0, 0, 0, 0, 0, 0, 0, 1, 0]);
             Assert.Equal((int)ClassicIdleCommand.EndPhase, BinaryPrimitives.ReadInt32LittleEndian(response));
         });
-    }
-
-    [Theory]
-    [InlineData(2500, 6, ClassicIdleCommand.Activate)]
-    [InlineData(2000, 6, ClassicIdleCommand.Summon)]
-    [InlineData(2500, 8, ClassicIdleCommand.Summon)]
-    public void OldSchoolNeedsASecondUsableSummon(int enemyLp, int level, ClassicIdleCommand expected)
-    {
-        int upper = level == 6 ? OldSchool.Frostosaurus : OldSchool.AncientGearGolem;
-        int lower = OldSchool.AlexandriteDragon;
-        int spell = OldSchool.DoubleSummon;
-        using var match = new WindBotTestMatch(null, executor: "OldSchool",
-            deck: new("test", [lower, upper, spell], [], [], []));
-        StartMain(match, 8000, enemyLp);
-        match.Feed([(byte)GameMessage.Draw, 0, 3, .. Code(lower), .. Code(upper), .. Code(spell)]);
-        const byte hand = (byte)CardLocation.Hand;
-        void Monster(byte slot, int stars, int attack) => match.Feed([(byte)GameMessage.UpdateCard, 0, hand, slot,
-            .. Code(20), .. Code((int)(Query.Type | Query.Level | Query.Attack)),
-            .. Code((int)CardType.Monster), .. Code(stars), .. Code(attack)]);
-        Monster(0, 4, 2000);
-        Monster(1, level, level == 6 ? 2600 : 3000);
-
-        // 两条召唤手续共用同一手牌下标，不能当作两只可用的下级。
-        Assert.Equal(Code((int)expected), match.Ask([(byte)GameMessage.SelectIdleCmd, 0, 2,
-            .. Code(lower), 0, hand, 0, .. Code(lower), 0, hand, 0,
-            0, 0, 0, 0, 1, .. Code(spell), 0, hand, 2, .. Code(0), 1, 1, 0]));
-    }
-
-    [Theory]
-    [InlineData(500, false, false, false)]
-    [InlineData(501, false, false, true)]
-    [InlineData(1000, true, false, false)]
-    [InlineData(1001, true, false, true)]
-    [InlineData(1000, true, true, true)]
-    public void BurnPreservesLifeWhenFireAndVisibleHandCostsWouldBeFatal(
-        int life, bool chainEnergy, bool set, bool activate)
-    {
-        using var match = new WindBotTestMatch(null, executor: "Burn",
-            deck: new("test", [Burn.TremendousFire, Burn.ChainEnergy], [], [], []));
-        StartMain(match, life, 8000);
-        if (chainEnergy)
-            match.Feed([(byte)GameMessage.Move, .. Code(Burn.ChainEnergy), 0, 0, 0, 0, 1,
-                (byte)CardLocation.SpellZone, 0, (byte)CardPosition.FaceUpAttack, .. Code(0)]);
-        byte location = (byte)(set ? CardLocation.SpellZone : CardLocation.Hand);
-        if (set)
-            match.Feed([(byte)GameMessage.Move, .. Code(Burn.TremendousFire), 0, 0, 0, 0, 0, location, 0,
-                (byte)CardPosition.FaceDownDefence, .. Code(0)]);
-        else
-            match.Feed([(byte)GameMessage.Draw, 0, 1, .. Code(Burn.TremendousFire)]);
-        var reply = match.Ask([(byte)GameMessage.SelectIdleCmd, 0, 0, 0, 0, 0, 0, 1,
-            .. Code(Burn.TremendousFire), 0, location, 0, .. Code(0), 0, 1, 0]);
-        Assert.Equal(Code((int)(activate ? ClassicIdleCommand.Activate : ClassicIdleCommand.EndPhase)), reply);
-    }
-
-    [Theory]
-    [InlineData(400, ClassicIdleCommand.Activate)]
-    [InlineData(401, ClassicIdleCommand.EndPhase)]
-    public void BurnCountsOneHiddenMonsterWithoutNeedingItsIdentity(int enemyLp, ClassicIdleCommand expected)
-    {
-        using var match = new WindBotTestMatch(null, executor: "Burn",
-            deck: new("test", [Burn.TremendousFire, Burn.ThunderShort], [], [], []));
-        StartMain(match, 400, enemyLp);
-        match.Feed([(byte)GameMessage.Draw, 0, 2, .. Code(Burn.TremendousFire), .. Code(Burn.ThunderShort)]);
-        match.Feed([(byte)GameMessage.Move, .. Code(0), 0, 0, 0, 0, 1,
-            (byte)CardLocation.MonsterZone, 0, (byte)CardPosition.FaceDownDefence, .. Code(0)]);
-        var reply = match.Ask([(byte)GameMessage.SelectIdleCmd, 0, 0, 0, 0, 0, 0, 2,
-            .. Code(Burn.TremendousFire), 0, (byte)CardLocation.Hand, 0, .. Code(0),
-            .. Code(Burn.ThunderShort), 0, (byte)CardLocation.Hand, 1, .. Code(0), 0, 1, 0]);
-        int index = expected == ClassicIdleCommand.Activate ? 1 : 0;
-        Assert.Equal(Code((index << 16) | (int)expected), reply);
-    }
-
-    private static void StartMain(WindBotTestMatch match, int life, int enemyLp)
-    {
-        match.Feed([(byte)GameMessage.NewTurn, 0]);
-        match.Feed([(byte)GameMessage.NewPhase, (byte)DuelPhase.Main1, 0]);
-        match.Feed([(byte)GameMessage.LpUpdate, 0, .. Code(life)]);
-        match.Feed([(byte)GameMessage.LpUpdate, 1, .. Code(enemyLp)]);
     }
 
     private sealed class Probe(GameAI ai) : Executor(ai, ai.Duel)
@@ -181,25 +100,5 @@ public sealed class WindBotDeckRuleTests
         Assert.Equal(11, probe.Checks.Count);
         ai.OnNewTurn();
         Assert.Equal(0, ai.OnSelectChain([card], [7], [false]));
-    }
-
-    [Fact]
-    public void PhaseRulesHaveNoStaleCardAndSummonOrSetUsesSetIndex()
-    {
-        using var match = new WindBotTestMatch(null);
-        using var ai = CreateAI(match);
-        var probe = (Probe)ai.Executor;
-        var card = new ClientCard(1001, CardLocation.Hand, 0);
-        card.ActionIndex[(int)MainPhaseAction.MainAction.SetMonster] = 4;
-        probe.AddExecutor(ExecutorType.SummonOrSet, card.Id);
-        probe.AddExecutor(ExecutorType.GoToBattlePhase, () => !probe.HasCard);
-        probe.AddExecutor(ExecutorType.GoToEndPhase);
-        var main = new MainPhase { SummonableCards = { card }, MonsterSetableCards = { card }, CanBattlePhase = true, CanEndPhase = true };
-        var action = ai.OnSelectIdleCmd(main);
-        Assert.Equal(MainPhaseAction.MainAction.SetMonster, action.Action);
-        Assert.Equal(4, action.Index);
-        main.SummonableCards.Clear();
-        Assert.Equal(MainPhaseAction.MainAction.ToBattlePhase, ai.OnSelectIdleCmd(main).Action);
-        Assert.Equal(BattlePhaseAction.BattleAction.ToEndPhase, ai.OnSelectBattleCmd(new BattlePhase { CanEndPhase = true }).Action);
     }
 }

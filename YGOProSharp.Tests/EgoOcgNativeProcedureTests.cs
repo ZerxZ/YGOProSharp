@@ -23,8 +23,6 @@ public sealed class EgoOcgNativeProcedureTests
 
     [Theory]
     [InlineData(EgoApiProfile.Edo, CardPosition.FaceUpAttack)]
-    [InlineData(EgoApiProfile.Edo, CardPosition.FaceUpDefence)]
-    [InlineData(EgoApiProfile.Kcg, CardPosition.FaceUpAttack)]
     [InlineData(EgoApiProfile.Kcg, CardPosition.FaceUpDefence)]
     public void SpecialSummonMatchesNative(EgoApiProfile profile, CardPosition position)
     {

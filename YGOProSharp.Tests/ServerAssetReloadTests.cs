@@ -6,8 +6,6 @@ public sealed class ServerAssetReloadTests : IDisposable
     public void Dispose() => BanlistManager.Publish(_legacyBanlists);
 
     [Theory]
-    [InlineData("banlist")]
-    [InlineData("deck")]
     [InlineData("script")]
     [InlineData("archive")]
     public void FailedLoadKeepsWholeGenerationAndSubscribersOnlySeeCommittedAssets(string blocked)

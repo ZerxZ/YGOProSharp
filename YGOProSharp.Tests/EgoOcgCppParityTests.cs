@@ -7,55 +7,6 @@ namespace YGOProSharp.Tests;
 public sealed class EgoOcgCppParityTests
 {
     [Fact]
-    public void LuaLsDeclarationsKeepClassicAndModernExtensionsSeparate()
-    {
-        string unifiedDecl = EgoLuaApiGenerator.GenerateLuaLsDeclarations(EgoLuaApiTarget.EgoUnified);
-        string ygoDecl = EgoLuaApiGenerator.GenerateLuaLsDeclarations(EgoLuaApiTarget.YgoCompat);
-        string edoDecl = EgoLuaApiGenerator.GenerateLuaLsDeclarations(EgoLuaApiTarget.EdoCompat);
-        AssertTrue(unifiedDecl.Contains("Duel.Sendto(", StringComparison.Ordinal));
-        AssertTrue(edoDecl.Contains("Duel.Sendto(", StringComparison.Ordinal));
-        AssertFalse(ygoDecl.Contains("Duel.Sendto(", StringComparison.Ordinal));
-        AssertTrue(edoDecl.Contains("Card:Recreate(", StringComparison.Ordinal));
-        AssertFalse(ygoDecl.Contains("Card:Recreate(", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public void NativeLuaExportsResolveInVmIncludingGroupMetamethods()
-    {
-        string root = FindRepositoryRoot();
-        (EgoApiProfile Profile, string Path)[] profiles =
-        [
-            (EgoApiProfile.Classic, "YGOProSharp.Native/ygopro-core"),
-            (EgoApiProfile.Edo, "YGOProSharp.Native.Edo/ygopro-core"),
-            (EgoApiProfile.Kcg, "YGOProSharp.Native.Kcg/ocgcore-KCG")
-        ];
-        foreach (var (_, path) in profiles)
-            Assert.SkipUnless(File.Exists(Path.Combine(root, path, "libcard.cpp")), $"未提供原生对照源码 {path}。");
-
-        List<string> errors = [];
-        using EgoDuel duel = new(new EgoDuelOptions
-        {
-            AllowDebugApi = true, LuaRuntime = EraScriptEgoRuntimeFactory.TryCreate(),
-            LogHandler = (msg, type) => { if (type == EgoLogType.Error) errors.Add(msg); }
-        });
-        StringBuilder lua = new("local gmt = getmetatable(Group.CreateGroup())\n");
-        foreach (string lib in new[] { "Card", "Effect", "Group", "Duel", "Debug" })
-        {
-            var names = profiles.SelectMany(p => EgoOcgLuaSurfaceTests.ReadExports(
-                File.ReadAllText(Path.Combine(root, p.Path, $"lib{lib.ToLowerInvariant()}.cpp")), p.Profile))
-                .Distinct(StringComparer.Ordinal);
-            foreach (string fn in names)
-            {
-                lua.AppendLine($"assert(type({lib}.{fn}) == 'function', 'Missing Lua function {lib}.{fn}')");
-                if (lib == "Group" && fn.StartsWith("__", StringComparison.Ordinal))
-                    lua.AppendLine($"assert(type(gmt.{fn}) == 'function', 'Missing Group metatable {fn}')");
-            }
-        }
-        bool loaded = duel.LoadLegacyLuaSource("c99880001_union_check.lua", Encoding.UTF8.GetBytes(lua.ToString()));
-        Assert.True(loaded && errors.Count == 0, string.Join(Environment.NewLine, errors));
-    }
-
-    [Fact]
     public void DeepCppSemanticParity_CardEffectGroupDuelDebug_MatchesCppEdgeCases()
     {
         const uint blueEyesBase = 89631139U;

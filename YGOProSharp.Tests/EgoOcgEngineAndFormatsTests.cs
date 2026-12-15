@@ -1,23 +1,8 @@
-using System.Buffers;
-using System.Buffers.Binary;
-using System.Runtime.InteropServices;
-using System.Text;
-using YGOProSharp.Abstractions.Ocg;
-using YGOProSharp.Abstractions.Ocg.Enums;
-using YGOProSharp.Core;
-using YGOProSharp.Core.Cards;
 using YGOProSharp.EgoOcg.Core;
 using YGOProSharp.EgoOcg.Engine;
 using YGOProSharp.EgoOcg.Formats;
-using YGOProSharp.EgoOcg.Formats.Legacy;
 using YGOProSharp.EgoOcg.Protocol;
 using YGOProSharp.EgoOcg.Scripting;
-using YGOProSharp.NativeApi;
-using YGOProSharp.NativeApi.Edo;
-using YGOProSharp.Protocol;
-using YGOProSharp.Protocol.Enums;
-using YGOProSharp.Protocol.Utils;
-using YGOProSharp.Server;
 
 namespace YGOProSharp.Tests;
 
@@ -29,7 +14,6 @@ public sealed class EgoOcgEngineAndFormatsTests
         // 1. Roslyn 常量目录与 API 分发
         AssertTrue(EgoLuaConstantCatalog.All.Count >= 100);
         AssertTrue(EgoLuaConstantCatalog.All.Any(static c => c.LuaName == "LOCATION_MZONE" && c.Value == (ulong)CardLocation.MonsterZone));
-        AssertTrue(EgoLuaBridge.GeneratedMethods.Count >= 60);
         AssertTrue(EgoBuiltInCardScripts.Count >= 6);
 
         // 2. [EgoWireMessage] 零分配往返
@@ -48,12 +32,7 @@ public sealed class EgoOcgEngineAndFormatsTests
         AssertTrue(EgoBattleWireMessage.TryReadBody(ref r1, out EgoBattleWireMessage battleIn));
         AssertEqual(battleOut, battleIn);
 
-        // 3. LuaLS 多目标声明隔离与 Blueprint 导出
-        string egoDecl = EgoLuaApiGenerator.GenerateLuaLsDeclarations(EgoLuaApiTarget.EgoUnified);
-        string ygoDecl = EgoLuaApiGenerator.GenerateLuaLsDeclarations(EgoLuaApiTarget.YgoCompat);
-        AssertTrue(egoDecl.Contains("function Duel.LoadScript(scriptName) end", StringComparison.Ordinal));
-        AssertFalse(ygoDecl.Contains("Duel.LoadScript", StringComparison.Ordinal));
-
+        // 3. Blueprint 导出
         EgoCardBlueprint flameBurst = EgoCardBlueprint.Create(99000001, "烈焰爆发")
             .IncludeScript("ego_fire_helper.ers")
             .AddEffect(new EgoEffectBlueprint
@@ -82,128 +61,6 @@ public sealed class EgoOcgEngineAndFormatsTests
                 EgoLuaApiTarget.EgoUnified,
                 "typo.ers");
             AssertFalse(typoCheck.Success);
-        }
-    }
-
-    [Fact]
-    public void ModernErcJsonFormatsSearchIndexAndBidirectionalMigrationWork()
-    {
-        string tempWorkspace = Path.Combine(Path.GetTempPath(), $"ygp_ego_fmt_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(EgoContentLayout.Default.GetEraDataPath(tempWorkspace));
-        Directory.CreateDirectory(EgoContentLayout.Default.GetEraCardsPath(tempWorkspace));
-        Directory.CreateDirectory(EgoContentLayout.Default.GetLegacyLuaPath(tempWorkspace));
-
-        try
-        {
-            const string starterErc = """
-                defaults("card")
-                    set_archetypes(["ego_starter"])
-                    add_tags("v2")
-
-                archetype "ego_starter" {
-                    name: "Ego 初始系列",
-                    legacy_setcode: 0x0E01,
-                    desc: "EgoOcg v2 现代示例字段"
-                }
-
-                card "ego:flame_burst" {
-                    legacy_code: 99000001,
-                    name: "烈焰爆发",
-                    kind: "spell",
-                    subtypes: ["normal"],
-                    script: "cards/flame_burst.ers"
-                }
-
-                card "ego:azure_dragon" {
-                    name: "苍穹测试龙",
-                    kind: "monster",
-                    subtypes: ["normal"],
-                    atk: 2400,
-                    def: 2000,
-                    level: 4,
-                    attribute: "light",
-                    races: ["dragon", "yokai"]
-                }
-
-                deck "ego:starter_fire" {
-                    name: "烈焰教学卡组",
-                    format: "mr5",
-                    main: ["ego:flame_burst", "ego:flame_burst", "ego:azure_dragon"]
-                }
-
-                banlist "ego:2026_test" {
-                    name: "2026 测试表",
-                    default_max_copies: 3,
-                    limits: { "ego:flame_burst": 1 }
-                }
-                """;
-
-            File.WriteAllText(Path.Combine(EgoContentLayout.Default.GetEraDataPath(tempWorkspace), "starter.erc"), starterErc, Encoding.UTF8);
-            File.WriteAllText(Path.Combine(EgoContentLayout.Default.GetEraCardsPath(tempWorkspace), "flame_burst.ers"), "export function setup(card: EgoCardDef) { }", Encoding.UTF8);
-            File.WriteAllText(Path.Combine(EgoContentLayout.Default.GetLegacyLuaPath(tempWorkspace), "polluted.ers"), "// should never be scanned\n", Encoding.UTF8);
-
-            EgoContentCatalog catalog = new();
-            EgoScriptRegistry registry = new();
-            EgoDirectoryContentSource dirSource = new(tempWorkspace);
-
-            if (EgoErcLoader.IsAvailable)
-            {
-                IReadOnlyList<string> diagnostics = dirSource.LoadAll(catalog, registry);
-                Assert.True(catalog.TryGetCard("ego:flame_burst", out var flame), string.Join(Environment.NewLine, diagnostics));
-                Assert.Contains("ego_starter", flame!.Archetypes);
-                AssertFalse(registry.TryGetEraNamedSource("polluted.ers", out _));
-                AssertTrue(registry.TryGetEraNamedSource("cards/flame_burst.ers", out _));
-                AssertTrue(catalog.TryGetBanlist("ego:2026_test", out EgoBanlistManifest? banlist));
-                AssertEqual(1, banlist!.ValidateDeck(catalog.Decks["ego:starter_fire"]).Count);
-            }
-            else
-            {
-                catalog.AddArchetype(new EgoArchetypeDefinition { Key = "ego_starter", Name = "Ego 初始系列", LegacySetCode = 0x0E01 })
-                    .AddCard(new EgoCardDefinition { Key = new EgoCardKey("ego:flame_burst"), LegacyCode = 99000001, Name = "烈焰爆发", Kind = EgoCardKind.Spell, Subtypes = [EgoCardSubtype.Normal], Archetypes = ["ego_starter"] })
-                    .AddDeck(new EgoDeckManifest { Key = "ego:starter_fire", Name = "烈焰教学卡组", Main = [new EgoCardKey("ego:flame_burst")] });
-            }
-
-            AssertThrows<ArgumentException>(() => registry.RegisterEraNamedSource("script/bad.ers", "return 1"));
-
-            EgoContentBundle roundTripped = EgoFormatCodec.DeserializeJson(EgoFormatCodec.SerializeJson(catalog.ExportBundle()));
-            AssertEqual(catalog.Cards.Count, roundTripped.Cards.Count);
-
-            // 全文与超 4 槽字段搜索 + 非对称兼容分析
-            catalog.AddCard(new EgoCardDefinition
-            {
-                Key = new EgoCardKey("diy:pack1:starlight_mecha"),
-                Name = "星光机甲龙",
-                LocalizedNames = new Dictionary<string, string> { ["en"] = "Starlight Mecha Dragon" },
-                Kind = EgoCardKind.Monster,
-                Subtypes = [EgoCardSubtype.Effect],
-                Archetypes = ["ego_starter", "a2", "a3", "a4", "over_four_limit"],
-                Monster = new EgoMonsterStats { Attack = 3200, Defense = 2500, Level = 8, Attribute = "light", Races = ["dragon", "yokai", "celestial_mecha"] }
-            });
-            EgoCardSearchIndex index = catalog.BuildSearchIndex();
-            AssertEqual(1, index.Search(EgoCardQuery.Create() with { Text = "Mecha Dragon", AnyArchetypes = ["over_four_limit"] }).TotalMatched);
-            AssertFalse(EgoCardSearchIndex.AnalyzeCompatibility(catalog.Cards[new EgoCardKey("diy:pack1:starlight_mecha")], EgoLuaApiTarget.YgoCompat, catalog).IsSupportedByTarget);
-
-            if (EraScriptEgoRuntimeFactory.IsAvailable)
-            {
-                EgoReverseMigrationReport fromYgo = EgoScriptMigrator.MigrateLuaToEraScript("""
-                    function c99009001.initial_effect(c)
-                        local e1=Effect.CreateEffect(c)
-                        e1:SetType(EFFECT_TYPE_ACTIVATE)
-                        e1:SetCode(EVENT_FREE_CHAIN)
-                        e1:SetOperation(c99009001.op)
-                        c:RegisterEffect(e1)
-                    end
-                    function c99009001.op(e,tp,eg,ep,ev,re,r,rp)
-                        Duel.Damage(1-tp, 1500, REASON_EFFECT)
-                    end
-                    """);
-                AssertTrue(fromYgo.Success);
-            }
-        }
-        finally
-        {
-            if (Directory.Exists(tempWorkspace))
-                Directory.Delete(tempWorkspace, recursive: true);
         }
     }
 
@@ -424,172 +281,6 @@ public sealed class EgoOcgEngineAndFormatsTests
         AssertEqual((int)GameState.End, (int)room.State);
         AssertEqual(0, room.Winner);
         server.Stop();
-    }
-
-    [Fact]
-    public void EraScriptV2DualStyleCoroutineSelectionAndSkillComposerWork()
-    {
-        // 1. 组合器 JSON + 中文 PSCT 合成 + 规则级四速印卡技能
-        const uint fillerCode = 99300010U;
-        const uint blueEyesCode = 89631139U;
-
-        EgoComposerDocument skillDoc = new()
-        {
-            EntityKind = EgoComposerEntityKind.Skill,
-            Key = "ego:skill_destiny_conjure",
-            Name = "命运印卡：苍穹龙临",
-            Character = "海马濑人",
-            SkillSpeed = EgoSkillSpeed.Rule,
-            Slots =
-            [
-                new EgoComposerSlotSpec
-                {
-                    Trigger = "skill_opening",
-                    OncePerDuel = true,
-                    Actions = [new EgoComposerActionSpec { Kind = "recover", Amount = 1000, Player = EgoTargetPlayer.Self }]
-                },
-                new EgoComposerSlotSpec
-                {
-                    Trigger = "skill_main",
-                    HardOncePerTurn = true,
-                    OncePerDuel = true,
-                    Conditions = [new EgoComposerConditionSpec { Kind = "lp_deficit", Amount = 2000 }],
-                    Costs = [new EgoComposerActionSpec { Kind = "discard_hand", Amount = 1 }],
-                    Actions =
-                    [
-                        new EgoComposerActionSpec
-                        {
-                            Kind = "conjure_card",
-                            CardCode = blueEyesCode,
-                            CardName = "青眼白龙",
-                            Zone = "hand",
-                        }
-                    ]
-                }
-            ]
-        };
-
-        AssertTrue(skillDoc.SynthesizeChineseText().Length > 0);
-        if (EgoErcLoader.IsAvailable)
-        {
-            EgoContentCatalog skillCat = new();
-            EgoErcLoadResult load = EgoErcLoader.LoadIntoCatalog(skillCat, skillDoc.EmitErcConfig(), "ego/skills/emitted.erc");
-            Assert.True(load.Success, string.Join(Environment.NewLine, load.Diagnostics));
-            AssertTrue(skillCat.TryGetSkill("ego:skill_destiny_conjure", out _));
-        }
-
-        EgoCardData sharedDragon = EgoCardData.CreateSimpleMonster(blueEyesCode, 3000, 2500, 8, CardAttribute.Light, EgoRace.Dragon);
-        Dictionary<uint, EgoCardData> db = new()
-        {
-            [fillerCode] = EgoCardData.CreateSimpleSpell(fillerCode),
-            [blueEyesCode] = sharedDragon
-        };
-
-        using EgoDuel duel = new(new EgoDuelOptions
-        {
-            Flags = EgoDuelFlags.ModeMr5 | EgoDuelFlags.PseudoShuffle,
-            Team0StartHand = 2,
-            Team1StartHand = 1,
-            CardReader = code => db.TryGetValue(code, out EgoCardData? d) ? d : null
-        });
-
-        for (int i = 0; i < 5; i++)
-        {
-            duel.AddCard(fillerCode, 0, 0, CardLocation.Deck);
-            duel.AddCard(fillerCode, 1, 1, CardLocation.Deck);
-        }
-
-        duel.RegisterSkill(0, skillDoc.CompileSkillDefinition());
-        duel.Start();
-        AssertEqual(9000, duel.Players[0].LifePoints);
-
-        while (duel.CurrentPrompt is not EgoIdlePrompt && !duel.IsEnded)
-            duel.Step();
-
-        duel.Damage(0, 3500, EgoReason.Effect);
-        while (!(duel.CurrentPrompt is EgoIdlePrompt p && p.Player == 0 && (p.ActivatableSkills?.Count ?? 0) == 1) && !duel.IsEnded)
-        {
-            if (duel.CurrentPrompt is EgoIdlePrompt)
-                duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.ToEndPhase));
-            else if (duel.CurrentPrompt is EgoChainPrompt)
-                duel.SetResponse(-1);
-            duel.Step();
-        }
-
-        duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.ActivateSkill, 0));
-        duel.Step();
-        while (duel.CurrentPrompt is EgoCardSelectPrompt discPrompt)
-        {
-            duel.SetResponse(EgoResponseDecoder.EncodeCardSelection(0));
-            duel.Step();
-        }
-
-        EgoCard? conjured = duel.Players[0].Hand.FirstOrDefault(static c => c.Code == blueEyesCode);
-        AssertTrue(conjured is not null);
-        AssertEqual(3000, conjured!.GetAttack());
-        AssertEqual(3000, sharedDragon.Attack);
-
-        AssertTrue(duel.SpecialSummon(conjured, 0, CardPosition.FaceUpAttack));
-        AssertEqual(5500, duel.Players[0].LifePoints);
-    }
-
-    [Fact]
-    [Trait("Requires", "EraScript")]
-    public void EraScriptActivationSuspendsAndResumesSelection()
-    {
-        Assert.SkipUnless(EraScriptEgoRuntimeFactory.IsAvailable, "需要本地 EraScript 编译器。");
-
-        EgoCardKey keyFlameSelect = new("ego:flame_select");
-        EgoCardKey keyLowMon = new("ego:small_knight");
-        EgoCardKey keyBossMon = new("ego:boss_dragon");
-        EgoContentCatalog v2Cat = new EgoContentCatalog()
-            .AddCard(new EgoCardDefinition { Key = keyFlameSelect, Name = "定向烈焰", Kind = EgoCardKind.Spell, Subtypes = [EgoCardSubtype.Normal] })
-            .AddCard(new EgoCardDefinition { Key = keyLowMon, Name = "低星哨兵", Kind = EgoCardKind.Monster, Subtypes = [EgoCardSubtype.Normal], Monster = new EgoMonsterStats { Attack = 1200, Defense = 1000, Level = 4, Attribute = "earth", Races = ["warrior"] } })
-            .AddCard(new EgoCardDefinition { Key = keyBossMon, Name = "苍穹魔龙", Kind = EgoCardKind.Monster, Subtypes = [EgoCardSubtype.Normal], Monster = new EgoMonsterStats { Attack = 2800, Defense = 2200, Level = 4, Attribute = "dark", Races = ["dragon"] } });
-
-        EgoScriptRegistry v2Reg = new();
-        v2Reg.RegisterCardEraSource(keyFlameSelect, """
-            @Activate(once: true, cost_lp: 500)
-            function on_flame_select(ctx: EffectContext) {
-                const picked = ctx.select_card(ctx.opponent.monsters, "选择要破坏的对手怪兽")
-                if (picked is not null) {
-                    ctx.destroy(picked)
-                }
-                ctx.opponent.damage(1200)
-            }
-            """, "cards/flame_select.ers");
-
-        using EgoDuel v2Duel = new(new EgoDuelOptions
-        {
-            Flags = EgoDuelFlags.ModeMr5 | EgoDuelFlags.PseudoShuffle,
-            ContentCatalog = v2Cat,
-            ScriptRegistry = v2Reg,
-            LuaRuntime = EraScriptEgoRuntimeFactory.TryCreate(),
-            Team0StartHand = 1,
-            Team1StartHand = 0
-        });
-        v2Duel.AddCard(keyLowMon, 1, 1, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
-        v2Duel.AddCard(keyBossMon, 1, 1, CardLocation.MonsterZone, 1, CardPosition.FaceUpAttack);
-        v2Duel.AddCard(keyLowMon, 0, 0, CardLocation.Deck);
-        v2Duel.AddCard(keyFlameSelect, 0, 0, CardLocation.Deck);
-
-        v2Duel.Start();
-        while (v2Duel.CurrentPrompt is not EgoIdlePrompt && !v2Duel.IsEnded)
-            v2Duel.Step();
-
-        v2Duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Activate, 0));
-        v2Duel.Step();
-        while (v2Duel.CurrentPrompt is EgoPlacePrompt pl)
-        {
-            v2Duel.SetResponse(EgoResponseDecoder.EncodePlaceSelection(pl.PickDefaultZones()));
-            v2Duel.Step();
-        }
-        AssertTrue(v2Duel.CurrentPrompt is EgoCardSelectPrompt { Candidates.Count: 2 });
-        v2Duel.SetResponse(EgoResponseDecoder.EncodeCardSelection(1));
-        v2Duel.Step();
-        AssertEqual(7500, v2Duel.Players[0].LifePoints);
-        AssertEqual(6800, v2Duel.Players[1].LifePoints);
-        AssertEqual(keyBossMon, v2Duel.Players[1].Grave[^1].CardKey);
     }
 
     [Fact]

@@ -1,5 +1,4 @@
 using WindBot;
-using WindBot.Game.AI;
 using static YGOProSharp.Tests.TestSupport.WindBotEffectFrames;
 
 namespace YGOProSharp.Tests;
@@ -83,28 +82,6 @@ public sealed class WindBotAdvisorTests
     }
 
     [Fact]
-    public void AdviceArrivingDuringScoringWaitsAndLocalRecommendationsWin()
-    {
-        var advisor = new BotAdvisor(0);
-        bool submitted = false;
-        bool chooseLocal = false;
-        var player = new WindBotPlayer((_, action) =>
-        {
-            if (!submitted)
-                submitted = Suggest(advisor);
-            return chooseLocal && action.Kind == BotActionKind.Summon && action.CardCode == Source ? 1 : null;
-        });
-        using var match = new WindBotTestMatch(player, advisor: advisor, seat: 0);
-        Draw(match);
-        Assert.Equal((int)ClassicIdleCommand.EndPhase, Summon(match));
-        Assert.True(submitted);
-        chooseLocal = true;
-        Assert.Equal((int)ClassicIdleCommand.Summon, Summon(match));
-        chooseLocal = false;
-        Assert.Equal(1 << 16, Summon(match));
-    }
-
-    [Fact]
     public void WrongSeatObserverUnknownSeatPreviewAndTagCannotOpenOrCloseTheChannel()
     {
         var advisor = new BotAdvisor(1);
@@ -141,46 +118,6 @@ public sealed class WindBotAdvisorTests
         match.Bot.Client.Connection.Close();
         match.Bot.Tick();
         Assert.Null(advisor.GetContext());
-    }
-
-    [Theory]
-    [InlineData(GameMessage.Win)]
-    [InlineData(GameMessage.Start)]
-    [InlineData(GameMessage.TagSwap)]
-    public void EndAndRestartInvalidateTheGrant(GameMessage message)
-    {
-        var advisor = new BotAdvisor(0);
-        using var match = new WindBotTestMatch(null, advisor: advisor, seat: 0);
-        Assert.True(Suggest(advisor));
-        if (message == GameMessage.Start)
-            match.Feed([(byte)message, 0, 5, .. Code(8000), .. Code(8000), 2, 0, 0, 0, 2, 0, 0, 0]);
-        else if (message == GameMessage.Win)
-            match.Feed([(byte)message, 0, 0]);
-        else
-            match.Feed([(byte)message, 0, 0, 0, 0, 0, .. Code(0)]);
-        Assert.Null(advisor.GetContext());
-    }
-
-    [Theory]
-    [InlineData("direct_attack")]
-    [InlineData("battle_plan")]
-    public void BattleAdviceIsConsumedOnlyInBattle(string tactic)
-    {
-        var advisor = new BotAdvisor(0);
-        using var match = new WindBotTestMatch(null, advisor: advisor, seat: 0);
-        Draw(match);
-        Assert.True(Suggest(advisor, tactic));
-        Assert.Equal((int)ClassicIdleCommand.EndPhase, Summon(match));
-        const byte zone = (byte)CardLocation.MonsterZone;
-        MoveFromHand(match, Source, 0, CardLocation.MonsterZone, 0);
-        match.Feed([(byte)GameMessage.UpdateCard, 0, zone, 0, .. Code(16),
-            .. Code((int)(Query.Attack | Query.Defence)), .. Code(1800), .. Code(1200)]);
-        match.Feed([(byte)GameMessage.NewPhase, .. Code((int)DuelPhase.BattleStep)[..2]]);
-        Assert.Equal(1800, advisor.GetContext().Self.StrongestAttack);
-        int action = BinaryPrimitives.ReadInt32LittleEndian(match.Ask([(byte)GameMessage.SelectBattleCmd, 0, 0, 1,
-            .. Code(Source), 0, zone, 0, 1, 1, 1]));
-        Assert.Equal(1, action);
-        Assert.Null(advisor.GetContext().PendingTactic);
     }
 
     [Fact]

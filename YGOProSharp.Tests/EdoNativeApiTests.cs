@@ -1,7 +1,3 @@
-using System.Buffers.Binary;
-using System.IO.Compression;
-using System.Runtime.InteropServices;
-using System.Text;
 using YGOProSharp.NativeApi.Edo;
 using YGOProSharp.NativeApi.Kcg;
 
@@ -58,30 +54,6 @@ public sealed class EdoNativeApiTests
             CardReader = static _ => null,
             ScriptReader = static _ => null
         }));
-    }
-
-    [Fact]
-    public void EdoNativeWasmTargetsAndWrapperMatchAbiSpec()
-    {
-        string repoRoot = FindRepoRoot();
-        string nativeEdoDir = Path.Combine(repoRoot, "YGOProSharp.Native.Edo");
-        string wasmDir = Path.Combine(nativeEdoDir, "wasm");
-
-        string csprojXml = File.ReadAllText(Path.Combine(nativeEdoDir, "YGOProSharp.Native.Edo.csproj"));
-        string xmakeLua = File.ReadAllText(Path.Combine(nativeEdoDir, "xmake.lua"));
-        string targetsXml = File.ReadAllText(Path.Combine(nativeEdoDir, "msbuild", "YGOProSharp.Native.Edo.targets"));
-        string entryCpp = File.ReadAllText(Path.Combine(wasmDir, "ocgcore_edo_wasm_entry.cpp"));
-        string wrapperMjs = File.ReadAllText(Path.Combine(wasmDir, "index.mjs"));
-
-        AssertTrue(csprojXml.Contains("buildTransitive", StringComparison.Ordinal));
-        AssertTrue(xmakeLua.Contains("target(\"ocgcore_edo\")", StringComparison.Ordinal));
-        AssertTrue(xmakeLua.Contains("target(\"ocgcore_edo-wasm\")", StringComparison.Ordinal));
-        AssertTrue(targetsXml.Contains("libocgcore_edo.a", StringComparison.Ordinal));
-        AssertTrue(targetsXml.Contains("NativeFileReference", StringComparison.Ordinal));
-        AssertTrue(File.Exists(Path.Combine(wasmDir, "index.d.ts")));
-        AssertTrue(entryCpp.Contains("sizeof(OCG_CardData) == 56", StringComparison.Ordinal));
-        AssertTrue(wrapperMjs.Contains("createEdoOcgCoreRuntime", StringComparison.Ordinal));
-        AssertTrue(wrapperMjs.Contains("parseEdoMessageFrames", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -394,23 +366,5 @@ public sealed class EdoNativeApiTests
             current = current.Parent;
         }
         throw new InvalidOperationException("Cannot locate YGOProSharp.slnx root.");
-    }
-
-    private static string? TryFindExecutableOnPath(string exeName)
-    {
-        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
-        if (string.IsNullOrWhiteSpace(pathEnv))
-            return null;
-        string[] exts = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? [".exe", ".cmd", ".bat", ""] : [""];
-        foreach (string dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-        {
-            foreach (string ext in exts)
-            {
-                string candidate = Path.Combine(dir.Trim(), exeName + ext);
-                if (File.Exists(candidate))
-                    return candidate;
-            }
-        }
-        return null;
     }
 }

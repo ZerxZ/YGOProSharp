@@ -7,6 +7,31 @@ namespace YGOProSharp.Tests;
 
 public sealed class EgoOcgLuaSurfaceTests
 {
+    [Fact]
+    public void LuaDeclarationsKeepClassicEdoAndKcgExtensionsSeparate()
+    {
+        string kcg = EgoLuaApiGenerator.GenerateLuaLsDeclarations(EgoLuaApiTarget.KcgCompat);
+        string edo = EgoLuaApiGenerator.GenerateLuaLsDeclarations(EgoLuaApiTarget.EdoCompat);
+        string classic = EgoLuaApiGenerator.GenerateLuaLsDeclarations(EgoLuaApiTarget.YgoCompat);
+        string unified = EgoLuaApiGenerator.GenerateLuaLsDeclarations(EgoLuaApiTarget.EgoUnified);
+        Assert.Contains("function Duel.LoadScript(", unified);
+        Assert.Contains("function Duel.Sendto(", unified);
+        Assert.DoesNotContain("Duel.LoadScript", classic);
+        Assert.Contains("function Duel.Sendto(", edo);
+        Assert.DoesNotContain("Duel.Sendto(", classic);
+        Assert.Contains("function Card:Recreate(", edo);
+        Assert.DoesNotContain("Card:Recreate(", classic);
+        Assert.Contains("function Duel.GetCardLevelFromCode(", kcg);
+        Assert.Contains("function Duel.GetCardLevelFromCode(", edo);
+        Assert.DoesNotContain("function Duel.GetCardLevelFromCode(", classic);
+        Assert.Contains("function Duel.ReadCard(", kcg);
+        Assert.Contains("function Effect:SetHandler(", kcg);
+        Assert.Contains("CARDDATA_LINK_MARKER = 0xC", kcg);
+        Assert.DoesNotContain("CARDDATA_LINK_MARKER", edo);
+        Assert.DoesNotContain("function Duel.ReadCard(", edo);
+        Assert.DoesNotContain("function Effect:SetHandler(", classic);
+    }
+
     [Theory]
     [InlineData(EgoApiProfile.Classic, "YGOProSharp.Native/ygopro-core", 616)]
     [InlineData(EgoApiProfile.Edo, "YGOProSharp.Native.Edo/ygopro-core", 650)]
@@ -38,7 +63,7 @@ public sealed class EgoOcgLuaSurfaceTests
         Assert.True(missing.Length == 0, $"{profile} 目录缺失 {string.Join(", ", missing)}");
     }
 
-    internal static IEnumerable<string> ReadExports(string source, EgoApiProfile profile)
+    private static IEnumerable<string> ReadExports(string source, EgoApiProfile profile)
     {
         // 先拼接 C++ 续行，再去掉注释与宏定义，防止将宏体中的形参当作真实函数名。
         string joined = Regex.Replace(source, @"\\\r?\n", "");
@@ -83,6 +108,12 @@ public sealed class EgoOcgLuaSurfaceTests
         {
             string names = string.Join(' ', group.Select(m => m.LuaName).Order(StringComparer.Ordinal));
             script.AppendLine().Append($"check({group.Key}, '{group.Key}', '{names}')");
+            if (group.Key == "Group")
+            {
+                string operators = string.Join(' ', group.Select(m => m.LuaName).Where(n => n.StartsWith("__", StringComparison.Ordinal)));
+                Assert.NotEmpty(operators);
+                script.AppendLine().Append($"check(getmetatable(Group.CreateGroup()), 'Group metatable', '{operators}')");
+            }
         }
         script.AppendLine().Append("assert(#missing == 0, table.concat(missing, ', '))");
         bool loaded = duel.LoadLegacyLuaSource("lua-surface.lua", Encoding.UTF8.GetBytes(script.ToString()));

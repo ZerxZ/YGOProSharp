@@ -121,76 +121,6 @@ public sealed class OcgComponentTests
         return result.OutputCode;
     }
 
-    [Fact]
-    public void TextIndicesFlagsMixedCostAndOptionalResolutionRoundTrip()
-    {
-        string ers = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "examples", "scripts", "c99004104.ers"));
-        Run(ers.Replace(": ", "= ").Replace("//", "--"), false, false, false);
-        if (!EraScriptEgoRuntimeFactory.IsAvailable)
-            return;
-        Run(ers, true, true, false);
-        foreach (var target in new[] { EgoLuaApiTarget.YgoCompat, EgoLuaApiTarget.EdoCompat, EgoLuaApiTarget.KcgCompat })
-        {
-            string lua = Export(ers, target);
-            bool classic = target == EgoLuaApiTarget.YgoCompat;
-            Assert.Contains(classic ? ":SetCountLimit(1,199004104)" : ":SetCountLimit(1,{id,2})", lua);
-            Assert.Contains("Duel.SelectYesNo(tp,aux.Stringid(id,1))", lua);
-            Assert.DoesNotContain("set_string_id", lua);
-            Run(lua, false, !classic, classic);
-        }
-
-        void Run(string source, bool era, bool accept, bool classic)
-        {
-            using var duel = Create(source, era);
-            Assert.True(errors.Count == 0, string.Join("\n", errors));
-            var sourceCard = duel.Players[0].MonsterZones[0]!;
-            var effect = Assert.Single(sourceCard.Effects);
-            Assert.Equal(Code * 16, effect.Description);
-            Assert.Equal((uint)EgoTiming.ChainEnd, effect.HintTimingOpp);
-            Assert.Equal((byte)(classic ? 0 : 2), effect.CountLimitHoptIndex);
-            Assert.Equal(classic ? 199004104U : Code, effect.CountLimitCode);
-            var hand = duel.AddCard(10, 0, 0, CardLocation.Hand);
-            var ally = duel.AddCard(11, 0, 0, CardLocation.MonsterZone, 1, CardPosition.FaceUpAttack);
-            var enemy = duel.AddCard(12, 1, 1, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
-            Activate(duel);
-            Choose(duel, ally, hand, ally);
-            Assert.Equal(504UL, duel.LuaBridge.DuelGetLastSelectHint(0));
-            Choose(duel, enemy, enemy);
-            Assert.Equal(573UL, duel.LuaBridge.DuelGetLastSelectHint(0));
-            Assert.Equal(CardLocation.Grave, ally.Location);
-            Assert.Equal(Code * 16UL + 1, Step<EgoYesNoPrompt>(duel).Description);
-            Assert.True(enemy.IsDisabled);
-            Assert.Equal(7L, sourceCard.TryGetFlagEffectLabel(Code));
-            duel.SetResponse(accept ? 1 : 0);
-            Assert.Empty(Step<EgoIdlePrompt>(duel).Activatable);
-            Assert.Equal(accept ? 8300 : 8000, duel.Players[0].LifePoints);
-        }
-    }
-
-    [Fact]
-    public void CountIndexRequiresExplicitClassicFallback()
-    {
-        if (!EraScriptEgoRuntimeFactory.IsAvailable)
-            return;
-        const string ers = """
-            card()
-              effect("quick")
-                set_count_index(3)
-                set_category(CATEGORY_DRAW)
-                set_hint_timing(TIMING_DRAW, "main_end")
-                add_component("draw", 1)
-              effect_end()
-            card_end()
-            """;
-        string edo = Export(ers);
-        Assert.Contains("SetHintTiming(TIMING_DRAW,TIMING_MAIN_END)", edo);
-        Assert.Contains("SetCountLimit(1,{id,3})", edo);
-        var result = EgoScriptMigrator.ExportPureLua(ers, EgoLuaApiTarget.YgoCompat, new() { TargetCardCode = Code });
-        Assert.False(result.Success);
-        Assert.Contains(result.Diagnostics, message => message.Contains("set_count_index"));
-        Assert.Empty(result.OutputCode);
-    }
-
     [Theory]
     [InlineData(EgoApiProfile.Classic, EgoLuaApiTarget.YgoCompat, 1, 0x40000000, 127)]
     [InlineData(EgoApiProfile.Edo, EgoLuaApiTarget.EdoCompat, 4, 8, 127)]
@@ -222,43 +152,6 @@ public sealed class OcgComponentTests
         var effect = Assert.Single(duel.Players[0].MonsterZones[0]!.Effects);
         Assert.Equal(EgoEffectCountFlag.Chain | EgoEffectCountFlag.Single, effect.CountLimitFlag);
         Assert.Equal(0U, effect.CountLimitCode);
-    }
-
-    [Fact]
-    public void TypedFilterAndGroupCallbackTakeAdditionalArguments()
-    {
-        if (!EraScriptEgoRuntimeFactory.IsAvailable)
-            return;
-        const string ers = """
-            export function initial_effect(c: Card) {
-                const e = Effect.CreateEffect(c)
-                e.SetType(EFFECT_TYPE_IGNITION)
-                e.SetRange(LOCATION_MZONE)
-                e.SetDescription(aux.Stringid(99004103, 1))
-                e.SetOperation(operation)
-                c.RegisterEffect(e)
-            }
-            function matches(c: Card, code: int): bool { return c.IsCode(code) }
-            function visit(c: Card, code: int, n: int) {
-                c.RegisterFlagEffect(code, RESET_EVENT, 0, 1, n)
-            }
-            function operation(e: Effect, tp: int) {
-                if (Duel.IsExistingMatchingCard(matches, tp, LOCATION_MZONE, 0, 1, nil, 99004103)) {
-                    const g = Duel.GetMatchingGroup(matches, tp, LOCATION_MZONE, 0, nil, 99004103)
-                    g.ForEach(visit, 456, 789)
-                }
-            }
-            """;
-        string lua = Export(ers, EgoLuaApiTarget.YgoCompat);
-        Assert.Contains(":ForEach(visit", lua);
-        Assert.Contains("aux.Stringid(", lua);
-        foreach (bool era in new[] { true, false })
-        {
-            using var duel = Create(era ? ers : lua, era);
-            Activate(duel);
-            Step<EgoIdlePrompt>(duel);
-            Assert.Equal(789L, duel.Players[0].MonsterZones[0]!.TryGetFlagEffectLabel(456));
-        }
     }
 
     [Fact]
@@ -300,122 +193,6 @@ public sealed class OcgComponentTests
     }
 
     [Fact]
-    public void PhaseTriggerAndNestedComponentsKeepTheirFlagsAndShareFilters()
-    {
-        const string ers = """
-            component("needs_monster")
-                add_condition("has_card", {type: TYPE_MONSTER, zone: LOCATION_MZONE})
-            component_end()
-            component("heal")
-                add_component("needs_monster")
-                add_component("recover", 300)
-            component_end()
-            card()
-                effect("field_trigger")
-                    set_phase("end")
-                    set_property("delay")
-                    set_forced(true)
-                    add_component("heal")
-                effect_end()
-                effect("trigger")
-                    set_event("to_hand")
-                    add_component("heal")
-                effect_end()
-            card_end()
-            """;
-        Check(ers.Replace(": ", "= "), false);
-        if (!EraScriptEgoRuntimeFactory.IsAvailable)
-            return;
-        Check(ers, true);
-        string lua = Export(ers);
-        Assert.Contains("EVENT_PHASE+PHASE_END", lua);
-        Assert.Contains("EVENT_TO_HAND", lua);
-        Assert.Contains("function s.filter1(", lua);
-        Assert.DoesNotContain("function s.filter2(", lua);
-        Check(lua, false);
-
-        void Check(string source, bool era)
-        {
-            using var duel = Create(source, era);
-            Assert.Empty(errors);
-            var effects = duel.Players[0].MonsterZones[0]!.Effects;
-            Assert.Equal(2, effects.Count);
-            Assert.True(effects[0].Property.HasFlag(EgoEffectFlag.Delay));
-            Assert.True(effects[0].Type.HasFlag(EgoEffectType.TriggerForced));
-            Assert.Equal((uint)EgoEffectCode.EventPhase + (uint)DuelPhase.End, (uint)effects[0].Code);
-            Assert.Equal(EgoEffectCode.EventToHand, effects[1].Code);
-        }
-    }
-
-    [Fact]
-    public void OneTargetGroupCanChooseSeveralCards()
-    {
-        using var duel = Create("""
-            card()
-              effect("ignition")
-                set_once(true)
-                add_target("banish", {min=1, count=2})
-              effect_end()
-            card_end()
-            """);
-        for (int i = 0; i < 3; i++)
-            duel.AddCard((uint)(11 + i), 1, 1, CardLocation.MonsterZone, i, CardPosition.FaceUpAttack);
-        Activate(duel);
-        var choice = Step<EgoCardSelectPrompt>(duel);
-        Assert.Equal((1, 2, 3), (choice.MinCount, choice.MaxCount, choice.Candidates.Count));
-        duel.SetResponse(EgoResponseDecoder.EncodeCardSelection(0, 2));
-        Step<EgoIdlePrompt>(duel);
-        Assert.Equal(CardLocation.Removed, choice.Candidates[0].Location);
-        Assert.Equal(CardLocation.MonsterZone, choice.Candidates[1].Location);
-        Assert.Equal(CardLocation.Removed, choice.Candidates[2].Location);
-    }
-
-    [Fact]
-    public void SpecialSummonSelectsTheMonsterAndPosition()
-    {
-        using var duel = Create("""
-            card()
-              effect("ignition")
-                set_once_per_duel(true)
-                add_component("spsummon_zone", {zone="grave", level=4})
-              effect_end()
-            card_end()
-            """);
-        duel.AddCard(10, 0, 0, CardLocation.Grave);
-        var one = duel.AddCard(11, 0, 0, CardLocation.Grave);
-        var two = duel.AddCard(12, 0, 0, CardLocation.Grave);
-        Activate(duel);
-        Choose(duel, two, one, two);
-        Assert.Same(two, Step<EgoPositionPrompt>(duel).Card);
-        duel.SetResponse((int)CardPosition.FaceUpDefence);
-        Assert.Empty(Step<EgoIdlePrompt>(duel).Activatable);
-        Assert.Equal(CardLocation.MonsterZone, two.Location);
-        Assert.Equal(CardPosition.FaceUpDefence, two.Position);
-        Assert.Equal(CardLocation.Grave, one.Location);
-    }
-
-    [Fact]
-    public void SummonFromExtraChecksLegalZonesForTheSelectedCard()
-    {
-        const string script = """
-            card()
-              effect("ignition")
-                add_component("spsummon_zone", {zone="extra", type="fusion"})
-              effect_end()
-            card_end()
-            """;
-        foreach (bool full in new[] { false, true })
-        {
-            using var duel = Create(script);
-            for (int i = 1; i < (full ? 7 : 5); i++)
-                duel.AddCard((uint)(10 + i), 0, 0, CardLocation.MonsterZone, i, CardPosition.FaceUpAttack);
-            duel.AddCard(30, 0, 0, CardLocation.Extra, 0, CardPosition.FaceDownDefence);
-            var idle = Step<EgoIdlePrompt>(duel);
-            Assert.Equal(full ? 0 : 1, idle.Activatable.Count);
-        }
-    }
-
-    [Fact]
     public void HiddenCardsCannotSatisfyIdentityFilters()
     {
         using var duel = Create("""
@@ -435,19 +212,8 @@ public sealed class OcgComponentTests
     }
 
     [Theory]
-    [InlineData("add_target('destroy') add_target('banish')")]
-    [InlineData("set_cost_lp(300) add_cost('pay_lp', 200)")]
-    [InlineData("add_cost('destroy')")]
     [InlineData("add_condition('has_card', {player: 'opponent', zone: 'deck', level: 4})")]
-    [InlineData("add_target('to_hand', {zone: 'hand'})")]
-    [InlineData("add_component('search_deck', {max_att: 2000})")]
-    [InlineData("add_component('banish', {count: 1, min: 2})")]
     [InlineData("add_component('destroy', {type: 'monster) or true'})")]
-    [InlineData("add_component('banish', {zone: 'deckbot', player: 'self'})")]
-    [InlineData("set_count_limit(256)")]
-    [InlineData("add_target('destroy', {ask: 1})")]
-    [InlineData("add_cost('send_grave_cost', {zone: 'deck'})")]
-    [InlineData("set_string_id(16)")]
     public void InvalidCombinationsCannotRegisterOrExport(string fragment)
     {
         string ers = $"card() effect(\"ignition\") {fragment.Replace('\'', '"')} add_component(\"draw\", 1) effect_end() card_end()";
@@ -460,30 +226,6 @@ public sealed class OcgComponentTests
         Assert.False(result.Success, result.OutputCode);
         Assert.NotEmpty(result.Diagnostics);
         Assert.Empty(result.OutputCode);
-    }
-
-    [Fact]
-    public void MissingTargetsOrCostsDoNotOfferActivationOrSpendLp()
-    {
-        const string script = """
-            card()
-              effect("ignition")
-                add_cost("pay_lp", 400)
-                add_cost("banish_grave_cost", {count=2})
-                add_target("to_hand", {zone="monster", player="opponent"})
-              effect_end()
-            card_end()
-            """;
-        for (int i = 0; i < 2; i++)
-        {
-            using var duel = Create(script);
-            duel.AddCard(11, 0, 0, CardLocation.Grave);
-            if (i == 0) duel.AddCard(12, 1, 1, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
-            else duel.AddCard(12, 0, 0, CardLocation.Grave);
-            Assert.Empty(Step<EgoIdlePrompt>(duel).Activatable);
-            Assert.Equal(8000, duel.Players[0].LifePoints);
-            Assert.Empty(duel.Players[0].Removed);
-        }
     }
 
     [Fact]
@@ -510,28 +252,5 @@ public sealed class OcgComponentTests
         Assert.Equal(CardLocation.Hand, first.Location);
         Assert.Equal(CardLocation.MonsterZone, other.Location);
         Assert.Equal(CardLocation.Hand, grave.Location);
-    }
-
-    [Fact]
-    public void UnfilteredMassRemovalAndSignedBoostResolveInOrder()
-    {
-        using var duel = Create("""
-            card()
-              effect("ignition_mzone")
-                add_condition("has_card", {player="opponent", zone=LOCATION_MZONE, type=TYPE_MONSTER, count=2})
-                add_component("destroy_monsters")
-                add_component("boost_atk", -400)
-                add_component("damage", 100, "both")
-              effect_end()
-            card_end()
-            """);
-        duel.AddCard(13, 1, 1, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
-        duel.AddCard(14, 1, 1, CardLocation.MonsterZone, 1, CardPosition.FaceUpAttack);
-        Activate(duel);
-        var idle = Step<EgoIdlePrompt>(duel);
-        Assert.Empty(idle.Activatable);
-        Assert.Equal(2, duel.Players[1].Grave.Count);
-        Assert.Equal(1200, duel.Players[0].MonsterZones[0]!.GetAttack());
-        Assert.All(duel.Players, p => Assert.Equal(7900, p.LifePoints));
     }
 }

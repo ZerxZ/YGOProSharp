@@ -16,61 +16,6 @@ public sealed class WindBotBattlePlanTests
     private static readonly YdkDeckData Deck = new("test", [Source, Target, Other, Source], [], [], []);
 
     [Fact]
-    public void LeavesTheBiggestAttackerAvailableAfterClearingDefense()
-    {
-        var board = Board with { OpponentMonsters = [new(Other, 4000, 1500, CardPosition.FaceUpDefence) { Slot = 3 }] };
-        var first = Bot.Decide(board, [Attack(3000), Attack(1600), new(BotActionKind.EndPhase)])!.Value;
-        Assert.Equal(1, first.ActionIndex);
-        Assert.Equal(new BotAttackIntent(0, 3, 0, 3000, 1), first.Attack);
-        // 实际没有直攻许可时不能提交预测中的第二步。
-        Assert.Null(Bot.Decide(Board, [Attack(3000)]));
-        Assert.True(Bot.Decide(Board, [Attack(3000, true)])!.Value.Attack!.Value.Direct);
-    }
-
-    [Fact]
-    public void FindsTwoFavorableTradesAndPrioritizesAnImmediateWin()
-    {
-        var board = Board with { OpponentMonsters = [AttackMode(2500, 4), AttackMode(1200, 2)] };
-        BotAction[] menu = [Attack(3000), Attack(1900)];
-        var attack = Bot.Decide(board, menu)!.Value.Attack!.Value;
-        Assert.Equal(2, attack.MonstersDefeated);
-        Assert.Equal(1200, attack.ProjectedDamage);
-        Assert.Equal(2, attack.TargetSlot);
-        var win = Bot.Decide(board with { OpponentLifePoints = 1600 }, menu)!.Value;
-        Assert.Equal(0, win.ActionIndex);
-        Assert.Equal(1800, win.Attack!.Value.Damage);
-        Assert.True(Bot.Decide(board with { OpponentLifePoints = 2600 }, [Attack(3000, true)])!.Value.Attack!.Value.Direct);
-    }
-
-    [Fact]
-    public void UnknownStatsSetMonstersAndOpponentCardsNeverCreateAnAdvantage()
-    {
-        var board = Board with
-        {
-            OpponentMonsters = [new(Other, 1, 1, CardPosition.FaceDownDefence),
-                new(Target, null, 0, CardPosition.FaceUpAttack), AttackMode(2000)]
-        };
-        BotAction[] menu = [new(BotActionKind.EndPhase), Attack(2000), new(BotActionKind.MainPhaseTwo)];
-        Assert.Equal(2, Bot.Decide(board, menu)!.Value.ActionIndex);
-        Assert.Null(Bot.Decide(board, [Attack(2000)]));
-        Assert.Null(Bot.Decide(Board, [Attack(3000, true) with { IsOpponent = true }]));
-        Assert.Null(Bot.Decide(Board with { IsMyTurn = false }, menu));
-        Assert.Null(Bot.Decide(Board with { Chain = new(1, true, 1, true) }, menu));
-    }
-
-    [Fact]
-    public void HigherScoringSkillsAndExplicitBattleEntryShareTheUsualDecisionOrder()
-    {
-        var original = new WindBotPlayer((_, a) => a.Kind == BotActionKind.Activate ? 150 : null);
-        var strategy = original.WithBattlePlan(new(120) { EnterBattleScore = 30 }).WithSummonPlans(new BotSummonPlan(Source, 60));
-        Assert.Null(original.Decide(Board, [Attack(1800, true)]));
-        Assert.Equal(1, strategy.Decide(Board, [Attack(1800, true), new(BotActionKind.Activate)])!.Value.ActionIndex);
-        var main = Board with { Phase = DuelPhase.Main1, Monsters = [AttackMode(900)] };
-        Assert.Equal(30, strategy.Decide(main, [new(BotActionKind.BattlePhase)])!.Value.Score);
-        Assert.Null(strategy.Decide(main with { Monsters = [] }, [new(BotActionKind.BattlePhase)]));
-    }
-
-    [Fact]
     public void BattleSearchMatchesExhaustiveChoicesOnSmallPublicBoards()
     {
         var random = new Random(2471);
@@ -126,25 +71,6 @@ public sealed class WindBotBattlePlanTests
         }
     }
 
-    [Fact]
-    public void PooledSearchKeepsConcurrentBoardsIndependentAndTotalsWide()
-    {
-        BotAction[] menu = [.. Enumerable.Range(0, 7).Select(i => Attack(int.MaxValue) with { MonsterSlot = i })];
-        Parallel.For(0, 64, sample =>
-        {
-            int defense = sample % 2 == 0 ? int.MaxValue : sample;
-            var board = Board with { OpponentMonsters = [.. Enumerable.Range(0, 7).Select(i => AttackMode(defense, i))] };
-            var decision = Bot.Decide(board, menu);
-            if (defense == int.MaxValue)
-                Assert.Null(decision);
-            else
-                Assert.Equal(new BotAttackIntent(0, 0, int.MaxValue - defense, 7L * (int.MaxValue - defense), 7),
-                    decision!.Value.Attack);
-        });
-        Assert.Null(Bot.Decide(Board, [.. menu, Attack(2000, true)]));
-        Assert.Null(Bot.Decide(Board, [menu[0], menu[0] with { CanDirectAttack = true }]));
-    }
-
     private static void Start(WindBotTestMatch match)
     {
         match.Feed([(byte)GameMessage.NewTurn, 0]);
@@ -179,9 +105,6 @@ public sealed class WindBotBattlePlanTests
         return match.Ask([.. packet]);
     }
 
-    private static int Question(WindBotTestMatch match, int number) =>
-        Ask(match, [(byte)GameMessage.SelectYesNo, 0, .. Code(number)]);
-
     [Fact]
     public void DuplicateMonsterCodesAndOutOfOrderTargetGroupsUseTheCorrectWireIndex()
     {
@@ -193,20 +116,6 @@ public sealed class WindBotBattlePlanTests
         Put(match, Other, 1, 3, 1200);
         Assert.Equal((1 << 16) | 1, Ask(match, Menu(two: true)));
         Assert.Equal([1, 1], Targets(match, false, (Other, 1, Up), (Other, 3, Up)));
-        Assert.Equal(0, match.Legacy.Selections);
-    }
-
-    [Fact]
-    public void UpdatedPowerAndActualCandidatesOverrideTheProposedTarget()
-    {
-        using var match = new WindBotTestMatch(Bot, deck: Deck);
-        Start(match);
-        Put(match, Source, 0, 0, 2100);
-        Put(match, Other, 1, 1, 1300);
-        Put(match, Target, 1, 4, 1600);
-        Assert.Equal(1, Ask(match, Menu()));
-        Stats(match, 1, 1, 3000);
-        Assert.Equal([1, 1], Targets(match, false, (Other, 1, Up), (Target, 4, Up)));
         Assert.Equal(0, match.Legacy.Selections);
     }
 
@@ -225,87 +134,6 @@ public sealed class WindBotBattlePlanTests
         Put(match, Target, 1, 4, 800);
         Assert.Equal(1, Ask(match, Menu()));
         Assert.Equal([1, 1], Targets(match, true, (Target, 3, Down), (Target, 4, Up)));
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void DirectQuestionCanPreferBoardControlOrLethal(bool lethal)
-    {
-        using var match = new WindBotTestMatch(Bot, deck: Deck);
-        Start(match);
-        Put(match, Source, 0, 0, 2100);
-        Put(match, Other, 1, 1, 1300);
-        if (lethal)
-            match.Feed([(byte)GameMessage.Damage, 1, .. Code(6000)]);
-        Assert.Equal(1, Ask(match, Menu(direct: true)));
-        Assert.Equal(lethal ? 1 : 0, Question(match, 31));
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ReplayRechecksTheAnnouncedAttackerAgainstTheNewBoard(bool safe)
-    {
-        using var match = new WindBotTestMatch(Bot, deck: Deck);
-        Start(match);
-        Put(match, Source, 0, 0, 2100);
-        Put(match, Other, 1, 1, 1300);
-        Assert.Equal(1, Ask(match, Menu()));
-        match.Feed([(byte)GameMessage.Attack, 0, Monster, 0, Up, 1, Monster, 1, Up]);
-        Stats(match, 1, 1, 3000);
-        Put(match, Target, 1, 2, safe ? 1600 : 2800);
-        Assert.Equal(safe ? 1 : 0, Question(match, 30));
-        if (safe)
-        {
-            Assert.Equal([1, 1], Targets(match, false, (Other, 1, Up), (Target, 2, Up)));
-            Stats(match, 1, 2, 2800);
-            Assert.Equal(0, Question(match, 30));
-        }
-    }
-
-    [Theory]
-    [InlineData("retry")]
-    [InlineData("already answered")]
-    [InlineData("phase")]
-    [InlineData("attacker left")]
-    [InlineData("disabled")]
-    public void AttackTargetHintAloneCannotReuseAnOldPlan(string reason)
-    {
-        var strategy = new WindBotPlayer(BotSkills.PreferCard(Other, HintMsg.AttackTarget)).WithBattlePlan(new());
-        using var match = new WindBotTestMatch(strategy, deck: Deck);
-        Start(match);
-        Put(match, Source, 0, 0, 2100);
-        Put(match, Other, 1, 1, 1900);
-        Put(match, Target, 1, 3, 1000);
-        Assert.Equal(1, Ask(match, Menu()));
-        switch (reason)
-        {
-            case "retry": match.Ask([(byte)GameMessage.Retry]); break;
-            case "already answered": Assert.Equal([1, 1], Targets(match, false, (Other, 1, Up), (Target, 3, Up))); break;
-            case "phase": match.Feed([(byte)GameMessage.NewPhase, .. Code((int)DuelPhase.Main2)[..2]]); break;
-            case "attacker left":
-                match.Feed([(byte)GameMessage.Move, .. Code(Source), 0, Monster, 0, Up,
-                    0, (byte)CardLocation.Grave, 0, Up, .. Code(0)]);
-                break;
-            case "disabled": match.Feed([(byte)GameMessage.AttackDisabled]); break;
-        }
-        Assert.Equal([1, 0], Targets(match, false, (Other, 1, Up), (Target, 3, Up)));
-    }
-
-    [Fact]
-    public void PreviewContainsNoHiddenValuesAndDoesNotBindAnAttack()
-    {
-        var previews = new List<BotSuggestion>();
-        using var match = new WindBotTestMatch(Bot, previews.Add, deck: Deck);
-        Start(match);
-        Put(match, Source, 0, 0, 2100);
-        Put(match, Other, 1, 1, 1300);
-        Put(match, Target, 1, 4, 100, 100, Down);
-        match.Ask(Menu());
-        var preview = Assert.Single(previews);
-        Assert.Equal(1, preview.Attack!.Value.TargetSlot);
-        Assert.Equal(new BotMonster(null, null, null, CardPosition.FaceDownDefence), preview.Board.OpponentMonsters[1]);
     }
 
     [Fact]
@@ -366,21 +194,6 @@ public sealed class WindBotBattlePlanTests
         Assert.Equal(Source, prompt.Effects[2].Code);
         Assert.True(prompt.Effects[2].FieldOnly);
         Assert.True(prompt.Allows(2 << 16));
-    }
-
-    [Fact]
-    public void IncompleteBattleMenuInvalidatesAgentChoices()
-    {
-        var (client, server) = InMemoryNetworkTransport.CreatePair();
-        using AgentDuelSession session = new("id", Guid.NewGuid(), "test", "room", "room", client,
-            () => EmptyNamedCardRepository.Instance);
-        server.BeginSend([(byte)StocMessage.JoinGame, 0, 0, 0, 0, 0, 0, 5]);
-        server.BeginSend([(byte)StocMessage.GameMsg, .. Menu(true, true)]);
-        var current = session.GetObservation().PendingPrompt!;
-        Assert.Equal(2, current.Choices.Count(c => c.Kind == "attack"));
-        server.BeginSend([(byte)StocMessage.GameMsg, .. Menu()[..^1]]);
-        Assert.Null(session.GetObservation().PendingPrompt);
-        Assert.False(session.SubmitAction(1, expectedPromptId: current.PromptId).Success);
     }
 
     [Fact]

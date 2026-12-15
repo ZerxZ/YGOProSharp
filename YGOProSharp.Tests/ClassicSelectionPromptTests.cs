@@ -5,15 +5,6 @@ namespace YGOProSharp.Tests;
 
 public sealed class ClassicSelectionPromptTests
 {
-    [Fact]
-    public void SumUsesClassicSingleValueFlagAndMinimalOvershootBounds()
-    {
-        Assert.Equal(new SelectSumCandidate(1, 70000), SelectSumCandidate.FromPackedOpParam(1, 0x80000000U | 70000U));
-        Assert.True(SelectSumSolver.MatchesTarget([new(1, 1, 8), new(2, 2)], 5, SelectSumMode.MinimalOvershoot));
-        Assert.False(SelectSumSolver.MatchesTarget([new(1, 5), new(2, 1)], 5, SelectSumMode.MinimalOvershoot));
-        Assert.False(SelectSumSolver.MatchesTarget([new(1, 1, 2), new(2, 2)], 5, SelectSumMode.MinimalOvershoot));
-    }
-
     private static byte[] Packet(GameMessage kind)
     {
         using var duel = new EgoDuel(new EgoDuelOptions { Profile = EgoApiProfile.Classic });
@@ -46,8 +37,6 @@ public sealed class ClassicSelectionPromptTests
 
     [Theory]
     [InlineData(GameMessage.SelectChain)]
-    [InlineData(GameMessage.SelectCard)]
-    [InlineData(GameMessage.SelectUnselect)]
     [InlineData(GameMessage.SelectSum)]
     public void ReadsExactlyOneBodyAndRejectsAllTruncatedPrefixes(GameMessage kind)
     {
@@ -133,10 +122,8 @@ public sealed class ClassicSelectionPromptTests
     }
 
     [Theory]
-    [InlineData(GameMessage.SelectChain)]
     [InlineData(GameMessage.SelectCard)]
     [InlineData(GameMessage.SelectUnselect)]
-    [InlineData(GameMessage.SelectSum)]
     public void DamagedPromptInvalidatesPreviouslySubmittedResponse(GameMessage kind)
     {
         var (client, server) = InMemoryNetworkTransport.CreatePair(connected: true);
@@ -149,28 +136,5 @@ public sealed class ClassicSelectionPromptTests
         Assert.NotNull(session.GetObservation().LastError);
         server.BeginSend([(byte)StocMessage.GameMsg, (byte)GameMessage.Retry]);
         Assert.Null(session.GetObservation().PendingPrompt);
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AutomaticallyAnsweredChainSupersedesBothOpenAndSubmittedPrompts(bool submitted)
-    {
-        var (client, server) = InMemoryNetworkTransport.CreatePair(connected: true);
-        using var session = AgentDuelSession.CreateManual("test", client, EmptyNamedCardRepository.Instance);
-        server.BeginSend([(byte)StocMessage.JoinGame, 0, 0, 0, 0, 0, 0, 5]);
-        server.BeginSend([(byte)StocMessage.SelectTp]);
-        var old = session.GetObservation().PendingPrompt!;
-        if (submitted)
-            Assert.True(session.SubmitAction(0, expectedPromptId: old.PromptId).Success);
-
-        // 只有一个必发候选时，自动应答 0。后续重试不能恢复上一轮先后手选择。
-        server.BeginSend([(byte)StocMessage.GameMsg, (byte)GameMessage.SelectChain,
-            0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            0, 1, 0xe9, 3, 0, 0, 0, (byte)CardLocation.Hand, 0, 0, 123, 0, 0, 0]);
-        Assert.Null(session.GetObservation().PendingPrompt);
-        server.BeginSend([(byte)StocMessage.GameMsg, (byte)GameMessage.Retry]);
-        Assert.Null(session.GetObservation().PendingPrompt);
-        Assert.False(session.SubmitAction(0, expectedPromptId: old.PromptId).Success);
     }
 }

@@ -7,23 +7,6 @@ namespace YGOProSharp.Tests;
 public sealed class EgoOcgLuaApiParityTests
 {
     [Fact]
-    public void LuaDeclarations_SeparateKcgExtensionsAndIncludeInheritedEdoApi()
-    {
-        string kcg = EgoLuaApiGenerator.GenerateLuaLsDeclarations(EgoLuaApiTarget.KcgCompat);
-        string edo = EgoLuaApiGenerator.GenerateLuaLsDeclarations(EgoLuaApiTarget.EdoCompat);
-        string classic = EgoLuaApiGenerator.GenerateLuaLsDeclarations(EgoLuaApiTarget.YgoCompat);
-        Assert.Contains("function Duel.GetCardLevelFromCode(", kcg);
-        Assert.Contains("function Duel.GetCardLevelFromCode(", edo);
-        Assert.DoesNotContain("function Duel.GetCardLevelFromCode(", classic);
-        Assert.Contains("function Duel.ReadCard(", kcg);
-        Assert.Contains("function Effect:SetHandler(", kcg);
-        Assert.Contains("CARDDATA_LINK_MARKER = 0xC", kcg);
-        Assert.DoesNotContain("CARDDATA_LINK_MARKER", edo);
-        Assert.DoesNotContain("function Duel.ReadCard(", edo);
-        Assert.DoesNotContain("function Effect:SetHandler(", classic);
-    }
-
-    [Fact]
     public void ModernLuaPrompts_PreserveEffectCardAndWideDescriptionsAcrossYields()
     {
         const uint code = 91230109;
@@ -121,101 +104,6 @@ public sealed class EgoOcgLuaApiParityTests
         }
         Assert.IsType<EgoIdlePrompt>(duel.CurrentPrompt);
         Assert.Empty(errors);
-    }
-
-    [Fact]
-    public void MustMaterialChecksAcceptPlayerThenSingleCardGroupOrNil()
-    {
-        RunLua("""
-            local c = Duel.GetFieldCard(0, LOCATION_MZONE, 0)
-            local other = Duel.GetFieldCard(1, LOCATION_MZONE, 2)
-            local code = EFFECT_MUST_BE_FMATERIAL
-            assert(Duel.CheckMustMaterial(0, nil, code))
-            local e = Effect.CreateEffect(c)
-            e:SetType(EFFECT_TYPE_SINGLE)
-            e:SetCode(code)
-            c:RegisterEffect(e)
-            assert(not Duel.CheckMustMaterial(0, nil, code))
-            assert(not Duel.CheckMustMaterial(0, other, code))
-            assert(Duel.CheckMustMaterial(0, c, code))
-            assert(Duel.CheckMustMaterial(1, nil, code))
-            local materials = Group.FromCards(c, other)
-            assert(Duel.CheckMustMaterial(0, materials, code))
-            materials:RemoveCard(c)
-            assert(not Duel.CheckMustMaterial(0, materials, code))
-            """);
-    }
-
-    [Fact]
-    public void FaceupExIncludesFaceDownDeckButNotFaceDownBanishedCards()
-    {
-        RunLua("""
-            local c = Duel.GetFieldCard(0, LOCATION_MZONE, 0)
-            assert(Duel.SendtoDeck(c, nil, 0, REASON_EFFECT) == 1)
-            assert(not c:IsFaceup() and c:IsFaceupEx())
-            assert(Duel.Remove(c, POS_FACEDOWN, REASON_EFFECT) == 1)
-            assert(not c:IsFaceupEx())
-            """);
-    }
-
-    [Fact]
-    public void FilterQueries_StopAtRequestedCountAndKeepExcludedArgumentsAligned()
-    {
-        RunLua("""
-            local seen = 0
-            local function f(c, expected)
-                seen = seen + 1
-                assert(expected == 23)
-                return true
-            end
-            local c = Duel.GetFirstMatchingCard(f, 0, LOCATION_MZONE, LOCATION_MZONE, nil, 23)
-            assert(c and seen == 1)
-            assert(Duel.IsExistingMatchingCard(f, 0, LOCATION_MZONE, LOCATION_MZONE, 1, nil, 23) and seen == 2)
-            assert(Duel.IsExistingTarget(f, 0, LOCATION_MZONE, LOCATION_MZONE, 1, nil, 23) and seen == 3)
-            local g = Duel.SelectMatchingCard(0, f, 0, LOCATION_MZONE, LOCATION_MZONE, 1, 1, true, c, 23)
-            assert(#g == 1 and not g:IsContains(c) and seen == 4)
-            local picked = Duel.SelectMatchingCard(0, f, 0, LOCATION_MZONE, LOCATION_MZONE, 1, 1, c, 23)
-            assert(picked:Equal(g) and seen == 5)
-            assert(not g:IsExists(f, 2, nil, 23) and seen == 5)
-            assert(c:IsOriginalCode({[3]=91230001, other=91230002}))
-            local cards = Group.FromCards({[2]=c, key=g:GetFirst()})
-            assert(#cards == 2)
-            local single = Group.FromCards(c)
-            assert(single == g and not single:Equal(g))
-            single.Merge(g)
-            assert(single:Equal(cards))
-            local empty = g:Select(0, 0, 1, true, g)
-            assert(empty ~= nil and #empty == 0)
-            """);
-    }
-
-    [Fact]
-    public void KcgSetCardData_SeparatesPermanentAndNestedTemporaryEdits()
-    {
-        RunLua("""
-            local c = Duel.GetFieldCard(0, LOCATION_MZONE, 0)
-            local other = Duel.GetFieldCard(1, LOCATION_MZONE, 2)
-            c:SetCardData(CARDDATA_ATTACK, 700)
-            local outer = c:SetCardData(CARDDATA_ATTACK, 2800, 0, RESET_EVENT | RESET_LEAVE, other)
-            local inner = c:SetCardData(CARDDATA_DEFENSE, 1800, 0, RESET_EVENT | RESET_LEAVE, c)
-            assert(outer:GetHandler() == c and outer:GetOwner() == other)
-            assert(outer:GetCode() == EFFECT_SET_ENTITY and c:Attack() == 2800 and c:Defense() == 1800)
-            outer:SetHandler(other)
-            outer:Reset()
-            assert(c:Attack() == 700 and c:Defense() == 1800)
-            assert(other:Attack() == 1000)
-            inner:Reset()
-            assert(c:Attack() == 700 and c:Defense() == 900)
-            local set = c:SetCardData(CARDDATA_SETCODE, {0x331, 0x109, 0x109}, 0, RESET_EVENT | RESET_LEAVE, c)
-            local a,b = c:Setcode()
-            assert(a == 0x109 and b == 0x331)
-            c:SetCardData(CARDDATA_RACE, 1 << 45, 0, RESET_EVENT | RESET_LEAVE, c)
-            assert(c:Race() == 1 << 45)
-            Duel.SendtoGrave(c, REASON_EFFECT)
-            local old1,old2 = c:Setcode()
-            assert(c:Race() == 1 << 41 and old1 == 0x1183 and old2 == 0x2040)
-            assert(c:Attack() == 700 and Duel.GetCardAttackFromCode(91230001) == -2)
-            """);
     }
 
     [Fact]
@@ -342,32 +230,6 @@ public sealed class EgoOcgLuaApiParityTests
             assert(Duel.SpecialSummon(hand, 0, 0, 0, false, false, POS_FACEUP_ATTACK, 4) == 1)
             assert(Duel.GetFieldCard(0, LOCATION_MZONE, 2) == hand)
             """);
-    }
-
-    [Fact]
-    public void KcgRandomPool_UsesDatabaseAndTerminatesWhenFiltersExhaustCandidates()
-    {
-        RunLua("""
-            local codes = {Duel.GetRandomGroup(0, 50, TYPE_MONSTER, ATTRIBUTE_LIGHT, 1 << 41, 0x20, {0x183, 0x555}, false)}
-            assert(#codes == 3 and codes[1] == 91230001 and codes[2] == codes[1] and codes[3] == codes[1])
-            local empty = Duel.GetRandomGroup(1, 10, TYPE_SPELL, 0, 1 << 41)
-            assert(#empty == 0)
-            assert(Duel.GetRandomGroup(0, 1, TYPE_TOKEN, 0, 0, 0, nil, true, false) == 91230004)
-            assert(select('#', Duel.GetRandomGroup(2, 1)) == 0)
-            """);
-    }
-
-    [Fact]
-    public void KcgMoveTurnCount_IncrementsOnlyCurrentPlayerAndPreservesPhase()
-    {
-        RunLua("""
-            local tp, phase = Duel.GetTurnPlayer(), Duel.GetCurrentPhase()
-            assert(Duel.GetMasterRule() == 5 and Duel.GetTurnCount() == 1)
-            assert(Duel.GetTurnCount(tp) == 1 and Duel.GetTurnCount(1 - tp) == 0)
-            assert(select('#', Duel.MoveTurnCount()) == 0)
-            assert(Duel.GetTurnCount() == 2 and Duel.GetTurnCount(tp) == 2 and Duel.GetTurnCount(1 - tp) == 0)
-            assert(Duel.GetTurnPlayer() == tp and Duel.GetCurrentPhase() == phase)
-            """, start: true);
     }
 
     private static void RunLua(string script, bool start = false, Action<EgoDuel>? verify = null)

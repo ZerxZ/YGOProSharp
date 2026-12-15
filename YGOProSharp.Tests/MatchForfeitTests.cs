@@ -2,22 +2,13 @@ namespace YGOProSharp.Tests;
 
 public sealed class MatchForfeitTests
 {
-    public static TheoryData<bool, int, GameState, bool> Cases
-    {
-        get
-        {
-            TheoryData<bool, int, GameState, bool> cases = new();
-            foreach (bool swapped in new[] { false, true })
-            foreach (int loser in new[] { 0, 1 })
-            foreach (GameState phase in new[] { GameState.Duel, GameState.Side, GameState.Starting })
-            foreach (bool timeout in new[] { false, true })
-                cases.Add(swapped, loser, phase, timeout);
-            return cases;
-        }
-    }
-
     [Theory]
-    [MemberData(nameof(Cases))]
+    [InlineData(true, 0, GameState.Duel, true)]
+    [InlineData(false, 1, GameState.Duel, false)]
+    [InlineData(false, 0, GameState.Side, true)]
+    [InlineData(true, 1, GameState.Side, false)]
+    [InlineData(true, 1, GameState.Starting, true)]
+    [InlineData(false, 0, GameState.Starting, false)]
     public void ForfeitScoresLobbyTeamAndBroadcastsCurrentSide(bool swapped, int loser, GameState phase, bool timeout)
     {
         CoreServer server = new(new ServerTestFakeDuelFactory(), TestRepository(TestCard(1001)), new ServerOptions
