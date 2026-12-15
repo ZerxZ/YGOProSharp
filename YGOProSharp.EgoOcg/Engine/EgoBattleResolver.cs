@@ -46,12 +46,7 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
     {
         if (attacker is null || attacker.Location != CardLocation.MonsterZone)
             return;
-        if (duel.PromptEmptyChains)
-            attacker.Status &= ~EgoCardStatus.AttackCanceled;
-        _pendingAttacker = attacker;
-        _pendingAttackTarget = target;
-        _attackNegated = false;
-        _oppMonsterCountAtDeclare = duel.Players[1 - attacker.Controller].GetMainMonsterCount();
+        StartDeclaration(attacker, target);
         AnnounceAttackAndOpenChain();
     }
 
@@ -161,16 +156,21 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
         return true;
     }
 
-    public void BeginAttackDeclaration(EgoCard attacker)
+    private void StartDeclaration(EgoCard attacker, EgoCard? target)
     {
-        if (duel.PromptEmptyChains)
-            attacker.Status &= ~EgoCardStatus.AttackCanceled;
+        // 无效标记只属于上一次攻击宣言，与内核是否询问空连锁无关。
+        attacker.Status &= ~EgoCardStatus.AttackCanceled;
         _pendingAttacker = attacker;
+        _pendingAttackTarget = target;
         _attackNegated = false;
         _flippedDefender = false;
-        List<EgoCard> oppMonsters = GetAttackableTargets(attacker, out bool canDirect);
-        _oppMonsterCountAtDeclare = duel.Players[1 - duel.TurnPlayer].GetMainMonsterCount();
+        _oppMonsterCountAtDeclare = duel.Players[1 - attacker.Controller].GetMainMonsterCount();
+    }
 
+    public void BeginAttackDeclaration(EgoCard attacker)
+    {
+        StartDeclaration(attacker, null);
+        List<EgoCard> oppMonsters = GetAttackableTargets(attacker, out bool canDirect);
         if (oppMonsters.Count == 0)
         {
             if (!canDirect)

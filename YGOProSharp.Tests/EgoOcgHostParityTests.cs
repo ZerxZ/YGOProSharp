@@ -39,6 +39,41 @@ public sealed class EgoOcgHostParityTests
         Assert.Equal(EgoWinReason.LpZero, duel.WinReason);
     }
 
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    [InlineData(true, 1)]
+    public void BatchedLifeChangesKeepTheMatchingPlayersTriggerContext(bool recover, int subject)
+    {
+        using var duel = new EgoDuel(new EgoDuelOptions
+        {
+            Team0StartHand = 0, Team1StartHand = 0, Team0DrawCount = 0, Team1DrawCount = 0,
+            PromptEmptyChains = false,
+            CardReader = id => EgoCardData.CreateSimpleMonster(id, 1000, 1000, isEffect: true)
+        });
+        var observer = duel.AddCard(1001, 0, 0, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
+        var trigger = duel.CreateEffect(observer);
+        trigger.Type = EgoEffectType.Field | EgoEffectType.TriggerForced;
+        trigger.Range = CardLocation.MonsterZone;
+        trigger.Code = recover ? EgoEffectCode.EventRecover : EgoEffectCode.EventDamage;
+        trigger.Condition = ctx => ctx.EventPlayer == subject;
+        var seen = new List<(int Player, int Amount, int Source)>();
+        trigger.Operation = ctx => seen.Add((ctx.EventPlayer, ctx.EventValue, ctx.ReasonPlayer));
+        observer.RegisterEffect(trigger);
+
+        for (int player = 0; player <= 1; player++)
+        {
+            if (recover)
+                duel.Recover(player, 300 + player, EgoReason.Effect, isStep: true, reasonPlayer: 1 - player);
+            else
+                duel.Damage(player, 300 + player, EgoReason.Effect, isStep: true, reasonPlayer: 1 - player);
+        }
+        duel.CompleteDamageAndRecovery();
+        Assert.Equal(EgoDuelStatus.Awaiting, duel.Step());
+        Assert.Equal([(subject, 300 + subject, 1 - subject)], seen);
+    }
+
     [Fact]
     public void ClassicOptionsExposeActualWireValuesToLua()
     {

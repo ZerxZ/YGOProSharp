@@ -373,7 +373,8 @@ internal sealed class EgoEventBus(EgoDuel duel)
                     EgoEffect? matchedReasonEffect = null;
                     int matchedReasonPlayer = player;
                     bool matched = false;
-                    bool missedTimingOnly = false;
+                    // Bucket 0: TP 必发 | Bucket 1: NTP 必发 | Bucket 2: TP 选发 | Bucket 3: NTP 选发
+                    var bucket = _segocBuckets[isForced ? pIdx : 2 + pIdx];
 
                     foreach (EgoRuleEvent ev in batch)
                     {
@@ -393,9 +394,18 @@ internal sealed class EgoEventBus(EgoDuel duel)
                         }
 
                         if (canMissTiming && ev.StepStamp < latestStamp)
-                        {
-                            missedTimingOnly = true;
                             continue;
+
+                        // RDComplete 可在同一步让双方分别变动 LP。按每条事件的 ep/ev/re 判断，
+                        // 不让最后一位玩家的数值覆盖前一位。每个效果仍只进入本次诱发队列一次。
+                        if (ev.Code is EgoEffectCode.EventDamage or EgoEffectCode.EventRecover)
+                        {
+                            EgoTriggerEventContext change = new(ev.EventGroup?.Clone() ?? matchedGroup, ev.TriggerPlayer,
+                                ev.EventValue, ev.ReasonEffect, ev.Reason, ev.ReasonPlayer);
+                            if (!duel.Chains.CanTriggerEffect(player, card, eff, change))
+                                continue;
+                            bucket.Add(new SegocEntry(player, eff, isForced, change));
+                            break;
                         }
 
                         if (ev.EventGroup is not null)
@@ -413,10 +423,7 @@ internal sealed class EgoEventBus(EgoDuel duel)
                     }
 
                     if (!matched)
-                    {
-                        _ = missedTimingOnly;
                         continue;
-                    }
 
                     EgoTriggerEventContext triggerCtx = new(
                         matchedGroup,
@@ -429,9 +436,7 @@ internal sealed class EgoEventBus(EgoDuel duel)
                     if (!duel.Chains.CanTriggerEffect(player, card, eff, triggerCtx))
                         continue;
 
-                    // Bucket 0: TP 必发 | Bucket 1: NTP 必发 | Bucket 2: TP 选发 | Bucket 3: NTP 选发
-                    int bucketIdx = isForced ? pIdx : (2 + pIdx);
-                    _segocBuckets[bucketIdx].Add(new SegocEntry(player, eff, isForced, triggerCtx));
+                    bucket.Add(new SegocEntry(player, eff, isForced, triggerCtx));
                 }
             }
         }

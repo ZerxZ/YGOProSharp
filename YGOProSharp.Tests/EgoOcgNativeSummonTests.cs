@@ -13,6 +13,43 @@ public sealed class EgoOcgNativeSummonTests
     private const uint Attacker = 98500112;
     private static int Attack(uint code, int? defenderAttack) => code < 98500100 ? defenderAttack ?? 1500 : 2000;
 
+    [Fact]
+    public void NegatedAttackDoesNotCancelTheNextClassicDeclaration()
+    {
+        using var duel = new EgoDuel(new EgoDuelOptions
+        {
+            Profile = EgoApiProfile.Classic, PromptEmptyChains = false,
+            Flags = EgoDuelFlags.ModeMr5 | EgoDuelFlags.AttackFirstTurn,
+            Team0StartHand = 0, Team1StartHand = 0, Team0DrawCount = 0, Team1DrawCount = 0,
+            CardReader = id => EgoCardData.CreateSimpleMonster(id, 2000, 1000, isEffect: true)
+        });
+        var attacker = duel.AddCard(Attacker, 0, 0, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
+        var trigger = duel.CreateEffect(attacker);
+        trigger.Type = EgoEffectType.Single | EgoEffectType.TriggerForced;
+        trigger.Code = EgoEffectCode.EventAttackAnnounce;
+        trigger.Condition = ctx => ctx.Duel.TurnCount == 1;
+        trigger.Operation = ctx => ctx.Duel.NegateAttack();
+        attacker.RegisterEffect(trigger);
+
+        Assert.Equal(EgoDuelStatus.Awaiting, duel.Step());
+        Respond((int)EgoIdleCommand.ToBattlePhase);
+        Respond((int)EgoBattleCommand.Attack);
+        Assert.Equal(8000, duel.Players[1].LifePoints);
+        Assert.Empty(Assert.IsType<EgoBattlePrompt>(duel.CurrentPrompt).Attackable);
+        Respond((int)EgoBattleCommand.ToEndPhase);
+        Respond((int)EgoIdleCommand.ToEndPhase);
+        Assert.Equal(3, duel.TurnCount);
+        Respond((int)EgoIdleCommand.ToBattlePhase);
+        Respond((int)EgoBattleCommand.Attack);
+        Assert.Equal(6000, duel.Players[1].LifePoints);
+
+        void Respond(int response)
+        {
+            duel.SetResponse(response);
+            Assert.Equal(EgoDuelStatus.Awaiting, duel.Step());
+        }
+    }
+
     // 不依赖原生库。放弃选发与实际入链后都要继续原战斗，不能把响应误当成下一条攻击命令。
     [Theory]
     [InlineData(true)]
