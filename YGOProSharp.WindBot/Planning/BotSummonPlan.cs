@@ -10,17 +10,26 @@ public sealed class BotSummonPlan
     public BotActionKind Kind { get; }
     public CardLocation From { get; }
     public BotEffectPlan Trigger { get; }
+    public BotMaterialPlan Materials { get; }
     public bool AcceptGenericPrompt { get; init; }
     public Func<BotObservation, bool> CanStart { get; init; }
     public BotInterruptionRisk Risk { get; init; }
 
     public BotSummonPlan(int code, int score, BotEffectPlan trigger = null,
-        BotActionKind kind = BotActionKind.Summon, CardLocation from = CardLocation.Hand)
+        BotActionKind kind = BotActionKind.Summon, CardLocation from = CardLocation.Hand,
+        BotMaterialPlan materials = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(code);
         if (kind is not (BotActionKind.Summon or BotActionKind.SpecialSummon))
             throw new ArgumentOutOfRangeException(nameof(kind));
-        if (from != CardLocation.Hand && (kind != BotActionKind.SpecialSummon
+        if (materials != null && kind != BotActionKind.SpecialSummon)
+            throw new ArgumentException("素材计划必须绑定规则特殊召唤。", nameof(materials));
+        if (materials?.Kind == BotMaterialKind.Pendulum)
+        {
+            if (from != CardLocation.SpellZone || trigger != null)
+                throw new ArgumentException("灵摆召唤从刻度发动，不能绑定刻度本身的登场诱发。", nameof(from));
+        }
+        else if (from != CardLocation.Hand && (kind != BotActionKind.SpecialSummon
             || from is not (CardLocation.Grave or CardLocation.Extra)))
             throw new ArgumentOutOfRangeException(nameof(from));
         if (trigger != null && (trigger.SourceCode != code || trigger.SourceLocation != CardLocation.MonsterZone))
@@ -30,6 +39,7 @@ public sealed class BotSummonPlan
         Kind = kind;
         From = from;
         Trigger = trigger;
+        Materials = materials;
     }
 
     internal bool Matches(BotObservation board, BotAction action) =>
@@ -38,6 +48,7 @@ public sealed class BotSummonPlan
         && action.CardCode == Code && action.Location == From && action.IsOpponent == false
         && (From != CardLocation.Hand || board.Hand.Contains(Code))
         && (From != CardLocation.Grave || board.Graveyard.Contains(Code))
+        && (From != CardLocation.SpellZone || board.SpellsAndTraps.Contains(Code))
         && CanStart?.Invoke(board) != false;
 
     internal bool MatchesTrigger(BotObservation board, BotAction action, int slot) =>

@@ -513,36 +513,21 @@ namespace YGOProSharp.Server
             packet.Write((byte)player);
             packet.Write(msg.Reader.ReadSpan(6));
 
-            int mustCount = msg.Reader.ReadByte();
-            packet.Write((byte)mustCount);
-            for (int i = 0; i < mustCount; i++)
+            // 必选组和可选组使用相同的 11 字节条目，原样保留贡献值及组内下标。
+            for (int group = 0; group < 2; group++)
             {
-                int code = msg.Reader.ReadInt32();
-                int pl = msg.Reader.ReadByte();
-                int loc = msg.Reader.ReadByte();
-                int seq = msg.Reader.ReadByte();
-                int sumParam = msg.Reader.ReadInt32();
-                packet.Write(Game.IsCardHiddenFromPlayer(player, pl, loc, seq) ? 0 : code);
-                packet.Write((byte)pl);
-                packet.Write((byte)loc);
-                packet.Write((byte)seq);
-                packet.Write(sumParam);
-            }
-
-            int selectCount = msg.Reader.ReadByte();
-            packet.Write((byte)selectCount);
-            for (int i = 0; i < selectCount; i++)
-            {
-                int code = msg.Reader.ReadInt32();
-                int pl = msg.Reader.ReadByte();
-                int loc = msg.Reader.ReadByte();
-                int seq = msg.Reader.ReadByte();
-                int sumParam = msg.Reader.ReadInt32();
-                packet.Write(Game.IsCardHiddenFromPlayer(player, pl, loc, seq) ? 0 : code);
-                packet.Write((byte)pl);
-                packet.Write((byte)loc);
-                packet.Write((byte)seq);
-                packet.Write(sumParam);
+                byte count = msg.Reader.ReadByte();
+                packet.Write(count);
+                for (int i = 0; i < count; i++)
+                {
+                    var card = ClassicSumCard.Read(msg.Reader);
+                    bool hidden = Game.IsCardHiddenFromPlayer(player, card.Controller, (int)card.Location, card.Sequence);
+                    packet.Write(hidden ? 0 : card.Code);
+                    packet.Write(card.Controller);
+                    packet.Write((byte)card.Location);
+                    packet.Write(card.Sequence);
+                    packet.Write(card.Parameter);
+                }
             }
 
             Game.WaitForResponse(player);

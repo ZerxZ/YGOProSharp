@@ -1279,6 +1279,7 @@ namespace WindBot.Game
             if (_debug)
                 Logger.WriteLine("(" + cc.ToString() + " 's " + (card.Name ?? "UnKnowCard") + " activate effect from " + (CardLocation)pcl + ")");
             _duel.LastChainLocation = (CardLocation)pcl;
+            _ai.Summons?.StopSelecting();
             _ai.OnChaining(card, cc);
             //_duel.ChainTargets.Clear();
             _duel.ChainTargetOnly.Clear();
@@ -1649,6 +1650,7 @@ namespace WindBot.Game
             _select_hint = 0;
             if (!ClassicCardPrompt.TryRead(packet, stepwise: false, out var prompt))
             {
+                _ai.ResetPlans();
                 Logger.WriteErrorLine("选卡询问不完整，未提交响应。");
                 return;
             }
@@ -1661,7 +1663,7 @@ namespace WindBot.Game
 
             bool fieldFirst = hint == 575 && cancelable; // HINTMSG_FIELD_FIRST
             if (isTribute || fieldFirst)
-                _ai.EffectPlans?.SkipSelection();
+                _ai.SkipSelection();
             if (fieldFirst)
             {
                 SendResponseInt(-1);
@@ -1837,6 +1839,7 @@ namespace WindBot.Game
             if (!ClassicCardPrompt.TryRead(packet, stepwise: true, out var prompt))
             {
                 _select_hint = 0;
+                _ai.ResetPlans();
                 Logger.WriteErrorLine("逐步选卡询问不完整，未提交响应。");
                 return;
             }
@@ -1855,7 +1858,7 @@ namespace WindBot.Game
             // 没有可加入的卡时，只能结束选择，或撤回第一张已选卡。
             if (count == 0)
             {
-                _ai.EffectPlans?.SkipSelection();
+                _ai.SkipSelection();
                 if (canStop || selectedCount == 0)
                     SendResponseInt(-1);
                 else
@@ -1924,7 +1927,7 @@ namespace WindBot.Game
 
         private void OnSelectCounter(BinaryReader packet)
         {
-            _ai.EffectPlans?.SkipSelection();
+            _ai.SkipSelection();
             packet.ReadByte(); // player
             int type = packet.ReadInt16();
             int quantity = packet.ReadInt16();
@@ -2229,103 +2232,68 @@ namespace WindBot.Game
 
         private void OnSelectSum(BinaryReader packet)
         {
-            _ai.EffectPlans?.SkipSelection();
-            bool exactEqual = packet.ReadByte() == 0;
-            packet.ReadByte(); // player
-            int sumval = packet.ReadInt32();
-            int min = packet.ReadByte();
-            int max = packet.ReadByte();
-
-            if (max <= 0)
-                max = 99;
-
-            IList<ClientCard> mandatoryCards = new List<ClientCard>();
-            IList<ClientCard> cards = new List<ClientCard>();
-
-            for (int j = 0; j < 2; ++j)
-            {
-                int count = packet.ReadByte();
-                for (int i = 0; i < count; ++i)
-                {
-                    int cardId = packet.ReadInt32();
-                    int player = GetLocalPlayer(packet.ReadByte());
-                    CardLocation loc = (CardLocation)packet.ReadByte();
-                    int seq = packet.ReadByte();
-                    ClientCard card;
-                    if (((int)loc & (int)CardLocation.Overlay) != 0)
-                    {
-                        card = new ClientCard(cardId, CardLocation.Overlay, -1);
-                    }
-                    else
-                    {
-                        card = _duel.GetCard(player, loc, seq);
-                        if (card == null)
-                            card = new ClientCard(cardId, loc, seq);
-                    }
-                    card.Controller = player;
-                    if (cardId != 0 && card.Id != cardId)
-                        card.SetId(cardId);
-                    card.SelectSeq = i;
-                    uint opParam = packet.ReadUInt32();
-                    int opParam1 = (int)(opParam & 0xffff);
-                    int opParam2 = (int)((opParam >> 16) & 0xffff);
-                    if ((opParam2 & 0x8000) != 0)
-                    {
-                        opParam1 = (int)(opParam & 0x7fffffff);
-                        opParam2 = 0;
-                    }
-                    if (opParam1 == 0)
-                    {
-                        Logger.WriteErrorLine("Unexpected select sum parameter for card " + cardId
-                            + ": OpParam1 is 0 (raw opParam = 0x" + opParam.ToString("X8") + ").");
-                    }
-                    if (opParam2 > 0 && opParam1 > opParam2)
-                    {
-                        card.OpParam1 = opParam2;
-                        card.OpParam2 = opParam1;
-                    }
-                    else
-                    {
-                        card.OpParam1 = opParam1;
-                        card.OpParam2 = opParam2;
-                    }
-                    if (j == 0)
-                        mandatoryCards.Add(card);
-                    else
-                        cards.Add(card);
-                }
-            }
-
-            IList<ClientCard> solverFallback = _ai.FindSumSelection(cards, mandatoryCards, sumval, min, max, exactEqual);
-            if (solverFallback != null)
-                RegisterFallbackBytes(EncodeSumResponse(mandatoryCards, solverFallback));
-            else if (cards.Count > 0)
-                RegisterFallbackBytes(EncodeSumResponse(mandatoryCards, cards.Take(Math.Clamp(min, 1, cards.Count)).ToList()));
-
-            IList<ClientCard> selected = _ai.OnSelectSum(cards, mandatoryCards, sumval, min, max,
-                _select_hint, exactEqual);
+            int hint = _select_hint;
             _select_hint = 0;
-
-            if (selected == null || !_ai.IsValidSumSelection(selected, cards, mandatoryCards, sumval, min, max, exactEqual))
+            if (!ClassicSumPrompt.TryRead(packet, out var prompt) || prompt.Mandatory.Length > 63)
             {
-                selected = solverFallback ?? cards.Take(Math.Clamp(min, 0, cards.Count)).ToList();
+                _ai.ResetPlans();
+                Logger.WriteErrorLine("选和询问不完整或超出响应容量，未提交响应。");
+                return;
             }
 
-            SendResponseBytes(EncodeSumResponse(mandatoryCards, selected));
+            bool exactEqual = prompt.Exact;
+            int sumval = prompt.Target;
+            int min = prompt.Min;
+            int max = Math.Min(63 - prompt.Mandatory.Length, prompt.Max == 0 ? 63 : prompt.Max);
+            var used = new HashSet<ClientCard>(ReferenceEqualityComparer.Instance);
+            var mandatoryCards = prompt.Mandatory.Select((entry, i) => ResolveSumCard(entry, i, used)).ToList();
+            var cards = prompt.Cards.Select((entry, i) => ResolveSumCard(entry, i, used)).ToList();
+
+            var fallback = _ai.FindSumSelection(cards, mandatoryCards, sumval, min, max, exactEqual);
+            if (fallback != null)
+                RegisterFallbackBytes(Encode(fallback));
+
+            if (_ai.SelectSumWithSkills(prompt, hint) is { } planned)
+            {
+                SendResponseBytes(prompt.EncodeResponse(planned.AsSpan()));
+                return;
+            }
+
+            var selected = _ai.OnSelectSum(cards, mandatoryCards, sumval, min, max, hint, exactEqual);
+            if (!_ai.IsValidSumSelection(selected, cards, mandatoryCards, sumval, min, max, exactEqual))
+                selected = fallback;
+            if (selected == null)
+            {
+                Logger.WriteErrorLine("找不到合法的选和组合，未提交响应。");
+                return;
+            }
+            SendResponseBytes(Encode(selected));
+
+            byte[] Encode(IList<ClientCard> selection) =>
+                prompt.EncodeResponse([.. selection.Select(card => card.SelectSeq)]);
         }
 
-        private static byte[] EncodeSumResponse(IList<ClientCard> mandatoryCards, IList<ClientCard> selected)
+        private ClientCard ResolveSumCard(ClassicSumCard entry, int index, HashSet<ClientCard> used)
         {
-            int mCount = Math.Min(mandatoryCards.Count, 63);
-            int sCount = Math.Min(selected?.Count ?? 0, Math.Max(0, 63 - mCount));
-            byte[] result = new byte[mCount + sCount + 1];
-            int index = 0;
-            result[index++] = (byte)(mCount + sCount);
-            for (int i = 0; i < mCount; ++i)
-                result[index++] = 0;
-            for (int l = 0; l < sCount; ++l)
-                result[index++] = (byte)selected[l].SelectSeq;
-            return result;
+            int side = GetLocalPlayer(entry.Controller);
+            bool overlay = (entry.Location & CardLocation.Overlay) != 0;
+            var location = overlay ? CardLocation.Overlay : entry.Location;
+            // 牌堆序号只在本次询问中有效，不能把卡号回填到未知牌堆。
+            var card = location is CardLocation.Deck or CardLocation.Overlay
+                ? null : _duel.GetCard(side, location, entry.Sequence);
+            // 相同位置再次出现时保留两个独立的候选下标与贡献值。
+            if (card == null || !used.Add(card))
+                card = new ClientCard(entry.Code, location, overlay ? -1 : entry.Sequence);
+            card.Controller = side;
+            if (entry.Code > 0 && card.Id == 0)
+                card.SetId(entry.Code);
+            card.SelectSeq = index;
+            var values = entry.Values;
+            card.OpParam1 = values.Value1;
+            card.OpParam2 = values.Value2;
+            if (card.OpParam2 > 0 && card.OpParam1 > card.OpParam2)
+                (card.OpParam1, card.OpParam2) = (card.OpParam2, card.OpParam1);
+            return card;
         }
 
         private void OnSelectTribute(BinaryReader packet)
@@ -2751,6 +2719,8 @@ namespace WindBot.Game
             if (card != null)
                 _duel.SummoningCards.Add(card);
             _duel.LastSummonPlayer = currentControler;
+            if (_ai.EffectPlans?.Materials != null)
+                _ai.EffectPlans.SkipSelection();
             _ai.Summons?.Announced(BotActionKind.SpecialSummon, card, code);
             _ai.OnSpSummoning();
         }

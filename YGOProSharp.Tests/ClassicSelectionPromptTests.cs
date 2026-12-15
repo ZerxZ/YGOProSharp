@@ -5,11 +5,28 @@ namespace YGOProSharp.Tests;
 
 public sealed class ClassicSelectionPromptTests
 {
+    [Fact]
+    public void SumUsesClassicSingleValueFlagAndMinimalOvershootBounds()
+    {
+        Assert.Equal(new SelectSumCandidate(1, 70000), SelectSumCandidate.FromPackedOpParam(1, 0x80000000U | 70000U));
+        Assert.True(SelectSumSolver.MatchesTarget([new(1, 1, 8), new(2, 2)], 5, SelectSumMode.MinimalOvershoot));
+        Assert.False(SelectSumSolver.MatchesTarget([new(1, 5), new(2, 1)], 5, SelectSumMode.MinimalOvershoot));
+        Assert.False(SelectSumSolver.MatchesTarget([new(1, 1, 2), new(2, 2)], 5, SelectSumMode.MinimalOvershoot));
+    }
+
     private static byte[] Packet(GameMessage kind)
     {
         using var duel = new EgoDuel(new EgoDuelOptions { Profile = EgoApiProfile.Classic });
         var own = duel.AddCard(1001, 0, 0, CardLocation.Hand, 0, CardPosition.FaceDownDefence);
         var hidden = duel.AddCard(1002, 1, 1, CardLocation.MonsterZone, 0, CardPosition.FaceDownDefence);
+        if (kind == GameMessage.SelectSum)
+        {
+            // 必选值可为 3 或 4，第一项过大，第二项是带 31 位单值标记的 4。
+            return [(byte)kind, 0, 0, 8, 0, 0, 0, 1, 1, 1,
+                0xeb, 3, 0, 0, 0, (byte)CardLocation.MonsterZone, 0, 3, 0, 4, 0, 2,
+                0xe9, 3, 0, 0, 0, (byte)CardLocation.Hand, 0, 9, 0, 0, 0,
+                0xea, 3, 0, 0, 1, (byte)CardLocation.MonsterZone, 0, 4, 0, 0, 0x80];
+        }
         if (kind == GameMessage.SelectChain)
         {
             var first = duel.CreateEffect(own);
@@ -31,6 +48,7 @@ public sealed class ClassicSelectionPromptTests
     [InlineData(GameMessage.SelectChain)]
     [InlineData(GameMessage.SelectCard)]
     [InlineData(GameMessage.SelectUnselect)]
+    [InlineData(GameMessage.SelectSum)]
     public void ReadsExactlyOneBodyAndRejectsAllTruncatedPrefixes(GameMessage kind)
     {
         byte[] raw = Packet(kind);
@@ -38,9 +56,12 @@ public sealed class ClassicSelectionPromptTests
         for (int length = 1; length < raw.Length; ++length)
         {
             using var partial = new BinaryReader(new MemoryStream(raw, 1, length - 1));
-            Assert.False(kind == GameMessage.SelectChain
-                ? ClassicChainPrompt.TryRead(partial, out _)
-                : ClassicCardPrompt.TryRead(partial, kind == GameMessage.SelectUnselect, out _));
+            Assert.False(kind switch
+            {
+                GameMessage.SelectChain => ClassicChainPrompt.TryRead(partial, out _),
+                GameMessage.SelectSum => ClassicSumPrompt.TryRead(partial, out _),
+                _ => ClassicCardPrompt.TryRead(partial, kind == GameMessage.SelectUnselect, out _)
+            });
         }
 
         using var reader = new BinaryReader(new MemoryStream([.. raw[1..], 0xab]));
@@ -51,6 +72,13 @@ public sealed class ClassicSelectionPromptTests
             Assert.Equal(5, chain.Hint1 | chain.Hint2);
             Assert.Equal(456, chain.Effects[1].Description);
             Assert.True(chain.Effects[1].Forced);
+        }
+        else if (kind == GameMessage.SelectSum)
+        {
+            Assert.True(ClassicSumPrompt.TryRead(reader, out var sum));
+            Assert.Equal(new SelectSumCandidate(1003, 3, 4), Assert.Single(sum.Mandatory).Values);
+            Assert.Equal(new SelectSumCandidate(1002, 4), sum.Cards[1].Values);
+            Assert.Throws<ArgumentException>(() => sum.EncodeResponse([1, 1]));
         }
         else
         {
@@ -68,6 +96,7 @@ public sealed class ClassicSelectionPromptTests
     [InlineData(GameMessage.SelectChain)]
     [InlineData(GameMessage.SelectCard)]
     [InlineData(GameMessage.SelectUnselect)]
+    [InlineData(GameMessage.SelectSum)]
     public void RoomMasksHiddenEntriesWithoutChangingWireIndices(GameMessage kind)
     {
         var (client, server) = InMemoryNetworkTransport.CreatePair(connected: true);
@@ -94,14 +123,20 @@ public sealed class ClassicSelectionPromptTests
         server.DataReceived += data => { if (data[0] == (byte)CtosMessage.Response) responses.Add(data[1..]); };
         server.BeginReceive();
         Assert.True(session.SubmitAction(1, expectedPromptId: prompt.PromptId).Success);
-        Assert.Equal(kind == GameMessage.SelectChain ? new byte[] { 1, 0, 0, 0 } : new byte[] { 1, 1 },
-            Assert.Single(responses));
+        byte[] expected = kind switch
+        {
+            GameMessage.SelectChain => [1, 0, 0, 0],
+            GameMessage.SelectSum => [2, 0, 1],
+            _ => [1, 1]
+        };
+        Assert.Equal(expected, Assert.Single(responses));
     }
 
     [Theory]
     [InlineData(GameMessage.SelectChain)]
     [InlineData(GameMessage.SelectCard)]
     [InlineData(GameMessage.SelectUnselect)]
+    [InlineData(GameMessage.SelectSum)]
     public void DamagedPromptInvalidatesPreviouslySubmittedResponse(GameMessage kind)
     {
         var (client, server) = InMemoryNetworkTransport.CreatePair(connected: true);

@@ -14,10 +14,15 @@ internal sealed class SummonTracker(Duel duel)
     private Stage _stage;
     private int _slot;
 
+    internal BotMaterialPlan Materials { get; private set; }
+
     internal void Propose(BotSummonPlan plan, ClientCard card)
     {
         Reset();
-        if (plan.Trigger == null || card?.Id != plan.Code || card.Controller != 0 || card.Location != plan.From)
+        if (card?.Id != plan.Code || card.Controller != 0 || card.Location != plan.From)
+            return;
+        Materials = plan.Materials;
+        if (plan.Trigger == null)
             return;
         _plan = plan;
         _card = card;
@@ -33,12 +38,14 @@ internal sealed class SummonTracker(Duel duel)
             Reset();
             return;
         }
+        Materials = null;
         _slot = card.Sequence;
         _stage = Stage.Moved;
     }
 
     internal void Announced(BotActionKind kind, ClientCard card, int code)
     {
+        Materials = null;
         if (_plan == null)
             return;
         if (_stage != Stage.Moved || kind != _plan.Kind || code != _plan.Code || !ReferenceEquals(card, _card))
@@ -86,8 +93,11 @@ internal sealed class SummonTracker(Duel duel)
         _card.Id == _plan.Code && _card.IsFaceup() && _card.Controller == 0
         && ReferenceEquals(_card, duel.GetCard(0, CardLocation.MonsterZone, _slot));
 
+    internal void StopSelecting() => Materials = null;
+
     internal void Reset()
     {
+        Materials = null;
         _stage = Stage.Pending;
         _plan = null;
         _card = null;

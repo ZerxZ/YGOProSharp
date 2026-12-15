@@ -118,6 +118,29 @@ internal sealed class SkillDecisions
         return answer;
     }
 
+    internal void SkipSelection()
+    {
+        Summons.StopSelecting();
+        EffectPlans.SkipSelection();
+    }
+
+    internal ImmutableArray<int>? SelectSum(ClassicSumPrompt prompt, int hint)
+    {
+        var plan = Summons.Materials;
+        SkipSelection();
+        if (plan == null || plan.Hint != hint || !prompt.Exact)
+            return null;
+        return plan.PickSum(prompt.Target, prompt.Min, prompt.Max,
+            [.. prompt.Mandatory.Select(Project)], [.. prompt.Cards.Select(Project)]);
+
+        BotSumMaterial Project(ClassicSumCard entry)
+        {
+            var action = _view.SelectCard(new(entry.Code, entry.Controller, entry.Location, entry.Sequence, 0));
+            var values = entry.Values;
+            return new(action, values.Value1, values.Value2);
+        }
+    }
+
     internal ImmutableArray<int>? SelectCards(ClassicCardPrompt prompt, int hint, bool stepwise)
     {
         var context = new BotCardSelection(hint, prompt.Min, prompt.Max, prompt.Cancelable,
@@ -125,7 +148,16 @@ internal sealed class SkillDecisions
         // 牌堆检索只展示询问明示的候选。按卡号排序，响应时再恢复原包索引。
         var actions = prompt.Cards.Select(_view.SelectCard).ToArray();
         var board = _view.Observe(selection: context);
-        if (EffectPlans.Pick(board, actions) is { } planned)
+        if ((EffectPlans.Materials ?? Summons.Materials) is { } plan)
+        {
+            // 有些脚本每轮只问一张。下轮仍须重新核对提示、已选组和合法候选。
+            var picks = plan.Pick(context, actions, [.. prompt.Selected.Select(_view.SelectCard)]);
+            if (picks is not { IsEmpty: false })
+                SkipSelection();
+            if (picks.HasValue)
+                return picks;
+        }
+        else if (EffectPlans.Pick(board, actions) is { } planned)
             return planned;
         int[] order = Enumerable.Range(0, actions.Length)
             .OrderBy(i => actions[i].Location == CardLocation.Deck ? actions[i].CardCode ?? 0 : 0).ToArray();

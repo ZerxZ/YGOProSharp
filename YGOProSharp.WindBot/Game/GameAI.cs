@@ -429,15 +429,29 @@ namespace WindBot.Game
         internal int? SelectChainWithSkills(ClassicChainPrompt prompt) =>
             IsTag ? null : _skills?.SelectChain(prompt);
 
+        internal void SkipSelection() => _skills?.SkipSelection();
+
+        internal ImmutableArray<int>? SelectSumWithSkills(ClassicSumPrompt prompt, int hint)
+        {
+            if (_skills == null || IsTag)
+                return null;
+            if (HaveSelectedCards())
+            {
+                _skills.SkipSelection();
+                return null;
+            }
+            return _skills.SelectSum(prompt, hint);
+        }
+
         internal ImmutableArray<int>? SelectWithSkills(ClassicCardPrompt prompt, int hint, bool stepwise)
         {
             if (_skills == null || IsTag)
                 return null;
             if (HaveSelectedCards()
                 || hint == HintMsg.AttackTarget && _pendingAttacker != null
-                || hint == HintMsg.SpSummon && _selectingPendulumSummon)
+                || hint == HintMsg.SpSummon && _selectingPendulumSummon && Summons.Materials == null)
             {
-                EffectPlans.SkipSelection();
+                _skills.SkipSelection();
                 return null;
             }
             return _skills.SelectCards(prompt, hint, stepwise);
@@ -680,7 +694,10 @@ namespace WindBot.Game
             _selectingPendulumSummon = false;
             CheckSurrender();
             if (!IsTag && _skills?.Select(main) is { } choice)
+            {
+                _selectingPendulumSummon = Summons.Materials?.Kind == BotMaterialKind.Pendulum;
                 return choice;
+            }
             foreach (CardExecutor exec in Executor.Executors)
             {
             	if (exec.Type == ExecutorType.GoToEndPhase && main.CanEndPhase && exec.Func()) // check if should enter end phase directly
@@ -1054,19 +1071,8 @@ namespace WindBot.Game
             return new List<ClientCard>();
         }
 
-        private bool CanReachSum(IList<ClientCard> cards, int index, long currentSum, int min, int max)
-        {
-            if (currentSum > max)
-                return false;
-            if (index == cards.Count)
-                return currentSum >= min && currentSum <= max;
-
-            ClientCard card = cards[index];
-            if (CanReachSum(cards, index + 1, currentSum + card.OpParam1, min, max))
-                return true;
-            return card.OpParam2 > 0 && card.OpParam2 != card.OpParam1
-                && CanReachSum(cards, index + 1, currentSum + card.OpParam2, min, max);
-        }
+        private static SelectSumCandidate Contribution(ClientCard card) =>
+            new(card.Id, card.OpParam1, card.OpParam2);
 
         public bool IsValidSumSelection(IList<ClientCard> selected, IList<ClientCard> cards,
             IList<ClientCard> mandatoryCards, int sum, int min, int max, bool exactEqual)
@@ -1078,142 +1084,22 @@ namespace WindBot.Game
             if (exactEqual && (selected.Count < min || selected.Count > max))
                 return false;
 
-            IList<ClientCard> allSelected = mandatoryCards.Concat(selected).ToList();
-            if (exactEqual)
-                return CanReachSum(allSelected, 0, 0, sum, sum);
-
-            // OCGCore's greater-than mode accepts only a minimal set: its maximum
-            // possible sum reaches the target, but removing the smallest minimum
-            // contribution would no longer reach it.
-            if (allSelected.Count == 0)
-                return sum <= 0;
-
-            long minimumSum = 0;
-            long maximumSum = 0;
-            int smallestMinimum = int.MaxValue;
-            foreach (ClientCard card in allSelected)
-            {
-                int minimum = card.OpParam2 > 0 ? System.Math.Min(card.OpParam1, card.OpParam2) : card.OpParam1;
-                int maximum = System.Math.Max(card.OpParam1, card.OpParam2);
-                minimumSum += minimum;
-                maximumSum += maximum;
-                smallestMinimum = System.Math.Min(smallestMinimum, minimum);
-            }
-            return IsValidGreaterSum(minimumSum, maximumSum, smallestMinimum, sum);
+            var allSelected = mandatoryCards.Concat(selected).Select(Contribution).ToArray();
+            if (allSelected.Length > 63)
+                return false;
+            var mode = exactEqual ? SelectSumMode.Exact : SelectSumMode.MinimalOvershoot;
+            return SelectSumSolver.MatchesTarget(allSelected, sum, mode);
         }
 
         public IList<ClientCard> FindSumSelection(IList<ClientCard> cards, IList<ClientCard> mandatoryCards,
             int sum, int min, int max, bool exactEqual)
         {
-            if (!exactEqual)
-            {
-                long minimumSum = 0;
-                long maximumSum = 0;
-                int smallestMinimum = int.MaxValue;
-                foreach (ClientCard card in mandatoryCards)
-                {
-                    int minimum = card.OpParam2 > 0 ? System.Math.Min(card.OpParam1, card.OpParam2) : card.OpParam1;
-                    minimumSum += minimum;
-                    maximumSum += System.Math.Max(card.OpParam1, card.OpParam2);
-                    smallestMinimum = System.Math.Min(smallestMinimum, minimum);
-                }
-
-                IList<ClientCard> result = new List<ClientCard>();
-                long[] remainingMaximums = new long[cards.Count + 1];
-                for (int i = cards.Count - 1; i >= 0; --i)
-                {
-                    remainingMaximums[i] = remainingMaximums[i + 1]
-                        + System.Math.Max(cards[i].OpParam1, cards[i].OpParam2);
-                }
-                return TrySelectGreaterSum(cards, remainingMaximums, sum, 0, minimumSum, maximumSum,
-                    smallestMinimum, mandatoryCards.Count, result) ? result : null;
-            }
-
-            HashSet<long> mandatorySums = new HashSet<long> { 0 };
-            foreach (ClientCard card in mandatoryCards)
-            {
-                HashSet<long> nextSums = new HashSet<long>();
-                foreach (long current in mandatorySums)
-                {
-                    if (current + card.OpParam1 <= sum)
-                        nextSums.Add(current + card.OpParam1);
-                    if (card.OpParam2 > 0 && card.OpParam2 != card.OpParam1 && current + card.OpParam2 <= sum)
-                        nextSums.Add(current + card.OpParam2);
-                }
-                mandatorySums = nextSums;
-            }
-
-            HashSet<long> optionalSums = new HashSet<long>(mandatorySums.Select(value => (long)sum - value));
-            long maximumOptionalSum = optionalSums.Count > 0 ? optionalSums.Max() : -1;
-            int maximumCount = System.Math.Min(max, cards.Count);
-            for (int count = min; count <= maximumCount; ++count)
-            {
-                IList<ClientCard> result = new List<ClientCard>();
-                var failed = new HashSet<System.Tuple<int, int, long>>();
-                if (TrySelectCardsBySum(cards, optionalSums, maximumOptionalSum, 0, count, 0, result, failed))
-                    return result;
-            }
-            return null;
-        }
-
-        private bool TrySelectCardsBySum(IList<ClientCard> cards, ISet<long> targetSums, long maximumTarget,
-            int index, int remainingCount, long currentSum, IList<ClientCard> result,
-            ISet<System.Tuple<int, int, long>> failed)
-        {
-            if (remainingCount == 0)
-                return targetSums.Contains(currentSum);
-            if (currentSum > maximumTarget || cards.Count - index < remainingCount)
-                return false;
-
-            var state = System.Tuple.Create(index, remainingCount, currentSum);
-            if (failed.Contains(state))
-                return false;
-
-            ClientCard card = cards[index];
-            result.Add(card);
-            if (card.OpParam2 > 0 && card.OpParam2 != card.OpParam1
-                && TrySelectCardsBySum(cards, targetSums, maximumTarget, index + 1, remainingCount - 1,
-                    currentSum + card.OpParam2, result, failed))
-                return true;
-            if (TrySelectCardsBySum(cards, targetSums, maximumTarget, index + 1, remainingCount - 1,
-                currentSum + card.OpParam1, result, failed))
-                return true;
-            result.RemoveAt(result.Count - 1);
-
-            if (TrySelectCardsBySum(cards, targetSums, maximumTarget, index + 1, remainingCount, currentSum, result, failed))
-                return true;
-
-            failed.Add(state);
-            return false;
-        }
-
-        private bool TrySelectGreaterSum(IList<ClientCard> cards, IList<long> remainingMaximums,
-            int sum, int index, long minimumSum, long maximumSum, int smallestMinimum,
-            int selectedCount, IList<ClientCard> result)
-        {
-            if (selectedCount > 0 && IsValidGreaterSum(minimumSum, maximumSum, smallestMinimum, sum))
-                return true;
-            if (selectedCount > 0 && minimumSum - smallestMinimum >= sum)
-                return false;
-            if (index >= cards.Count || maximumSum + remainingMaximums[index] < sum)
-                return false;
-
-            ClientCard card = cards[index];
-            int minimum = card.OpParam2 > 0 ? System.Math.Min(card.OpParam1, card.OpParam2) : card.OpParam1;
-            result.Add(card);
-            if (TrySelectGreaterSum(cards, remainingMaximums, sum, index + 1, minimumSum + minimum,
-                maximumSum + System.Math.Max(card.OpParam1, card.OpParam2),
-                System.Math.Min(smallestMinimum, minimum), selectedCount + 1, result))
-                return true;
-            result.RemoveAt(result.Count - 1);
-
-            return TrySelectGreaterSum(cards, remainingMaximums, sum, index + 1, minimumSum, maximumSum,
-                smallestMinimum, selectedCount, result);
-        }
-
-        private bool IsValidGreaterSum(long minimumSum, long maximumSum, int smallestMinimum, int sum)
-        {
-            return maximumSum >= sum && minimumSum - smallestMinimum < sum;
+            SelectSumCandidate[] required = [.. mandatoryCards.Select(Contribution)];
+            SelectSumCandidate[] optional = [.. cards.Select(Contribution)];
+            var indices = exactEqual
+                ? MaterialSumSolver.Find(required, optional, sum, min, max, min)
+                : MaterialSumSolver.FindMinimalOvershoot(required, optional, sum);
+            return indices?.Select(i => cards[i]).ToList();
         }
 
         /// <summary>
@@ -1221,7 +1107,7 @@ namespace WindBot.Game
         /// </summary>
         /// <param name="cards">List of available cards.</param>
         /// <param name="min">Minimum tribute value.</param>
-        /// <param name="max">Maximum tribute value.</param>
+        /// <param name="max">Maximum number of cards to tribute.</param>
         /// <param name="hint">The hint message of the select.</param>
         /// <param name="cancelable">True if you can return an empty list.</param>
         /// <returns>A new list containing the tributed cards.</returns>
@@ -1250,26 +1136,15 @@ namespace WindBot.Game
 
         public bool IsValidTributeSelection(IList<ClientCard> selected, int min, int max)
         {
-            return selected != null && selected.All(card => card != null)
-                && CanReachSum(selected, 0, 0, min, max);
+            return selected != null && selected.Count <= max && selected.All(card => card != null)
+                && selected.Sum(card => (long)Math.Max(card.OpParam1, card.OpParam2)) >= min;
         }
 
         public IList<ClientCard> FindTributeSelection(IList<ClientCard> cards, int min, int max, bool preferMaximumCount = false)
         {
-            ISet<long> targetSums = new HashSet<long>();
-            for (int value = min; value <= max; ++value)
-                targetSums.Add(value);
-
-            int maximumCount = System.Math.Min(max, cards.Count);
-            for (int offset = 0; offset <= maximumCount; ++offset)
-            {
-                int count = preferMaximumCount ? maximumCount - offset : offset;
-                IList<ClientCard> selected = new List<ClientCard>();
-                ISet<System.Tuple<int, int, long>> failed = new HashSet<System.Tuple<int, int, long>>();
-                if (TrySelectCardsBySum(cards, targetSums, max, 0, count, 0, selected, failed))
-                    return selected;
-            }
-            return null;
+            var indices = MaterialSumSolver.Find([], [.. cards.Select(Contribution)], min,
+                0, max, preferMaximumCount ? max : 0, atLeast: true);
+            return indices?.Select(i => cards[i]).ToList();
         }
 
         /// <summary>

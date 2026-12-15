@@ -5,8 +5,14 @@ namespace YGOProSharp.Core;
 /// </summary>
 public readonly record struct SelectSumCandidate(int Id, int Value1, int Value2 = 0)
 {
+    public int MinimumValue() => Value1 > 0 && Value2 > 0 ? Math.Min(Value1, Value2) : MaximumValue();
+    public int MaximumValue() => Math.Max(Value1, Value2);
+
     public static SelectSumCandidate FromPackedOpParam(int id, uint opParam)
     {
+        // Classic 最高位表示这是一个 31 位单值，而非高低各一个可选值。
+        if ((opParam & 0x80000000U) != 0)
+            return new SelectSumCandidate(id, (int)(opParam & 0x7fffffffU));
         int v1 = (int)(opParam & 0xFFFFU);
         int v2 = (int)((opParam >> 16) & 0xFFFFU);
         return new SelectSumCandidate(id, v1, v2);
@@ -17,7 +23,7 @@ public enum SelectSumMode
 {
     /// <summary>总和必须精确等于目标值（例如同调召唤星数求和）。</summary>
     Exact = 0,
-    /// <summary>最小超额模式：总和大于等于目标值，且移除任意一张已选卡后总和严格小于目标值（例如仪式召唤）。</summary>
+    /// <summary>Classic 至少模式：最大贡献达到目标，最小贡献之和扣掉最小项后不足目标。</summary>
     MinimalOvershoot = 1
 }
 
@@ -95,7 +101,7 @@ public static class SelectSumSolver
 
         return mode == SelectSumMode.Exact
             ? CanHitExactSum(cards, 0, targetSum, new Dictionary<(int, int), bool>())
-            : CanHitMinimalOvershoot(cards, 0, 0, int.MaxValue, targetSum, new Dictionary<(int, int, int), bool>());
+            : CanHitMinimalOvershoot(cards, targetSum);
     }
 
     private static bool CanComplete(
@@ -113,9 +119,9 @@ public static class SelectSumSolver
             return false;
 
         // 对固定部分计算最小可能和做快速剪枝
-        int minFixedSum = 0;
+        long minFixedSum = 0;
         for (int i = 0; i < chosen.Count; i++)
-            minFixedSum += MinPositive(chosen[i]);
+            minFixedSum += chosen[i].MinimumValue();
 
         if (mode == SelectSumMode.Exact && minFixedSum >= targetSum)
             return false;
@@ -132,7 +138,7 @@ public static class SelectSumSolver
         int maxOptional,
         int targetSum,
         SelectSumMode mode,
-        int minChosenSum)
+        long minChosenSum)
     {
         if (optionalPicked >= minOptional && MatchesTarget(chosen, targetSum, mode))
             return true;
@@ -148,7 +154,7 @@ public static class SelectSumSolver
         for (int i = startIndex; i < pool.Count; i++)
         {
             SelectSumCandidate next = pool[i];
-            int nextMin = MinPositive(next);
+            int nextMin = next.MinimumValue();
             if (mode == SelectSumMode.Exact && minChosenSum + nextMin > targetSum)
                 continue;
 
@@ -180,40 +186,20 @@ public static class SelectSumSolver
         return ok;
     }
 
-    private static bool CanHitMinimalOvershoot(
-        IReadOnlyList<SelectSumCandidate> cards,
-        int index,
-        int sum,
-        int minPickedValue,
-        int targetSum,
-        Dictionary<(int, int, int), bool> memo)
+    private static bool CanHitMinimalOvershoot(IReadOnlyList<SelectSumCandidate> cards, int targetSum)
     {
-        if (index == cards.Count)
-            return sum >= targetSum && minPickedValue != int.MaxValue && (sum - minPickedValue) < targetSum;
-
-        // 若当前和减去当前最小值就已经 >= targetSum，后续再加正数只会更大，直接剪枝
-        if (minPickedValue != int.MaxValue && sum - minPickedValue >= targetSum)
-            return false;
-
-        (int, int, int) key = (index, sum, minPickedValue);
-        if (memo.TryGetValue(key, out bool cached))
-            return cached;
-
-        SelectSumCandidate c = cards[index];
-        bool ok = false;
-        if (c.Value1 > 0)
-            ok = CanHitMinimalOvershoot(cards, index + 1, sum + c.Value1, Math.Min(minPickedValue, c.Value1), targetSum, memo);
-        if (!ok && c.Value2 > 0 && c.Value2 != c.Value1)
-            ok = CanHitMinimalOvershoot(cards, index + 1, sum + c.Value2, Math.Min(minPickedValue, c.Value2), targetSum, memo);
-
-        memo[key] = ok;
-        return ok;
-    }
-
-    private static int MinPositive(SelectSumCandidate c)
-    {
-        if (c.Value1 > 0 && c.Value2 > 0)
-            return Math.Min(c.Value1, c.Value2);
-        return Math.Max(c.Value1, c.Value2);
+        long lower = 0;
+        long upper = 0;
+        int smallest = int.MaxValue;
+        foreach (var card in cards)
+        {
+            int value = card.MinimumValue();
+            if (value <= 0)
+                return false;
+            lower += value;
+            upper += card.MaximumValue();
+            smallest = Math.Min(smallest, value);
+        }
+        return upper >= targetSum && lower - smallest < targetSum;
     }
 }

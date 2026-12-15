@@ -144,6 +144,7 @@ public sealed class EgoOcgSynchroTests
         Assert.IsType<EgoIdlePrompt>(duel.CurrentPrompt);
         Assert.True(duel.LuaBridge.DuelSynchroSummon(0, sc, tuner));
         var select = Assert.IsType<EgoCardSelectPrompt>(duel.CurrentPrompt);
+        Assert.Contains(duel.PendingEvents, ev => ev is EgoHintEvent { HintType: 3, Player: 0, Data: 512 });
         Assert.Equal(new[] { skipped, chosen }, select.Candidates);
         Assert.Empty(duel.Players[0].Grave);
         duel.SetResponse(new byte[] { 1, 1 });

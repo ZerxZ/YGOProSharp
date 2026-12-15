@@ -59,7 +59,7 @@ NativeApi.* -> Abstractions + 对应的 Native.* 运行库
 
 AgentBridge 在允许洗手牌时追加 `shuffle_hand`，已有选项顺序保留。洗手牌可用时，原先看起来只有一个动作的询问可能需要显式选择。主阶段询问被截断或没有任何命令时，两个客户端都放弃作答，AgentBridge 还会作废旧询问。主阶段和战斗阶段的发动选项将卡号最高位与卡号分开。EDO 和 KCG 现代帧仍有各自的编码。
 
-[ClassicChainPrompt](../YGOProSharp.Core/ClassicChainPrompt.cs) 和 [ClassicCardPrompt](../YGOProSharp.Core/ClassicCardPrompt.cs) 统一读取连锁、普通选卡、解放和逐步选卡。Server 直接读取候选并遮蔽暗牌，WindBot 和 AgentBridge 在完整解码后再使用候选。两组逐步选卡保留加入与撤回的原始索引。覆盖截断、相邻消息与玩家视角的测试见 [ClassicSelectionPromptTests](../YGOProSharp.Tests/ClassicSelectionPromptTests.cs)。
+[ClassicChainPrompt](../YGOProSharp.Core/ClassicChainPrompt.cs) 和 [ClassicCardPrompt](../YGOProSharp.Core/ClassicCardPrompt.cs) 统一读取连锁、普通选卡、解放和逐步选卡。Server 直接读取候选并遮蔽暗牌，WindBot 和 AgentBridge 在完整解码后再使用候选。两组逐步选卡保留加入与撤回的原始索引。[ClassicSumPrompt](../YGOProSharp.Core/ClassicSumPrompt.cs) 分开解码必选与可选素材，保留双值和带最高位标记的 31 位单值。服务端对两组逐项遮蔽暗牌，客户端响应保留必选占位和可选组原始下标。覆盖截断、相邻消息与玩家视角的测试见 [ClassicSelectionPromptTests](../YGOProSharp.Tests/ClassicSelectionPromptTests.cs)。
 
 [BotEvaluation](../YGOProSharp.WindBot/Decisions/BotEvaluation.cs) 只计算可见资源与战斗数值。[BotSearchPlan](../YGOProSharp.WindBot/Planning/BotSearchPlan.cs) 保留单卡检索入口，和 [BotEffectPlan](../YGOProSharp.WindBot/Planning/BotEffectPlan.cs) 共用发动检查与候选选择。[BotSelectionSize](../YGOProSharp.WindBot/Planning/BotSelectionSize.cs) 匹配固定张数或计算计划范围与当前询问的交集。[BotDiscardRequirements](../YGOProSharp.WindBot/Planning/BotDiscardRequirements.cs) 结合已有墓地与弃牌候选，按优先级同时满足取对象与苏生的数量约束。策略只持有配置，预览只返回建议。示例见 [YubelStrategy](../YGOProSharp.WindBot/Strategies/YubelStrategy.cs)。
 
@@ -69,15 +69,17 @@ AgentBridge 在允许洗手牌时追加 `shuffle_hand`，已有选项顺序保�
 
 [BotSummonPlan](../YGOProSharp.WindBot/Planning/BotSummonPlan.cs) 描述通常召唤或规则特殊召唤及其诱发效果。[SummonTracker](../YGOProSharp.WindBot/Adapters/SummonTracker.cs) 在客户端内跟踪同一张卡从移动、宣言到召唤成功的过程。选发询问由当前候选重新评分，直接入链的必发效果只准备选卡，两条路径都由 `EffectPlanTracker` 校验实际连锁环。[BotInterruptionRisk](../YGOProSharp.WindBot/Planning/BotInterruptionRisk.cs) 只对公开信号扣分，未启用时维持原分数。见[召唤回放](../YGOProSharp.Tests/WindBotSummonTriggerTests.cs)和[评分与视角测试](../YGOProSharp.Tests/WindBotSummonPlanTests.cs)。
 
+[BotMaterialPlan](../YGOProSharp.WindBot/Planning/BotMaterialPlan.cs) 处理融合、同调、超量、连接素材和灵摆召唤候选。规则召唤与融合效果分别由召唤记录和当前连锁环限定作用范围。每次询问重新核对提示、己方候选与已选组，保留原执行器的预选。[MaterialSumSolver](../YGOProSharp.WindBot/Planning/MaterialSumSolver.cs) 按张数偏好和候选顺序求解精确和，最多搜索 131072 个状态，超出预算时放弃本次求解。引擎负责提供合法候选与最终裁定。见[选材回放](../YGOProSharp.Tests/WindBotMaterialPromptTests.cs)。
+
 ### 后续工作顺序
 
 WindBot 已先行接入单机所需的服务实例隔离、只读局面、主阶段、战斗阶段、连锁和选卡评分。调用者可显式启用 C#、Lua 或 ERS 战术，默认沿用原卡组策略。以下是剩余工作，先记录旧行为，再替换一个职责。
 
 | 顺序 | 修改范围 | 第一项交付与验收 |
 |---|---|---|
-| 1. 补齐询问与回放 | Core、Server、WindBot、AgentBridge | 迁移战斗阶段、选和和位置询问。通过 [WindBotDirectClient](../YGOProSharp.WindBot/WindBotDirectClient.cs) 重放固定的席位收包，比较响应字节、重试和游标。覆盖重复效果、缺卡、强制选择、取消、截断和相邻消息。 |
+| 1. 补齐询问与回放 | Core、Server、WindBot、AgentBridge | 迁移战斗阶段和位置询问。通过 [WindBotDirectClient](../YGOProSharp.WindBot/WindBotDirectClient.cs) 重放固定的席位收包，比较响应字节、重试和游标。覆盖重复效果、缺卡、强制选择、取消、截断和相邻消息。 |
 | 2. 隔离决策副作用 | WindBot | 用现有 `StrategyPreview` 回放连续检索与多段连锁，验证战术未消耗对局随机数或改变台词。已有测试覆盖原执行器调用次数、预选队列、协议响应与 Tag 隔离。 |
-| 3. 接入可复用战术与顾问 | WindBot、Cli、Mcp | 在单只召唤与诱发衔接的基础上补齐多只同时登场与素材选择。分别测试开关关闭、建议过期、断线、重复、跨房间和 2v2 权限。详见下节。 |
+| 3. 接入可复用战术与顾问 | WindBot、Cli、Mcp | 继续处理多只同时登场后的诱发顺序、跨步骤资源分配与战斗选择。分别测试开关关闭、建议过期、断线、重复、跨房间和 2v2 权限。详见下节。 |
 | 4. 分离房间和对局 | [Game](../YGOProSharp.Server/Core/Game.cs)、GameAnalyser | 先提取座位与阵营映射，再提取等待响应、超时和结算。房间独占座位，对局独占当前询问。用换先后手、换边、Tag 轮换、旁观、断线、投降和 Replay 验证。 |
 | 5. 收敛托管引擎规则 | EgoOcg | 以一次召唤为起点，拆分合法性、选择、区域变更和事件投影。Lua 与宿主走同一规则入口。固定卡库、脚本、种子和响应，逐步对照原生内核的候选、区域、LP 与事件。按 Classic、EDO、KCG 分开记录差异。 |
 | 6. 拆分资源与控制面 | Core、Web、Mcp、Persistence、Cli、web | 从 [DIY 包管理](../YGOProSharp.Core/DiyPackageManager.cs) 分出归档检查、工作副本编辑与发布。Web 和 MCP 复用一套操作，入口保留独立授权。验证失败发布保留旧资源、并发重载、权限和脱敏，再按功能拆前端编辑界面和 CLI 装配。 |

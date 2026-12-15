@@ -22,6 +22,7 @@ public sealed class BotEffectStep
     internal BotSelectionSize Size { get; }
     public bool DistinctCodes { get; }
     public int? OptionalDescription { get; }
+    public BotMaterialPlan Materials { get; private init; }
     private readonly BotDiscardRequirements _requirements;
 
     private BotEffectStep(BotEffectTiming timing, CardLocation location, int hint, ImmutableArray<int> targets,
@@ -45,6 +46,8 @@ public sealed class BotEffectStep
     /// <summary>在计划与询问共同允许的范围内，尽量接近偏好张数。默认少付代价，多选目标。</summary>
     public BotEffectStep TakeBetween(int min, int max, int? preferred = null, bool distinctCodes = false)
     {
+        if (Materials != null)
+            throw new InvalidOperationException("融合目标固定一张，选材偏好请在素材计划中设置。");
         var size = new BotSelectionSize(min, max, preferred ?? (Timing == BotEffectTiming.Cost ? min : max));
         return new(Timing, Location, Hint, Targets, size, distinctCodes, OptionalDescription, _requirements);
     }
@@ -56,7 +59,7 @@ public sealed class BotEffectStep
             throw new InvalidOperationException("只有结算步骤可绑定是否询问。");
         if (description is 30 or 31)
             throw new ArgumentOutOfRangeException(nameof(description), "战斗回卷和直接攻击由战斗逻辑处理。");
-        return new(Timing, Location, Hint, Targets, Size, DistinctCodes, description, _requirements);
+        return new(Timing, Location, Hint, Targets, Size, DistinctCodes, description, _requirements) { Materials = Materials };
     }
 
     public static BotEffectStep Discard(params int[] codes) =>
@@ -67,6 +70,17 @@ public sealed class BotEffectStep
 
     public static BotEffectStep Search(params int[] codes) =>
         FromSearch(Priorities(codes));
+
+    /// <summary>融合魔法结算。指定目标时先从额外卡组选择一张，省略目标时直接等待融合素材询问。</summary>
+    public static BotEffectStep Fusion(BotMaterialPlan materials, params int[] monsters)
+    {
+        ArgumentNullException.ThrowIfNull(materials);
+        ArgumentNullException.ThrowIfNull(monsters);
+        if (materials.Kind != BotMaterialKind.Fusion)
+            throw new ArgumentException("需要融合素材计划。", nameof(materials));
+        return new(BotEffectTiming.Resolution, CardLocation.Extra, HintMsg.SpSummon,
+            monsters.Length == 0 ? [] : Priorities(monsters)) { Materials = materials };
+    }
 
     public static BotEffectStep Revive(params int[] codes) =>
         new(BotEffectTiming.Resolution, CardLocation.Grave, HintMsg.SpSummon, Priorities(codes));
@@ -91,6 +105,9 @@ public sealed class BotEffectStep
     // 发动前考虑可能送墓的代价。结算时再按当前局面检查，不把预期的弃牌当作已入墓。
     internal BotEffectStep PrepareSelection(BotObservation board, IReadOnlyList<int> costs = null)
     {
+        // 融合目标是否可出场取决于结算时的合法候选，不能从手牌或墓地推断。
+        if (Materials != null)
+            return this;
         int total = 0;
         var available = ImmutableArray.CreateBuilder<int>();
         foreach (int code in Targets)

@@ -66,6 +66,26 @@ public sealed class EgoOcgLuaChoiceTests
         Assert.Equal(7777, duel.Players[0].LifePoints);
     }
 
+    [Theory]
+    [InlineData("Duel.SelectXyzMaterial(tp,e:GetHandler(),nil,4,2,2)", 513)]
+    [InlineData("Duel.SelectFusionMaterial(tp,e:GetHandler())", 511)]
+    public void BuiltInMaterialChoiceEmitsSelectionHintBeforePrompt(string select, int hint)
+    {
+        using var duel = Setup($"assert(({select}):GetCount()==2)", EgoApiProfile.Classic);
+        duel.AddCard(155, 0, 0, CardLocation.MonsterZone, 1, CardPosition.FaceUpAttack);
+        duel.AddCard(156, 0, 0, CardLocation.MonsterZone, 2, CardPosition.FaceUpAttack);
+        var prompt = Activate<EgoCardSelectPrompt>(duel);
+        Assert.Equal(3, prompt.Candidates.Count);
+        var frames = duel.Messages.DrainFrames().ToArray();
+        int index = Array.FindIndex(frames, f => f.MessageType == GameMessage.SelectCard);
+        Assert.True(index > 0);
+        Assert.Equal(GameMessage.Hint, frames[index - 1].MessageType);
+        Assert.Equal(new byte[] { (byte)GameMessage.Hint, 3, 0, (byte)hint, (byte)(hint >> 8), 0, 0 },
+            frames[index - 1].RawMessage);
+        duel.SetResponse(new byte[] { 2, 1, 2 });
+        Finished(duel);
+    }
+
     private static EgoCard Scale(EgoDuel duel, int slot, uint value)
     {
         var card = duel.AddCard((uint)(2250 + slot), 0, 0, CardLocation.SpellZone, slot, CardPosition.FaceUpAttack);

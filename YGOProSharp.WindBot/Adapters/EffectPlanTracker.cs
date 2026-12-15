@@ -17,6 +17,7 @@ internal sealed class EffectPlanTracker
     private int? _monsterSlot;
     private int _link;
     private int _next;
+    private bool _fusionChosen;
 
     internal void Propose(BotEffectIntent intent, int? monsterSlot = null)
     {
@@ -131,6 +132,17 @@ internal sealed class EffectPlanTracker
             Reset();
     }
 
+    internal BotMaterialPlan Materials
+    {
+        get
+        {
+            if (_stage != Stage.Resolving)
+                return null;
+            var step = _intent.Steps[_next];
+            return _fusionChosen || step.Targets.IsEmpty ? step.Materials : null;
+        }
+    }
+
     internal ImmutableArray<int>? Pick(BotObservation board, ReadOnlySpan<BotAction> cards)
     {
         if (_intent == null || _stage == Stage.Waiting)
@@ -152,7 +164,9 @@ internal sealed class EffectPlanTracker
             Reset();
             return null;
         }
-        if (_continuation != null)
+        if (step.Materials != null)
+            _fusionChosen = true;
+        else if (_continuation != null)
         {
             _resultSource = step.Location;
             _pendingMoves = new List<int>(selected.Length);
@@ -176,6 +190,7 @@ internal sealed class EffectPlanTracker
         _continuation = null;
         _pendingMoves = null;
         _stage = Stage.Pending;
+        _fusionChosen = false;
         _placedSlot = null;
         _monsterSlot = null;
         _link = 0;

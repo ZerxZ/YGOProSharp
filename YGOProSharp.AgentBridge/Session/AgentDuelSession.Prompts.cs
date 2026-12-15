@@ -591,51 +591,42 @@ public sealed partial class AgentDuelSession
 
     private void ParseSelectSumLocked(BinaryReader packet, INamedCardRepository repo)
     {
-        bool exact = packet.ReadByte() == 0;
-        packet.ReadByte();
-        int targetSum = packet.ReadInt32();
-        int min = packet.ReadByte();
-        int max = packet.ReadByte();
-
-        int mustCount = packet.ReadByte();
-        int mustMinSum = 0;
-        List<(int Val1, int Val2)> mustVals = new(mustCount);
-        for (int i = 0; i < mustCount; i++)
-        {
-            packet.ReadInt32();
-            packet.ReadBytes(3);
-            uint op = packet.ReadUInt32();
-            int mv1 = (int)(op & 0xffff);
-            int mv2 = (int)((op >> 16) & 0xffff);
-            mustVals.Add((mv1, mv2));
-            mustMinSum += mv1;
-        }
-
-        int optCount = packet.ReadByte();
-        int minPick = min > 0 ? min : (mustCount > 0 ? 0 : 1);
-        int maxPick = max > 0 ? Math.Min(max, optCount) : Math.Max(1, optCount);
-        List<(int Code, string Name, int Val1, int Val2)> opts = new(optCount);
-        List<AgentLegalActionChoice> choices = new(optCount);
-        for (int i = 0; i < optCount; i++)
-        {
-            int code = packet.ReadInt32();
-            int con = GetLocalPlayer(packet.ReadByte());
-            CardLocation loc = (CardLocation)packet.ReadByte();
-            int seq = packet.ReadByte();
-            uint op = packet.ReadUInt32();
-            int v1 = (int)(op & 0xffff);
-            int v2 = (int)((op >> 16) & 0xffff);
-            string name = LookupCardName(repo, code);
-            string label = $"[{i}] {name} ({(con == 0 ? "我方" : "对方")}.{loc}[{seq}], 等级/数值={v1}{(v2 > 0 ? $"/{v2}" : "")})";
-            opts.Add((code, name, v1, v2));
-            choices.Add(new AgentLegalActionChoice(i, "sum_card", label, code, name));
-        }
-
         _selectHint = 0;
+        if (!ClassicSumPrompt.TryRead(packet, out var prompt) || prompt.Mandatory.Length > 63)
+        {
+            RejectPromptLocked("选和询问不完整或超出响应容量。");
+            return;
+        }
 
+        int minPick = prompt.Exact ? prompt.Min : 0;
+        int maxPick = Math.Min(63 - prompt.Mandatory.Length, prompt.Cards.Length);
+        if (prompt.Exact)
+            maxPick = Math.Min(prompt.Max, maxPick);
+        if (minPick > maxPick)
+        {
+            RejectPromptLocked("选和询问没有足够的可选素材。");
+            return;
+        }
+        var choices = new List<AgentLegalActionChoice>(prompt.Cards.Length);
+        for (int i = 0; i < prompt.Cards.Length; i++)
+        {
+            var card = prompt.Cards[i];
+            int con = GetLocalPlayer(card.Controller);
+            var values = card.Values;
+            string name = card.Code > 0 ? LookupCardName(repo, card.Code) : "未知卡";
+            string sequence = card.Location == CardLocation.Deck ? "" : $"[{card.Sequence}]";
+            string zone = $"{(con == 0 ? "我方" : "对方")}.{card.Location}{sequence}";
+            string amount = values.Value2 > 0 ? $"{values.Value1}/{values.Value2}" : values.Value1.ToString();
+            choices.Add(new(i, "sum_card", $"[{i}] {name} ({zone}, 数值={amount})",
+                card.Code > 0 ? card.Code : null, name));
+        }
+
+        string mandatory = string.Join(" + ", prompt.Mandatory.Select(c => c.Values)
+            .Select(v => v.Value2 > 0 ? $"({v.Value1}/{v.Value2})" : v.Value1.ToString()));
+        string required = mandatory.Length == 0 ? "" : $"，其中必选素材贡献 {mandatory}";
         SetPendingPromptLocked(
             "select_sum",
-            $"请选择卡片使等级/数值之和{(exact ? "等于" : "至少达到")} {Math.Max(0, targetSum - mustMinSum)}（请使用 cardIndices 数组提交下标）",
+            $"请选择卡片使总和{(prompt.Exact ? "等于" : "至少达到")} {prompt.Target}{required}（请使用 cardIndices 数组提交下标）",
             canCancel: false,
             minSelect: minPick,
             maxSelect: maxPick,
@@ -644,46 +635,19 @@ public sealed partial class AgentDuelSession
             (idx, multi) =>
             {
                 List<int> picked = ResolveSelectedIndices(idx, multi);
-                if (picked.Count < minPick || picked.Count > maxPick || picked.Any(x => x < 0 || x >= opts.Count) || picked.Distinct().Count() != picked.Count)
-                    return (false, $"请通过 cardIndices 数组提供 {minPick} ~ {maxPick} 个 0 ~ {opts.Count - 1} 的不重复下标。");
+                if (picked.Count < minPick || picked.Count > maxPick || picked.Any(i => (uint)i >= prompt.Cards.Length)
+                    || picked.Distinct().Count() != picked.Count)
+                    return (false, $"请提供 {minPick} ~ {maxPick} 个有效且不重复的候选下标。");
 
-                List<(int Val1, int Val2)> allSelected = new(mustVals.Count + picked.Count);
-                allSelected.AddRange(mustVals);
-                foreach (int pIdx in picked)
-                    allSelected.Add((opts[pIdx].Val1, opts[pIdx].Val2));
+                var values = prompt.Mandatory.Select(c => c.Values)
+                    .Concat(picked.Select(i => prompt.Cards[i].Values)).ToArray();
+                var mode = prompt.Exact ? SelectSumMode.Exact : SelectSumMode.MinimalOvershoot;
+                if (!SelectSumSolver.MatchesTarget(values, prompt.Target, mode))
+                    return (false, $"所选素材无法满足目标数值 {prompt.Target}，请重新选择。");
 
-                if (!MatchesTargetSum(allSelected, targetSum, exact))
-                {
-                    return (false, $"所选卡片数值组合无法满足{(exact ? "恰好等于" : "至少达到")}目标数值 {targetSum}，请重新调整 cardIndices。");
-                }
-
-                byte[] buf = new byte[1 + mustCount + picked.Count];
-                buf[0] = (byte)(mustCount + picked.Count);
-                for (int i = 0; i < mustCount; i++)
-                    buf[1 + i] = 0;
-                for (int i = 0; i < picked.Count; i++)
-                    buf[1 + mustCount + i] = (byte)picked[i];
-                SendResponseBytesLocked(buf);
-                return (true, $"同调/仪式凑星选择：{string.Join(", ", picked.Select(i => opts[i].Name))}");
+                SendResponseBytesLocked(prompt.EncodeResponse([.. picked]));
+                return (true, $"同调/仪式凑星选择：{string.Join(", ", picked.Select(i => choices[i].CardName))}");
             });
-    }
-
-    private static bool MatchesTargetSum(IReadOnlyList<(int Val1, int Val2)> items, int targetSum, bool exact)
-    {
-        HashSet<int> sums = [0];
-        foreach ((int v1, int v2) in items)
-        {
-            HashSet<int> next = new();
-            foreach (int prev in sums)
-            {
-                next.Add(prev + v1);
-                if (v2 > 0 && v2 != v1)
-                    next.Add(prev + v2);
-            }
-            sums = next;
-        }
-
-        return exact ? sums.Contains(targetSum) : sums.Any(s => s >= targetSum);
     }
 
     private void ParseSelectPlaceLocked(BinaryReader packet, string promptType)

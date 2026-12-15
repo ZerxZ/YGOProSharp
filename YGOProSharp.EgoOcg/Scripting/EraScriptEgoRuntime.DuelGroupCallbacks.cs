@@ -458,6 +458,8 @@ public sealed partial class EraScriptEgoRuntime
                 List<EgoCard> pool = [.. _duel.Players[player].EnumerateMonsters().Where(m => m.IsFaceUp && !m.IsType(CardType.Token) && !m.HasActiveEffect(EgoEffectCode.CannotBeXyzMaterial) && m.GetXyzLevel(xyzc, lv) != 0 && EvalFilter(ctx.Get(2), m, []))];
                 return ScheduleOrRunImmediate(ctx.IsYieldable, async ct =>
                 {
+                    if (pool.Count > 0)
+                        _duel.Hint((byte)EgoScriptHint.SelectMsg, player, (ulong)EgoSelectHint.XMaterial);
                     IReadOnlyList<EgoCard> chosen = await _duel.SelectCardsAsync(player, pool, minc, maxc, cancelable: true, null, ct);
                     return HostReturn.Single(new EgoGroup(chosen));
                 });
@@ -474,6 +476,8 @@ public sealed partial class EraScriptEgoRuntime
                 if (matEff?.RawOperation is LuaFunction opFn)
                     return HostReturn.Pair(matEff, opFn);
                 EgoGroup fallbackPool = ctx.Get(2) as EgoGroup ?? _duel.LuaBridge.DuelGetFusionMaterial(player);
+                if (fallbackPool.Count >= 2)
+                    _duel.Hint((byte)EgoScriptHint.SelectMsg, player, (ulong)EgoSelectHint.FMaterial);
                 return HostReturn.Pair(null, fallbackPool);
             });
             _lua["__ego_grab_fusion_mat"] = CreateLuaCallback(_ => HostReturn.Single(_duel.LuaBridge.GrabFusionMaterials()));

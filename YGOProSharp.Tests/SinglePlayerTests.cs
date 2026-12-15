@@ -342,6 +342,69 @@ public sealed class SinglePlayerTests
         Assert.Equal(0, fallbackSelections);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FusionSelectsTheIntendedExtraMonsterAndSpendsOnlyThePlannedMaterials(bool managed)
+    {
+        const int spell = 98501017, fusion = 98501018, second = 98501019;
+        const int type = (int)(CardType.Monster | CardType.Fusion);
+        using IOcgRuntime runtime = managed ? new EgoOcgRuntime() : new NativeOcgRuntime();
+        var cards = TestRepository(TestCard(1001, Monster), TestCard(1002, Monster), TestCard(1003, Monster),
+            TestCard(spell, (int)CardType.Spell), TestCard(fusion, type), TestCard(second, type));
+        var names = TestNamedRepository(TestNamedCard(1001, Monster), TestNamedCard(1002, Monster),
+            TestNamedCard(1003, Monster), TestNamedCard(spell, (int)CardType.Spell),
+            TestNamedCard(fusion, type), TestNamedCard(second, type));
+        var scripts = new InMemoryScriptProvider();
+        foreach (var name in new[] { "constant.lua", "utility.lua", "procedure.lua" })
+            scripts.RegisterText(name, "-- stub");
+        foreach (int id in new[] { fusion, second })
+            scripts.RegisterText($"c{id}.lua", $"function c{id}.initial_effect(c) end");
+        scripts.RegisterText("c98501017.lua", """
+            function c98501017.initial_effect(c)
+                local e = Effect.CreateEffect(c)
+                e:SetType(0x10)
+                e:SetCode(1002)
+                e:SetDescription(123)
+                e:SetOperation(function(e, tp)
+                    Duel.Hint(3, tp, 509)
+                    local fc = Duel.SelectMatchingCard(tp, nil, tp, 64, 0, 1, 1, nil):GetFirst()
+                    Duel.Hint(3, tp, 511)
+                    local mg = Duel.SelectMatchingCard(tp, nil, tp, 2, 0, 2, 2, nil)
+                    fc:SetMaterial(mg)
+                    Duel.SendtoGrave(mg, 0x40048)
+                    Duel.SpecialSummon(fc, 0x43000000, tp, tp, false, false, 1)
+                end)
+                c:RegisterEffect(e)
+            end
+            """);
+        runtime.Initialize(new OcgRuntimeOptions(".", "script", "cards.cdb", new RepositoryCardDataProvider(cards), scripts));
+
+        bool completed = false;
+        int fallbackSelections = 0;
+        var materials = new BotMaterialPlan(BotMaterialKind.Fusion, 1002, 1003);
+        var plan = new BotEffectPlan(spell, CardLocation.Hand, 123, 80, BotEffectStep.Fusion(materials, fusion));
+        var bot = Opponent(new WindBotPlayer((board, action) =>
+        {
+            completed |= board.Monsters.Any(m => m.Code == fusion) && board.Graveyard.Contains(1002)
+                && board.Graveyard.Contains(1003) && !board.Graveyard.Contains(1001);
+            if (action.Kind == BotActionKind.SelectCard)
+                fallbackSelections++;
+            return action.Kind == BotActionKind.EndPhase ? 1 : null;
+        }).WithEffectPlans(plan));
+        int[] main = Deck.Main.ToArray();
+        main[0] = spell;
+        main[3] = 1002;
+        main[4] = 1003;
+        bot.DeckData = Deck with { Main = main, Extra = [second, fusion] };
+        using var duel = LocalDuel.Create(new LocalDuelResources(runtime.DuelFactory, cards, names),
+            new GameOptions { NoCheckDeck = true, NoShuffleDeck = true });
+        duel.Start(Deck, bot);
+        PlayFirstTurns(duel, () => completed);
+        Assert.True(completed, string.Join(" / ", duel.View.RecentEvents));
+        Assert.Equal(0, fallbackSelections);
+    }
+
     private static void PlayFirstTurns(LocalDuel duel, Func<bool> completed)
     {
         for (int i = 0; i < 300 && !duel.IsEnded && !completed() && duel.View.TurnCount < 3; ++i)

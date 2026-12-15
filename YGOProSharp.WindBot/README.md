@@ -81,7 +81,7 @@ var opponent = new WindBotInfo
 - **连锁**使用 `BotActionKind.Chain` 和 `PassChain`。从 `board.Chain` 读取时点、连锁长度与放弃权限，`action.IsForced` 标记必发项。有必发项时不提供放弃。唯一必发项直接确认。
 - **选卡**使用 `WindBotPlayer.DecideCards`。设置 `board.Selection`，仅传入 `SelectCard` 候选。返回原列表索引，`null` 表示放弃建议，空数组表示主动取消或结束。默认选满足下限的最少张数，下限为零且有建议时选一张。评分不足时不擅自补齐。只有允许取消或结束时才会询问 `CancelSelection` 或 `FinishSelection`。停止分数高于最佳卡片或可选张数不足且明确给出了停止分数时停止。
 - **逐步选卡**每次只选一张，`Selection.SelectedCount` 表示已选张数。战术不主动撤回。牌堆检索只提供当前询问明示的卡片，按卡号排序，不传牌堆位置。
-- **原执行器**保留已预选的卡片和素材、攻击目标、灵摆召唤、解放权重与选和等专用规则。Tag 不启用战术。测试样例见 [WindBotPromptSkillTests](../YGOProSharp.Tests/WindBotPromptSkillTests.cs)。
+- **原执行器**已预选的卡片和素材优先，保留攻击目标与解放权重等专用规则。没有匹配素材计划的灵摆和选和询问也由原执行器处理。Tag 不启用战术。测试样例见 [WindBotPromptSkillTests](../YGOProSharp.Tests/WindBotPromptSkillTests.cs)。
 
 ### 局面评估与连续检索
 
@@ -127,13 +127,14 @@ var plan = new BotEffectPlan(98501012, CardLocation.Hand, description: 123, scor
 var strategy = new WindBotPlayer(BotSkills.DirectAttack).WithEffectPlans(plan);
 ```
 
-[BotEffectPlan](Planning/BotEffectPlan.cs) 支持己方主要阶段从手牌、魔陷区或表侧怪兽区主动发动。场上发动需要指定效果描述。以下三步可按需省略，至少保留一步。每一步只接管己方的普通选卡。默认选一张，提示和区域必须匹配。
+[BotEffectPlan](Planning/BotEffectPlan.cs) 支持己方主要阶段从手牌、魔陷区或表侧怪兽区主动发动。场上发动需要指定效果描述。以下三步可按需省略，至少保留一步。普通选卡默认选一张，提示和区域必须匹配。融合结算还可交给[素材计划](#召唤素材与灵摆选卡)处理。
 
 | 顺序 | 步骤 | 选卡提示 |
 |---|---|---|
 | 支付代价 | `Discard` 从手牌丢弃 | 501 |
 | 指定对象 | `TargetInGrave` 选择墓地的卡 | 551 |
 | 效果结算 | `Search` 从卡组加入手牌，或 `Revive` 从墓地特殊召唤 | 506 或 509 |
+| 效果结算 | `Fusion` 可先选额外卡组的融合怪兽，再选融合素材 | 509 后接 511，或直接 511 |
 
 ### 同时选多张与可选结算
 
@@ -187,11 +188,40 @@ var opener = new BotSearchPlan(98501015, 100, 98501016).ThenSummon(summon);
 var player = new WindBotPlayer().WithEffectPlans(opener);
 ```
 
-- **召唤方式**默认为从手牌通常召唤。规则特殊召唤指定 `kind: BotActionKind.SpecialSummon` 和 `from`，支持手牌、墓地和额外卡组。素材、解放和格位仍沿用原有询问逻辑。计划只跟踪一只怪兽。
+- **召唤方式**默认为从手牌通常召唤。规则特殊召唤指定 `kind: BotActionKind.SpecialSummon` 和 `from`，支持手牌、墓地和额外卡组。用 `materials` 指定选材计划。解放和格位仍使用原有逻辑，登场诱发只跟踪一只怪兽。
 - **确认诱发**客户端核对选中的副本、移动、召唤宣言与成功消息。选发效果与普通连锁战术一起评分，允许放弃时可用更高分的 `PassChain` 拒绝。必发效果直接入链时自动核对来源并准备选卡。其他必发效果可以先入链。重试、召唤失败、怪兽离场或进入连锁结算都会清空尚未使用的召唤记录。
 - **通用询问**原生 Classic 可能只发 `MSG_SELECT_EFFECTYN` 的通用提示 221。默认交给原卡组执行器。确认该卡在召唤时只有预期的可选效果后，才设置 `AcceptGenericPrompt = true`。此时确认发动早于真实编号可见的时点，入链时再核对卡号、格位和效果编号。若不匹配，停止后续选卡，已发送的确认无法撤销。
 - **独立 C# 调用**召唤候选填写 `Location` 和 `IsOpponent = false`。宿主保留 `decision.Summon` 并确认该副本成功上场后，调用 `player.DecideTrigger(board, actions, decision.Summon, slot)`。设置 `board.Chain`，己方怪兽区的 `Chain` 候选填写 `MonsterSlot`。单个是否发动询问设置 `IsEffectQuestion = true`，只有可放弃时提供 `PassChain`。宿主核对入链来源后按 `decision.Effect` 处理选卡。详见[独立调用](../YGOProSharp.Tests/WindBotSummonPlanTests.cs)和[协议回放](../YGOProSharp.Tests/WindBotSummonTriggerTests.cs)。
 - **尤贝尔**用 `YubelStrategy.Create().WithSummonPlans(YubelStrategy.DarkBeckoningBeast(description))` 单独启用「暗黑之招来神」。传入本地脚本的效果描述，召唤成功后优先寻找解门，其次寻找混沌之召唤神。原有默认策略保持不变。
+
+### 召唤素材与灵摆选卡
+
+[BotMaterialPlan](Planning/BotMaterialPlan.cs) 按卡号顺序从引擎给出的己方已知候选中挑选。下例优先用 1002、1003 做连接素材，也为测试用的融合魔法指定了额外卡组目标和素材。卡号与效果描述需对应本地脚本。
+
+```csharp
+var link = new BotMaterialPlan(BotMaterialKind.Link, 1002, 1003)
+    { PreferredCount = 2, DistinctCodes = true };
+var summon = new BotSummonPlan(1004, 100, kind: BotActionKind.SpecialSummon,
+    from: CardLocation.Extra, materials: link);
+
+var fusion = new BotMaterialPlan(BotMaterialKind.Fusion, 1002, 1003);
+var spell = new BotEffectPlan(98501017, CardLocation.Hand, 123, 80,
+    BotEffectStep.Fusion(fusion, 98501018));
+var player = new WindBotPlayer().WithSummonPlans(summon).WithEffectPlans(spell);
+```
+
+| 计划 | 选卡提示 | 支持的候选区域 |
+|---|---|---|
+| `Fusion` | 511 | 手牌、怪兽区、墓地、卡组、除外区 |
+| `Synchro`、`Xyz`、`Link` | 512、513、533 | 怪兽区、手牌 |
+| `Pendulum` | 509 | 手牌、额外卡组 |
+
+- **绑定时机**。规则特殊召唤用 `BotSummonPlan` 绑定，包括接触融合。融合魔法只在自己的连锁环结算时选材。脚本直接询问素材时使用 `BotEffectStep.Fusion(fusion)`，省略目标卡号。融合步骤暂不支持 `Then` 或 `ThenSummon`。
+- **灵摆召唤**。用刻度卡号、`kind: BotActionKind.SpecialSummon` 和 `from: CardLocation.SpellZone` 发起。计划列出希望登场的怪兽，不给刻度绑定登场诱发。多只怪兽同时登场后的诱发仍交给原有逻辑。
+- **数量和退让**。`PreferredCount` 是偏好张数。灵摆默认尽量多选，其他普通选材默认尽量少选。逐张询问只会新增或在引擎允许时结束。`DistinctCodes` 在本次候选和引擎回传的已选组内去重。独立的多轮普通选卡不会自动累积已选组。未收到匹配提示或没有可用组合时，交还原有决策流程，卡号列表只约束本计划。
+- **独立 C# 调用**。从召唤计划或融合步骤的 `Materials` 取得 `materials`。`materials.Pick(prompt, cards, selected)` 返回候选原下标，逐张询问返回空集合表示结束。同调和连接的精确选和调用 `materials.PickSum(target, min, max, mandatory, cards)`，每张用 `BotSumMaterial` 提供一个或两个贡献值。张数和返回的下标只计算可选组，空集合表示必选组已满足条件。两个方法返回 `null` 都表示本计划不作答。
+
+参见[独立选材测试](../YGOProSharp.Tests/WindBotMaterialPlanTests.cs)、[协议回放](../YGOProSharp.Tests/WindBotMaterialPromptTests.cs)和[双内核融合用例](../YGOProSharp.Tests/SinglePlayerTests.cs)。
 
 ### 根据公开信息调整优先级
 

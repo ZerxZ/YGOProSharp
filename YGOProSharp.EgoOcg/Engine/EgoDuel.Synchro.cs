@@ -202,6 +202,7 @@ public sealed partial class EgoDuel
             // 只提示能够继续组成合法解的卡。共同部分已经完整时，允许直接结束选择。
             var choices = groups.SelectMany(g => g).Distinct().Where(c => groups.Any(g => !g.Contains(c))).ToArray();
             var complete = groups.FirstOrDefault(g => !g.Any(choices.Contains));
+            Hint((byte)EgoScriptHint.SelectMsg, player, (ulong)EgoSelectHint.SMaterial);
             var selected = await SelectCardsAsync(player, choices, complete is null ? 1 : 0, 1, ct: ct);
             if (selected.Count == 0)
                 return complete ?? new EgoGroup();

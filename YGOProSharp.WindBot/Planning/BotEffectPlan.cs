@@ -59,7 +59,7 @@ public sealed class BotEffectPlan
 
     private BotEffectPlan WithFollowUps(BotFollowUps next)
     {
-        if (Steps[^1].Timing != BotEffectTiming.Resolution)
+        if (Steps[^1].Timing != BotEffectTiming.Resolution || Steps[^1].Materials != null)
             throw new InvalidOperationException("后续效果需要可确认的检索或苏生结果。");
 
         return new BotEffectPlan(SourceCode, SourceLocation, Description, Score, [.. Steps])

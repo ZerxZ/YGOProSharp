@@ -1591,18 +1591,19 @@ namespace YGOProSharp.Server
                 return false;
             if (location == (int)CardLocation.Deck)
                 return true;
+            // 素材询问不带表示形式，不能确认公开时一律隐藏对手卡号。
             if (_duel is null)
-                return location == (int)CardLocation.Hand;
+                return true;
 
             Span<byte> posBuf = stackalloc byte[32];
             try
             {
                 int len = _duel.QueryCard(controler, location, sequence, posBuf, (int)Query.Position);
                 if (len < 12 || len > posBuf.Length)
-                    return location == (int)CardLocation.Hand;
+                    return true;
 
                 if (!TryReadCardPosition(posBuf.Slice(sizeof(int), len - sizeof(int)), out byte pos))
-                    return location == (int)CardLocation.Hand;
+                    return true;
 
                 return (pos & (int)CardPosition.FaceUp) == 0;
             }
