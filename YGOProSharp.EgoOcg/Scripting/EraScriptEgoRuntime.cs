@@ -544,7 +544,9 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
             _retValsTable.Dispose();
             _retPidsTable.Dispose();
             _yieldSentinel.Dispose();
-            _lua.Dispose();
+            // NLua 1.7.9 的 Dispose 会清空翻译器，可能与 LuaBase 终结器的入队操作竞争。
+            // Close 同步关闭虚拟机并移出全局池，翻译器留给 NLua.Lua 自身的终结器串行释放。
+            _lua.Close();
         }
     }
 
