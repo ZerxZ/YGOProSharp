@@ -127,7 +127,7 @@ var plan = new BotEffectPlan(98501012, CardLocation.Hand, description: 123, scor
 var strategy = new WindBotPlayer(BotSkills.DirectAttack).WithEffectPlans(plan);
 ```
 
-[BotEffectPlan](Planning/BotEffectPlan.cs) 支持己方主要阶段从手牌或魔陷区主动发动。以下三步可按需省略，至少保留一步。每步都要求普通选卡、恰好一张、己方候选、区域与提示一致。
+[BotEffectPlan](Planning/BotEffectPlan.cs) 支持己方主要阶段从手牌或魔陷区主动发动。以下三步可按需省略，至少保留一步。每一步只接管己方的普通定量选卡。默认选一张，引擎提示、区域、最少和最多张数必须与步骤完全一致。
 
 | 顺序 | 步骤 | 选卡提示 |
 |---|---|---|
@@ -135,12 +135,25 @@ var strategy = new WindBotPlayer(BotSkills.DirectAttack).WithEffectPlans(plan);
 | 指定对象 | `TargetInGrave` 选择墓地的卡 | 551 |
 | 效果结算 | `Search` 从卡组加入手牌，或 `Revive` 从墓地特殊召唤 | 506 或 509 |
 
-- **发动前**会给手牌发动的卡留出一张。若己方墓地没有计划中的目标，只有能补上目标的弃牌才会进入候选。预判假设弃牌进入墓地，实际选择始终以引擎给出的合法候选为准。目标消失或代价被替换后没有可用目标时，计划终止，已支付的代价不会撤回。
-- **对局中**原生 Classic 先确认入链再询问代价，EgoOcg 可能先询问代价和对象。客户端只在对应连锁环结算时执行最后一步。提示不符、预选被占用、发动步骤缺失、连锁无效或重试时放弃当前计划。其余选卡继续走普通战术和原执行器。
-- **独立 C# 调用**从 `BotDecision.Effect.Steps` 按序读取 [BotEffectStep](Planning/BotEffectStep.cs)。宿主负责核对发动来源、连锁环及 `Timing`。每次用当前局面和询问候选调用 `step.Pick(board, candidates)`，返回原列表下标时推进一步，返回 `null` 时丢弃剩余步骤。进度按对局保存。预览通过 `BotSuggestion.Effect` 读取，不会自动支付代价。
+### 同时选多张与可选结算
+
+下面的测试效果会弃两张卡，用墓地中两个不同卡号的对象发动。结算时，只有引擎发来编号 456 的是否询问，Bot 才会决定要不要检索两张卡。
+
+```csharp
+var pair = new BotEffectPlan(98501012, CardLocation.Hand, 123, 1500,
+    BotEffectStep.Discard(1004, 1005, 1006).Take(2),
+    BotEffectStep.TargetInGrave(1005, 1006).Take(2, distinctCodes: true),
+    BotEffectStep.Search(1002, 1003).Take(2).Optional(456));
+var player = new WindBotPlayer().WithEffectPlans(pair);
+```
+
+- **数量**用 `Take(n)` 指定 1 到 63 张，允许同卡号的不同副本。`distinctCodes: true` 按卡号去重。候选不足时放弃整步，交给普通战术和原执行器。数量可变或逐张加入、撤回的询问仍走原有选卡逻辑。
+- **弃牌**从手牌发动时会留出发动用的那张卡。若墓地为空且手中各有一张 1004、1005、1006，上例会弃 1005 和 1006，确保两个对象都有机会入墓。到实际询问时按合法候选再算一次。预判假设弃牌进入墓地，代价被替换或目标消失时不会撤销已支付的代价。
+- **是否继续**用 `Optional(description)` 为检索或苏生绑定普通是否询问。只在对应连锁环结算时回答。先检查剩余目标是否足够，不够时直接拒绝。否则按 `AcceptEffect` 与 `DeclineEffect` 的评分决定，平分或都无评分时同意。预选优先。问题编号不符、询问缺失、脚本异常、连锁无效或重试时终止计划。战斗回卷和直接攻击的编号 30、31 留给战斗逻辑。
+- **独立 C# 调用**从 `BotDecision.Effect.Steps` 按序读取 [BotEffectStep](Planning/BotEffectStep.cs)。宿主负责核对发动来源、连锁环及 `Timing`。可选步骤先调用 `player.DecideOptional(board, intent, description)`，只有返回 `true` 才等待选卡。`step.PickMany(board, candidates)` 返回原候选下标集合，单张时也可用 `Pick`。返回 `null` 时交回原执行器并放弃剩余计划。每局独立记录进度。预览通过 `BotSuggestion.Effect` 读取，不会自动支付代价。
 - **尤贝尔**通过 `YubelStrategy.Create().WithEffectPlans(YubelStrategy.SpiritGatesRevival(description))` 单独启用「解门」的弃牌苏生。请传入本地脚本该效果的描述值，避免和场上回收魔法的效果混淆。默认的 `Create()` 保持两条手牌检索计划。
 
-协议回放见 [WindBotSearchTests](../YGOProSharp.Tests/WindBotSearchTests.cs) 和 [WindBotEffectPlanTests](../YGOProSharp.Tests/WindBotEffectPlanTests.cs)。双引擎单机示例见 [SinglePlayerTests](../YGOProSharp.Tests/SinglePlayerTests.cs)。
+参见[单卡检索](../YGOProSharp.Tests/WindBotSearchTests.cs)、[连续选卡](../YGOProSharp.Tests/WindBotEffectPlanTests.cs)、[多选组合](../YGOProSharp.Tests/WindBotMultiSelectionTests.cs)、[可选效果](../YGOProSharp.Tests/WindBotOptionalEffectTests.cs)和[双引擎单机测试](../YGOProSharp.Tests/SinglePlayerTests.cs)。
 
 ### Lua 和 ERS
 
@@ -158,11 +171,14 @@ using var skill = new LuaBotSkill(runtime, """
     function score_card(kind, code, hint, min, max, canCancel, stepwise, canFinish, selectedCount, location, opponent, attack)
         if kind == "SelectCard" and hint == 506 and code == 1002 then return 100 end
     end
+    function score_yesno(kind, code, description, lp, opponentLp, handCount, graveCount)
+        if kind == "DeclineEffect" and description == 456 and handCount >= 6 then return 100 end
+    end
     """);
-var strategy = new WindBotPlayer(skill.Score, BotSkills.DirectAttack);
+var strategy = new WindBotPlayer(skill.Score, BotSkills.DirectAttack).WithEffectPlans(pair);
 ```
 
-连锁和选卡优先调用各自的专用函数。缺少专用函数时使用 `score`。专用函数返回 `nil` 即放弃，保证每个候选只调用一次脚本。隐藏的卡号、攻击力和效果描述均为 `nil`。
+连锁、选卡和计划中的是否询问优先调用各自的专用函数。`score_yesno` 接收发动卡号和当前问题编号，手牌和墓地只传己方张数。缺少专用函数时使用 `score`。专用函数返回 `nil` 即放弃，保证每个候选只调用一次脚本。隐藏的卡号、攻击力和效果描述均为 `nil`。
 
 每个 `WindBotService` 独立持有卡库、语言、卡组与对话注册表。用 `service.GetAvailableDeckNames()` 查询实例目录。旧静态入口保留默认配置，旧卡组的静态查询只在当前客户端的同步调用期间切换上下文。新扩展应显式接收需要的数据。不要在后台任务中依赖这项兼容行为。
 

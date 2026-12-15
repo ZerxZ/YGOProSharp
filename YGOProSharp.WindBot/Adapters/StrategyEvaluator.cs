@@ -28,6 +28,19 @@ internal sealed class StrategyEvaluator(WindBotPlayer player, Action<BotSuggesti
         return null;
     }
 
+    internal bool? DecideOptional(BotObservation board, BotEffectIntent intent, int description)
+    {
+        try
+        {
+            return player.DecideOptional(board, intent, description);
+        }
+        catch (Exception ex)
+        {
+            ReportError(ex);
+            return null;
+        }
+    }
+
     internal ImmutableArray<int>? DecideCards(BotObservation board, BotAction[] cards)
     {
         try

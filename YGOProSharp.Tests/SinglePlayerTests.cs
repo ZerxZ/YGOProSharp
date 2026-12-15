@@ -124,15 +124,22 @@ public sealed class SinglePlayerTests
         Assert.Throws<ObjectDisposedException>(() => duel.Tick());
     }
 
+    public enum SearchEffect { Direct, WithCost, WithGraveTarget, OptionalPair }
+
     [Theory]
-    [InlineData(true, false, false)]
-    [InlineData(false, false, false)]
-    [InlineData(true, true, false)]
-    [InlineData(false, true, false)]
-    [InlineData(true, true, true)]
-    [InlineData(false, true, true)]
-    public void SearchPlanResolvesThroughClassicEngine(bool managed, bool payCost, bool targetInGrave)
+    [InlineData(true, SearchEffect.Direct)]
+    [InlineData(false, SearchEffect.Direct)]
+    [InlineData(true, SearchEffect.WithCost)]
+    [InlineData(false, SearchEffect.WithCost)]
+    [InlineData(true, SearchEffect.WithGraveTarget)]
+    [InlineData(false, SearchEffect.WithGraveTarget)]
+    [InlineData(true, SearchEffect.OptionalPair)]
+    [InlineData(false, SearchEffect.OptionalPair)]
+    public void SearchPlanResolvesThroughClassicEngine(bool managed, SearchEffect effect)
     {
+        bool payCost = effect != SearchEffect.Direct;
+        bool targetInGrave = effect is SearchEffect.WithGraveTarget or SearchEffect.OptionalPair;
+        int count = effect == SearchEffect.OptionalPair ? 2 : 1;
         const int spell = 98501012, target = 1002, discard = 1003;
         using IOcgRuntime runtime = managed ? new EgoOcgRuntime() : new NativeOcgRuntime();
         var cards = TestRepository(TestCard(1001, Monster), TestCard(target, Monster),
@@ -148,11 +155,12 @@ public sealed class SinglePlayerTests
                 e:SetType(0x10)
                 e:SetCode(1002)
                 e:SetDescription(123)
+                local count = {{count}}
                 if {{(payCost ? "true" : "false")}} then
                     e:SetCost(function(e, tp, eg, ep, ev, re, r, rp, chk)
-                        if chk == 0 then return Duel.GetFieldGroupCount(tp, 2, 0) > 1 end
+                        if chk == 0 then return Duel.GetFieldGroupCount(tp, 2, 0) > count end
                         Duel.Hint(3, tp, 501)
-                        local cost = Duel.SelectMatchingCard(tp, nil, tp, 2, 0, 1, 1, nil)
+                        local cost = Duel.SelectMatchingCard(tp, nil, tp, 2, 0, count, count, nil)
                         Duel.SendtoGrave(cost, 0x4001)
                     end)
                 end
@@ -161,13 +169,14 @@ public sealed class SinglePlayerTests
                     e:SetTarget(function(e, tp, eg, ep, ev, re, r, rp, chk)
                         if chk == 0 then return true end
                         Duel.Hint(3, tp, 551)
-                        Duel.SelectTarget(tp, nil, tp, 16, 0, 1, 1, nil)
+                        Duel.SelectTarget(tp, nil, tp, 16, 0, count, count, nil)
                     end)
                 end
                 e:SetOperation(function(e, tp)
                     if {{(targetInGrave ? "true" : "false")}} and not Duel.GetFirstTarget() then return end
+                    if count == 2 and not Duel.SelectYesNo(tp, 456) then return end
                     Duel.Hint(3, tp, 506)
-                    local g = Duel.SelectMatchingCard(tp, nil, tp, 1, 0, 1, 1, nil)
+                    local g = Duel.SelectMatchingCard(tp, nil, tp, 1, 0, count, count, nil)
                     Duel.SendtoHand(g, tp, 0x40)
                 end)
                 c:RegisterEffect(e)
@@ -178,10 +187,13 @@ public sealed class SinglePlayerTests
         bool searched = false;
         bool discarded = false;
         int normalSelections = 0;
+        int optionalQuestions = 0;
         var player = new WindBotPlayer((board, action) =>
         {
-            searched |= board.Hand.Contains(target);
-            discarded |= board.Graveyard.Contains(discard) && !board.Hand.Contains(discard);
+            searched |= board.Hand.Count(code => code == target) == count;
+            discarded |= board.Graveyard.Count(code => code == discard) == count && !board.Hand.Contains(discard);
+            if (action.Kind == BotActionKind.AcceptEffect && action.Description == 456)
+                optionalQuestions++;
             if (action.Kind == BotActionKind.SelectCard)
             {
                 normalSelections++;
@@ -191,10 +203,11 @@ public sealed class SinglePlayerTests
         });
         if (payCost)
         {
-            var steps = new List<BotEffectStep> { BotEffectStep.Discard(discard) };
+            var steps = new List<BotEffectStep> { BotEffectStep.Discard(discard).Take(count) };
             if (targetInGrave)
-                steps.Add(BotEffectStep.TargetInGrave(discard));
-            steps.Add(BotEffectStep.Search(target));
+                steps.Add(BotEffectStep.TargetInGrave(discard).Take(count));
+            var search = BotEffectStep.Search(target).Take(count);
+            steps.Add(effect == SearchEffect.OptionalPair ? search.Optional(456) : search);
             player = player.WithEffectPlans(new BotEffectPlan(spell, CardLocation.Hand, 123, 100, [.. steps]));
         }
         else
@@ -202,8 +215,8 @@ public sealed class SinglePlayerTests
         var bot = Opponent(player);
         int[] main = Deck.Main.ToArray();
         main[0] = spell;
-        main[2] = discard;
-        main[20] = target;
+        Array.Fill(main, discard, 2, count);
+        Array.Fill(main, target, 20, count);
         bot.DeckData = Deck with { Main = main };
         using var duel = LocalDuel.Create(new LocalDuelResources(runtime.DuelFactory, cards, names),
             new GameOptions { NoCheckDeck = true, NoShuffleDeck = true });
@@ -225,5 +238,6 @@ public sealed class SinglePlayerTests
         Assert.Equal(0, normalSelections);
         Assert.True(searched, string.Join(" / ", duel.View.RecentEvents));
         Assert.Equal(payCost, discarded);
+        Assert.Equal(effect == SearchEffect.OptionalPair ? 1 : 0, optionalQuestions);
     }
 }

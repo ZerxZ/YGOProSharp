@@ -75,6 +75,15 @@ internal sealed class SkillDecisions
         return index == prompt.Effects.Length ? -1 : index;
     }
 
+    internal bool? SelectYesNo(int description)
+    {
+        if (EffectPlans.PendingQuestion is not { } intent)
+            return null;
+        bool? answer = _evaluator.DecideOptional(_view.Observe(), intent, description);
+        EffectPlans.Answer(answer);
+        return answer;
+    }
+
     internal ImmutableArray<int>? SelectCards(ClassicCardPrompt prompt, int hint, bool stepwise)
     {
         var context = new BotCardSelection(hint, prompt.Min, prompt.Max, prompt.Cancelable,
@@ -82,8 +91,8 @@ internal sealed class SkillDecisions
         // 牌堆检索只展示询问明示的候选。按卡号排序，响应时再恢复原包索引。
         var actions = prompt.Cards.Select(_view.SelectCard).ToArray();
         var board = _view.Observe(selection: context);
-        if (EffectPlans.Pick(board, actions) is int index)
-            return [index];
+        if (EffectPlans.Pick(board, actions) is { } planned)
+            return planned;
         int[] order = Enumerable.Range(0, actions.Length)
             .OrderBy(i => actions[i].Location == CardLocation.Deck ? actions[i].CardCode ?? 0 : 0).ToArray();
         var decision = _evaluator.DecideCards(board, order.Select(i => actions[i]).ToArray());

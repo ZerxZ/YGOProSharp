@@ -1263,7 +1263,12 @@ namespace WindBot.Game
             int selected = m_yesno;
             m_yesno = -1;
             if (selected != -1)
+            {
+                EffectPlans?.Answer(null);
                 return selected > 0;
+            }
+            if (!IsTag && _skills?.SelectYesNo(desc) is bool answer)
+                return answer;
             return Executor.OnSelectYesNo(desc);
         }
 

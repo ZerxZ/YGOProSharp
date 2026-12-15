@@ -68,6 +68,26 @@ public sealed class WindBotPlayer
     }
 
     /// <summary>
+    /// 仅在对应连锁环结算时调用。问题不匹配返回 null，目标不足返回 false。
+    /// 没有评分或同分时按计划继续。调用方自行记录本次回答，不能反复执行评分。
+    /// </summary>
+    public bool? DecideOptional(BotObservation board, BotEffectIntent intent, int description)
+    {
+        ArgumentNullException.ThrowIfNull(board);
+        ArgumentNullException.ThrowIfNull(intent);
+        if (intent.Steps.IsDefaultOrEmpty || intent.Steps[^1].OptionalDescription != description)
+            return null;
+        if (intent.Steps[^1].PrepareSelection(board) == null)
+            return false;
+
+        var accept = new BotAction(BotActionKind.AcceptEffect, intent.SourceCode, Description: description)
+            { Location = intent.SourceLocation, IsOpponent = false };
+        int? yes = Score(board, accept);
+        int? no = Score(board, accept with { Kind = BotActionKind.DeclineEffect });
+        return no == null || yes >= no;
+    }
+
+    /// <summary>
     /// 仅传入 SelectCard 候选。按分数降序选择满足下限的最少张数，平分保留输入顺序。
     /// null 表示交给原执行器，空数组表示明确取消或完成。不会为凑数选中未评分的卡。
     /// </summary>

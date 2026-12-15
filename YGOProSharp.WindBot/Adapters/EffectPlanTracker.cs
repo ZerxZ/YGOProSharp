@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using YGOProSharp.Abstractions.Ocg.Enums;
 
 namespace WindBot.Game;
@@ -5,7 +6,7 @@ namespace WindBot.Game;
 /// <summary>仅跟踪本客户端从自由行动窗口发起的一个效果。对方连锁期间暂停，不借用其他环的选卡。</summary>
 internal sealed class EffectPlanTracker
 {
-    private enum Stage { Pending, Activating, Waiting, Resolving }
+    private enum Stage { Pending, Activating, Waiting, AwaitingAnswer, Resolving }
 
     private BotEffectIntent _intent;
     private Stage _stage;
@@ -48,7 +49,7 @@ internal sealed class EffectPlanTracker
 
     internal void FinishActivation(int? link = null)
     {
-        if (_intent == null || _stage is Stage.Waiting or Stage.Resolving)
+        if (_intent == null || _stage is not (Stage.Pending or Stage.Activating))
             return;
         if (_stage == Stage.Pending || (link.HasValue && link != _link)
             || _intent.Steps[_next].Timing != BotEffectTiming.Resolution)
@@ -60,10 +61,22 @@ internal sealed class EffectPlanTracker
     internal void Resolve(int link)
     {
         FinishActivation();
-        if (_stage == Stage.Resolving && link != _link)
+        if (link != _link && _stage is Stage.AwaitingAnswer or Stage.Resolving)
             Reset();
         else if (_stage == Stage.Waiting && link == _link)
+            _stage = _intent.Steps[_next].OptionalDescription.HasValue ? Stage.AwaitingAnswer : Stage.Resolving;
+    }
+
+    internal BotEffectIntent PendingQuestion => _stage == Stage.AwaitingAnswer ? _intent : null;
+
+    internal void Answer(bool? accept)
+    {
+        if (_stage != Stage.AwaitingAnswer)
+            return;
+        if (accept == true)
             _stage = Stage.Resolving;
+        else
+            Reset();
     }
 
     internal void Cancel(int link)
@@ -78,7 +91,7 @@ internal sealed class EffectPlanTracker
             Reset();
     }
 
-    internal int? Pick(BotObservation board, ReadOnlySpan<BotAction> cards)
+    internal ImmutableArray<int>? Pick(BotObservation board, ReadOnlySpan<BotAction> cards)
     {
         if (_intent == null || _stage == Stage.Waiting)
             return null;
@@ -86,7 +99,7 @@ internal sealed class EffectPlanTracker
         // EgoOcg 先询问代价和取对象，Classic 先发 CHAINING。两者都必须等到本环 SOLVING 才能结算。
         var step = _intent.Steps[_next];
         bool resolving = step.Timing == BotEffectTiming.Resolution;
-        if (resolving != (_stage == Stage.Resolving) || step.Pick(board, cards) is not int index)
+        if (resolving != (_stage == Stage.Resolving) || step.PickMany(board, cards) is not { } indices)
         {
             Reset();
             return null;
@@ -94,7 +107,7 @@ internal sealed class EffectPlanTracker
         _next++;
         if (_next == _intent.Steps.Length)
             Reset();
-        return index;
+        return indices;
     }
 
     internal void Reset()

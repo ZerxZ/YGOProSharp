@@ -43,30 +43,45 @@ public sealed class BotEffectPlan
             return null;
 
         var result = ImmutableArray.CreateBuilder<BotEffectStep>(Steps.Length);
-        ImmutableArray<int> costs = [];
+        List<int> costs = null;
         foreach (var step in Steps)
         {
-            ImmutableArray<int> targets;
-            if (step.Timing == BotEffectTiming.Cost)
-            {
-                costs = [.. step.Targets.Where(code => CanDiscard(board, code))];
-                targets = costs;
-            }
-            else if (step.Location == CardLocation.Deck)
-            {
-                targets = [.. step.Targets.Where(code => board.RemainingDeck.GetValueOrDefault(code) > 0
-                    && !BotEffectStep.AlreadyOwned(board, code))];
-            }
-            else
-            {
-                targets = [.. step.Targets.Where(code => board.Graveyard.Contains(code) || costs.Contains(code))];
-            }
-
-            if (targets.IsEmpty)
+            var prepared = step.Timing == BotEffectTiming.Cost
+                ? PrepareDiscard(board, step, out costs)
+                : step.PrepareSelection(board, costs);
+            if (prepared == null)
                 return null;
-            result.Add(step.WithTargets(targets));
+            result.Add(prepared);
         }
         return new(SourceCode, SourceLocation, action.Description, result.MoveToImmutable());
+    }
+
+    private BotEffectStep PrepareDiscard(BotObservation board, BotEffectStep step, out List<int> costs)
+    {
+        costs = new List<int>();
+        var requirements = BotDiscardRequirements.Create(Steps, board.Graveyard);
+        foreach (int code in step.Targets)
+        {
+            if (step.Count == 1 && requirements?.CanPayAlone(code) == false)
+                continue;
+
+            // 从手牌发动时必须给发动卡留出一张。
+            int available = board.Hand.Count(id => id == code);
+            if (SourceLocation == CardLocation.Hand && SourceCode == code)
+                available--;
+            int copies = Math.Min(available, step.DistinctCodes ? 1 : step.Count);
+            for (int i = 0; i < copies; i++)
+                costs.Add(code);
+        }
+
+        if (costs.Count < step.Count)
+            return null;
+        // 单张代价已逐张筛选，多张代价还要验证组合。真正选卡时用当次候选重新求解。
+        if (step.Count == 1)
+            requirements = null;
+        else if (requirements != null && requirements.Choose(costs, step.Count) == null)
+            return null;
+        return step.WithTargets([.. costs.Distinct()], requirements);
     }
 
     private bool Matches(BotObservation board, BotAction action)
@@ -77,29 +92,12 @@ public sealed class BotEffectPlan
             && action.CardCode == SourceCode && action.Location == SourceLocation
             && (!Description.HasValue || Description == action.Description) && zone.Contains(SourceCode);
     }
-
-    private bool CanDiscard(BotObservation board, int code)
-    {
-        // 从手牌发动时必须给发动卡留出一张。
-        int reserved = SourceLocation == CardLocation.Hand && SourceCode == code ? 1 : 0;
-        if (board.Hand.Count(id => id == code) <= reserved)
-            return false;
-
-        // 若墓地缺少目标，这张代价本身必须能补上目标。
-        foreach (var step in Steps)
-        {
-            if (step.Location == CardLocation.Grave && !step.Targets.Contains(code)
-                && !step.Targets.Any(board.Graveyard.Contains))
-                return false;
-        }
-        return true;
-    }
 }
 
 /// <summary>本次发动可行的步骤。各客户端分别记录进度，不修改计划或意图。</summary>
 public sealed record BotEffectIntent(int SourceCode, CardLocation SourceLocation, int? Description,
     ImmutableArray<BotEffectStep> Steps)
 {
-    internal BotSearchIntent AsSearch() => Steps is [{ Location: CardLocation.Deck } step]
+    internal BotSearchIntent AsSearch() => Steps is [{ Location: CardLocation.Deck, Count: 1, OptionalDescription: null } step]
         ? new(SourceCode, Description, step.Targets) : null;
 }

@@ -11,6 +11,7 @@ public sealed class LuaBotSkill : IDisposable
     private readonly ILuaFunction _score;
     private readonly ILuaFunction _chain;
     private readonly ILuaFunction _selection;
+    private readonly ILuaFunction _yesNo;
     private bool _disposed;
 
     public LuaBotSkill(ILuaRuntime runtime, string source, string fileName = "skill.lua")
@@ -26,8 +27,9 @@ public sealed class LuaBotSkill : IDisposable
             _score = FindFunction("score");
             _chain = FindFunction("score_chain");
             _selection = FindFunction("score_card");
-            if (_score == null && _chain == null && _selection == null)
-                throw new InvalidDataException($"{fileName} 未定义 score、score_chain 或 score_card 函数。");
+            _yesNo = FindFunction("score_yesno");
+            if (_score == null && _chain == null && _selection == null && _yesNo == null)
+                throw new InvalidDataException($"{fileName} 未定义 score、score_chain、score_card 或 score_yesno 函数。");
         }
         catch
         {
@@ -49,7 +51,10 @@ public sealed class LuaBotSkill : IDisposable
         // 每个候选只调用一个函数。专用函数主动放弃时不再重复调用通用函数。
         string kind = action.Kind.ToString();
         object value;
-        if (_chain != null && board.Chain is { } chain)
+        if (_yesNo != null && action.Kind is BotActionKind.AcceptEffect or BotActionKind.DeclineEffect)
+            value = _yesNo.Call(kind, action.CardCode, action.Description, board.LifePoints,
+                board.OpponentLifePoints, board.Hand.Length, board.Graveyard.Length);
+        else if (_chain != null && board.Chain is { } chain)
             value = _chain.Call(kind, action.CardCode, action.Description, action.IsForced, chain.Timing,
                 chain.CanPass, chain.ChainLength, chain.LastByOpponent, action.Location?.ToString(), action.IsOpponent);
         else if (_selection != null && board.Selection is { } selection)
@@ -74,6 +79,7 @@ public sealed class LuaBotSkill : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _yesNo?.Dispose();
         _selection?.Dispose();
         _chain?.Dispose();
         _score?.Dispose();

@@ -38,7 +38,8 @@ public enum BotActionKind
 {
     Summon, SpecialSummon, Reposition, SetMonster, SetSpell, Activate,
     Attack, BattlePhase, MainPhaseTwo, EndPhase,
-    Chain, PassChain, SelectCard, CancelSelection, FinishSelection
+    Chain, PassChain, SelectCard, CancelSelection, FinishSelection,
+    AcceptEffect, DeclineEffect
 }
 
 /// <summary>一次询问中的一个可选动作。同卡同效果可能多次出现，按列表索引区分。</summary>
