@@ -49,12 +49,21 @@ namespace WindBot.Game
             ActivateRace = card.Race;
             ActivateAttack = card.Attack;
             ActivateDefense = card.Defense;
-            ActivateAttack = card.Attack;
-            ActivateDefense = card.Defense;
             IsSpecialSummoned = card.IsSpecialSummoned;
             ActivateDescription = desc;
             Targets = new List<ClientCard>();
             Announces = new List<int>();
+        }
+
+        // 因支付代价或先行移动，当前卡的位置可能已经不同于协议里的发动位置。
+        internal ChainInfo(ClientCard card, int player, int desc, CardLocation triggerLocation, int triggerSlot)
+            : this(card, player, desc)
+        {
+            if (triggerLocation != 0)
+            {
+                ActivateLocation = triggerLocation;
+                ActivateSequence = triggerSlot;
+            }
         }
 
         public bool HasPosition(CardPosition position)

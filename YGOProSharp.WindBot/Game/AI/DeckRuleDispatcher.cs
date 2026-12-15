@@ -21,6 +21,7 @@ internal sealed class DeckRuleDispatcher
 
     public (MainPhaseAction Command, ClientCard Card)? Main(Executor executor, MainPhase main)
     {
+        List<(CardExecutor Rule, int Index)> postponed = null;
         foreach (var rule in executor.Executors)
         {
             if (rule.Type == ExecutorType.GoToEndPhase && main.CanEndPhase && WithoutCard(executor, rule))
@@ -28,40 +29,51 @@ internal sealed class DeckRuleDispatcher
             if (rule.Type == ExecutorType.GoToBattlePhase && main.CanBattlePhase && WithoutCard(executor, rule))
                 return (new(MainAction.ToBattlePhase), null);
 
-            var candidates = rule.Type switch
+            MainAction? action = rule.Type switch
             {
-                ExecutorType.Activate => main.ActivableCards,
-                ExecutorType.Summon or ExecutorType.SummonOrSet => main.SummonableCards,
-                ExecutorType.SpSummon => main.SpecialSummonableCards,
-                ExecutorType.MonsterSet => main.MonsterSetableCards,
-                ExecutorType.SpellSet => main.SpellSetableCards,
-                ExecutorType.Repos => main.ReposableCards,
+                ExecutorType.Activate => MainAction.Activate,
+                ExecutorType.Summon or ExecutorType.SummonOrSet => MainAction.Summon,
+                ExecutorType.SpSummon => MainAction.SpSummon,
+                ExecutorType.MonsterSet => MainAction.SetMonster,
+                ExecutorType.SpellSet => MainAction.SetSpell,
+                ExecutorType.Repos => MainAction.Repos,
                 _ => null
             };
-            if (candidates == null)
+            if (action == null)
                 continue;
 
+            var candidates = main.Candidates(action.Value);
             for (int i = 0; i < candidates.Count; i++)
             {
                 var card = candidates[i];
                 int desc = rule.Type == ExecutorType.Activate ? main.ActivableDescs[i] : -1;
+                // 同一菜单有单边清场时，先尝试不会破坏己方卡的规则。暂缓的回调不产生预选。
+                if (rule.Type == ExecutorType.Activate && !executor.AI.IsTag
+                    && (rule.CardId == -1 || card?.IsOriginalCode(rule.CardId) == true)
+                    && FieldTargets.HasOneSidedAlternative(executor.Duel.Fields[0], card, main.ActivableCards))
+                {
+                    (postponed ??= []).Add((rule, i));
+                    continue;
+                }
                 if (!Matches(executor, rule, card, desc))
                     continue;
 
-                MainPhaseAction action = rule.Type switch
+                if (rule.Type == ExecutorType.SummonOrSet)
                 {
-                    ExecutorType.Activate => new(MainAction.Activate, main.ActivationIndex(i)),
-                    ExecutorType.SpSummon => main.SpecialSummonAction(i),
-                    ExecutorType.MonsterSet => new(MainAction.SetMonster, card.ActionIndex),
-                    ExecutorType.SpellSet => new(MainAction.SetSpell, card.ActionIndex),
-                    ExecutorType.Repos => new(MainAction.Repos, card.ActionIndex),
-                    ExecutorType.SummonOrSet when main.MonsterSetableCards.Contains(card)
-                        && executor.OnSelectMonsterSummonOrSet(card) => new(MainAction.SetMonster, card.ActionIndex),
-                    _ => main.SummonAction(i)
-                };
-                return (action, card);
+                    int set = main.MonsterSetableCards.IndexOf(card);
+                    if (set >= 0 && executor.OnSelectMonsterSummonOrSet(card))
+                        return (main.Command(MainAction.SetMonster, set), card);
+                }
+                return (main.Command(action.Value, i), card);
             }
         }
+        if (postponed != null)
+            foreach (var (rule, index) in postponed)
+            {
+                var card = main.ActivableCards[index];
+                if (Matches(executor, rule, card, main.ActivableDescs[index]))
+                    return (main.Command(MainAction.Activate, index), card);
+            }
         return null;
     }
 
@@ -78,9 +90,7 @@ internal sealed class DeckRuleDispatcher
             int i = Activation(executor, rule, battle.ActivableCards, battle.ActivableDescs, -1);
             if (i < 0)
                 continue;
-            var card = battle.ActivableCards[i];
-            int index = i < battle.ActivableIndexes.Count ? battle.ActivableIndexes[i] : card.ActionIndex[0];
-            return (new(BattleAction.Activate, index), card);
+            return (battle.Activation(i), battle.ActivableCards[i]);
         }
         return null;
     }
@@ -117,7 +127,31 @@ internal sealed class DeckRuleDispatcher
     private static bool WithoutCard(Executor executor, CardExecutor rule)
     {
         executor.SetCard(rule.Type, null, -1);
-        return rule.Func?.Invoke() ?? true;
+        return Evaluate(executor, rule);
+    }
+
+    // 预检查和规则可能同时登记、消费预选。未命中或异常时，下一条规则应看到原来的队列。
+    // 仅评估可用性时，即使命中也不保留预选。卡组内部字段与任意脚本副作用不由此处管理。
+    internal static bool Evaluate(Executor executor, CardExecutor rule, ClientCard activation = null, bool preview = false)
+    {
+        var before = executor.AI.Selections;
+        bool accepted = false;
+        try
+        {
+            accepted = (activation == null || executor.OnPreActivate(activation))
+                && (rule.Func?.Invoke() ?? true);
+            // 规则刚指定了队友的卡作为全部素材时，在不可取消的选材前退回，连同其预选一起撤销。
+            if (accepted && executor.AI.IsTag && executor.AI.Selections.CommitsTeammateMaterials(before)
+                && rule.Type is ExecutorType.SpSummon or ExecutorType.Summon or ExecutorType.SummonOrSet
+                    or ExecutorType.MonsterSet or ExecutorType.Activate)
+                accepted = false;
+            return accepted;
+        }
+        finally
+        {
+            if (!accepted || preview)
+                executor.AI.Selections = before;
+        }
     }
 
     private bool Matches(Executor executor, CardExecutor rule, ClientCard card, int desc, int timing = -1)
@@ -126,20 +160,24 @@ internal sealed class DeckRuleDispatcher
         if (card == null || (rule.CardId != -1 && !card.IsOriginalCode(rule.CardId)))
             return false;
 
+        if (executor.AI.IsTag && TagTeamPolicy.RisksField(executor.Duel, rule.Type, card, desc))
+            return false;
+
         bool activate = rule.Type == ExecutorType.Activate && card.Id != 0;
         int count = 0;
         if (activate && _activations.TryGetValue(card.Id, out count) && count >= 9)
             return false;
 
         executor.SetCard(rule.Type, card, desc, timing);
-        if (activate && !executor.OnPreActivate(card))
-            return false;
-        if (rule.Func?.Invoke() == false)
+        if (!Evaluate(executor, rule, activate ? card : null))
             return false;
 
         // 同一回合共用原执行器的循环保护，无效状态下最多连续尝试三次。
         if (activate)
+        {
             _activations[card.Id] = count + (card.IsDisabled() ? 3 : 1);
+            executor.AI.PendingEffectCode = card.Id;
+        }
         return true;
     }
 }

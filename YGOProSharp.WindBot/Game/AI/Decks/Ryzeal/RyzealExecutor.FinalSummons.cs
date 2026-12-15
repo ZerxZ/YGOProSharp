@@ -194,15 +194,8 @@ public partial class RyzealExecutor
                 illegalList.AddRange(otherMaterialList);
             }
 
-            if (illegalList.Count() > 1)
-            {
-                List<ClientCard> materialList = illegalList.Take(2).ToList();
-                if (Util.GetBotAvailZonesFromExtraDeck(materialList) > 0)
-                {
-                    AI.SelectMaterials(materialList);
-                    return true;
-                }
-            }
+            if (illegalList.Count > 1 && TrySelectLinkMaterials(illegalList.Take(2).ToList()))
+                return true;
         }
 
         if (Duel.Phase == DuelPhase.Main2)
@@ -218,15 +211,8 @@ public partial class RyzealExecutor
                     enemyOwnerMonsters.AddRange(otherMaterialList);
                 }
 
-                if (enemyOwnerMonsters.Count() > 1)
-                {
-                    List<ClientCard> materialList = enemyOwnerMonsters.Take(2).ToList();
-                    if (Util.GetBotAvailZonesFromExtraDeck(materialList) > 0)
-                    {
-                        AI.SelectMaterials(materialList);
-                        return true;
-                    }
-                }
+                if (enemyOwnerMonsters.Count > 1 && TrySelectLinkMaterials(enemyOwnerMonsters.Take(2).ToList()))
+                    return true;
             }
         }
 

@@ -208,7 +208,12 @@ public sealed partial class AgentDuelSession
                     {
                         pickSingle = 0;
                     }
-                    else if (p.PromptType is "select_card" or "select_place" && p.MinSelect >= 1 && p.Choices.Count >= p.MinSelect)
+                    else if (p.PromptType == "select_place" && p.MinSelect >= 1)
+                    {
+                        // 前几个菜单项可能是同一额外怪兽区的两个坐标。
+                        pickMulti = _pendingPrompt.DefaultIndices;
+                    }
+                    else if (p.PromptType == "select_card" && p.MinSelect >= 1 && p.Choices.Count >= p.MinSelect)
                     {
                         pickMulti = Enumerable.Range(0, p.MinSelect).ToArray();
                     }

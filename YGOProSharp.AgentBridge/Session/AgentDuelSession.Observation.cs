@@ -281,7 +281,8 @@ public sealed partial class AgentDuelSession
         IReadOnlyList<AgentLegalActionChoice> choices,
         Func<int?, IReadOnlyList<int>?, (bool Ok, string Message)> executor,
         string? chainSignature = null,
-        bool allowAutoForced = true)
+        bool allowAutoForced = true,
+        int[]? defaultIndices = null)
     {
         ClearPromptLocked();
 
@@ -302,7 +303,7 @@ public sealed partial class AgentDuelSession
             ? $"{promptType}:{minSelect}..{maxSelect}"
             : (canCancel ? $"{promptType}:cancelable" : promptType);
         AgentPendingPrompt pub = new(id, promptType, hintText, canCancel, minSelect, maxSelect, supportsMulti, submitField, choices, formatKey);
-        _pendingPrompt = new PendingPromptInternal(pub, executor, chainSignature);
+        _pendingPrompt = new PendingPromptInternal(pub, executor, chainSignature, defaultIndices);
         PulseSignalLocked();
     }
 
@@ -677,8 +678,10 @@ public sealed partial class AgentDuelSession
     private sealed class PendingPromptInternal(
         AgentPendingPrompt publicPrompt,
         Func<int?, IReadOnlyList<int>?, (bool Ok, string Message)> handler,
-        string? chainSignature = null)
+        string? chainSignature = null,
+        int[]? defaultIndices = null)
     {
+        public int[]? DefaultIndices { get; } = defaultIndices;
         public AgentPendingPrompt PublicPrompt { get; } = publicPrompt;
         public string? ChainSignature { get; } = chainSignature;
         public (bool Ok, string Message) TryExecute(int? idx, IReadOnlyList<int>? multi) => handler(idx, multi);

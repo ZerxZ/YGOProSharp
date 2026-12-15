@@ -40,7 +40,9 @@ public sealed class WindBotScriptPlanTests
                 then_summon(1002, 95)
                 interrupted_search(1003, 90, 1004)
                 add_rule_group("SolemnTraps")
-                on_activate(1004)
+                on_activate(1004, function()
+                    return not Util:ChainContainsCard(1004, 1) and Util:GetBotAvailZonesForLink() ~= 0
+                end)
             deck_end()
             """;
         if (name.EndsWith(".ers") && !NLuaRuntime.Instance.IsEraScriptAvailable)
@@ -48,6 +50,20 @@ public sealed class WindBotScriptPlanTests
             Assert.Throws<NotSupportedException>(() => Load(name, script));
             return;
         }
+        // 用 .ydk 别名启动合并脚本时，作用域取注册名，和别名及脚本文件名都无关。
+        string bundle = "nested/bundle" + Path.GetExtension(name);
+        using var service = new WindBotService(new WindBotRuntimeOptions
+        {
+            CardRepository = TestNamedRepository(Deck.Main.Select(code => TestNamedCard(code)).ToArray()),
+            LuaRuntime = NLuaRuntime.Instance,
+            LuaScriptProvider = new InMemoryLuaDeckScriptProvider().Add(bundle, script),
+            LuaDecks = [new("Deck", "Alias", bundle)],
+            ThrowOnLuaScriptError = true
+        });
+        using var bot = service.CreateDirectClient(new WindBotInfo { Deck = "Alias", DeckData = Deck, Chat = false });
+        bot.Start();
+        Assert.Equal(nameof(LuaDeckExecutor), bot.ExecutorName);
+
         using var match = new WindBotTestMatch(null, deck: Deck, executor: name, script: script);
         Assert.Equal((int)ClassicIdleCommand.Activate, Open(match, Source, Other));
         MoveFromHand(match, Source, 0, CardLocation.SpellZone, 0);
@@ -78,6 +94,7 @@ public sealed class WindBotScriptPlanTests
     [Fact]
     public void RootsDoNotLeakAcrossDeckScopesOrIntoRuntimeHooks()
     {
+        Assert.Throws<InvalidOperationException>(() => Load("A.lua", "deck('B') on_summon(1001) deck_end()"));
         Assert.ThrowsAny<Exception>(() => Load("A.lua", "add_rule_group('1')"));
         Assert.ThrowsAny<Exception>(() => Load("A.lua", "add_rule_group('Unknown')"));
         Assert.ThrowsAny<Exception>(() => Load("A.lua", """

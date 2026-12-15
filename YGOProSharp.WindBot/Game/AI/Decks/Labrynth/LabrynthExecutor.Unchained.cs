@@ -15,17 +15,15 @@ public partial class LabrynthExecutor
             .ThenBy(card => card.HasType(CardType.Link) ? 0 : 1)
             .ThenBy(card => card.Attack)
             .ToList();
-        List<List<ClientCard>> usableMaterialMultiList = Util.GetLinkMaterials(candidates, 4, 2, 4)
+        var groups = LinkMaterialSearch.Enumerate(candidates, 4, 2, 4)
             .Where(materials => (materials.Contains(anguish)
                     || materials.Count(card => card.HasType(CardType.Link) && card.LinkCount == 2) >= 2
                     || (materials.Count(card => card.HasType(CardType.Link) && card.LinkCount == 2) == 1
                         && materials.Where(card => !card.HasType(CardType.Link) || card.LinkCount != 2)
                             .All(card => expendableMaterials.Contains(card))))
-                && Util.GetBotAvailZonesFromExtraDeck(materials) > 0)
-            .ToList();
+                && Util.GetBotAvailZonesForLink(materials) != 0);
 
-        // check material list
-        foreach (List<ClientCard> currMaterials in usableMaterialMultiList)
+        foreach (var currMaterials in groups)
         {
             bool summonFlag = CheckCanDirectAttack() && GetBotCurrentTotalAttack() < Enemy.LifePoints && GetBotCurrentTotalAttack(currMaterials) + 3000 >= Enemy.LifePoints;
             summonFlag |= GetProblematicEnemyMonster(0) != null && GetProblematicEnemyMonster(3000) == null;

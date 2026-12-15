@@ -35,6 +35,58 @@ public sealed class ClassicSelectionPromptTests
         return duel.Messages.DrainRawBytes();
     }
 
+    [Fact]
+    public void PlaceRelayPreservesSeatAndRejectsSharedExtraZonesInEitherOrder()
+    {
+        var (client, server) = InMemoryNetworkTransport.CreatePair(connected: true);
+        using var session = AgentDuelSession.CreateManual("test", client, EmptyNamedCardRepository.Instance);
+        var game = new Game(new CoreServer());
+        game.CurPlayers[0] = new Player(game, new YGOClient());
+        game.CurPlayers[1] = new Player(game, new YGOClient(server));
+        var analyser = new GameAnalyser(game);
+        server.BeginSend([(byte)StocMessage.JoinGame, 0, 0, 0, 0, 0, 0, 5]);
+        server.BeginSend([(byte)StocMessage.GameMsg, (byte)GameMessage.Start, 1, 5,
+            0x40, 0x1f, 0, 0, 0x40, 0x1f, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
+        var responses = new List<byte[]>();
+        server.DataReceived += data => { if (data[0] == (byte)CtosMessage.Response) responses.Add(data[1..]); };
+        server.BeginReceive();
+
+        // 候选 0 与 1 是共享的同一格，候选 2 是对方右侧灵摆区。
+        Relay(GameMessage.SelectPlace, [1, 2, 0xdf, 0xff, 0xbf, 0x7f]);
+        var prompt = session.GetObservation().PendingPrompt!;
+        Assert.Equal(3, prompt.Choices.Count);
+        Assert.False(session.SubmitAction(null, [0, 1], prompt.PromptId).Success);
+        Assert.False(session.SubmitAction(null, [1, 0], prompt.PromptId).Success);
+        Assert.Empty(responses);
+        Assert.True(session.SubmitAction(null, [2, 0], prompt.PromptId).Success);
+        Assert.Equal([0, (byte)CardLocation.SpellZone, 7, 1, (byte)CardLocation.MonsterZone, 5],
+            Assert.Single(responses));
+
+        responses.Clear();
+        Relay(GameMessage.SelectDisfield, [1, 0, 0xfb, 0xff, 0xff, 0xff]);
+        var optional = session.GetObservation().PendingPrompt!;
+        Assert.True(optional.CanCancel);
+        Assert.True(session.SubmitAction(1, expectedPromptId: optional.PromptId).Success);
+        Assert.Equal([1, 0, 0xff], Assert.Single(responses));
+
+        // 唯一表示形式自动响应后，迟到的重试不能恢复上一条选格询问。
+        responses.Clear();
+        Relay(GameMessage.SelectPosition, [1, 0xe9, 3, 0, 0, 4]);
+        Assert.Null(session.GetObservation().PendingPrompt);
+        Assert.Equal([4, 0, 0, 0], Assert.Single(responses));
+        server.BeginSend([(byte)StocMessage.GameMsg, (byte)GameMessage.Retry]);
+        Assert.Null(session.GetObservation().PendingPrompt);
+
+        void Relay(GameMessage kind, byte[] payload)
+        {
+            byte[] body = [.. payload, 0xab];
+            var reader = new SequenceReader<byte>(new ReadOnlySequence<byte>(body));
+            Assert.Equal(1, analyser.Analyse(kind, ref reader, body));
+            Assert.True(reader.TryRead(out byte next));
+            Assert.Equal(0xab, next);
+        }
+    }
+
     [Theory]
     [InlineData(GameMessage.SelectChain)]
     [InlineData(GameMessage.SelectSum)]

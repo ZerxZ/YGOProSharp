@@ -1,13 +1,13 @@
 namespace YGOProSharp.Tests;
 
-public sealed class WindBotLuaAndDialogTests
+public sealed partial class WindBotLuaAndDialogTests
 {
     [Fact]
     public void WindBotLuaXmakeStyleDslSupportsScopesRulesAndHooks()
     {
         WindBot.Game.Duel duel = new();
-        WindBot.Game.GameClient client = new(new WindBot.WindBotInfo { Deck = "DeckBeta" }, TestNamedRepository());
-        WindBot.Game.GameAI ai = new(client, duel);
+        using WindBot.Game.GameClient client = new(new WindBot.WindBotInfo { Deck = "DeckBeta" }, TestNamedRepository());
+        using WindBot.Game.GameAI ai = new(client, duel);
 
         int initCalls = 0;
         int newTurnCalls = 0;
@@ -103,6 +103,8 @@ public sealed class WindBotLuaAndDialogTests
             AssertEqual(1, disposeCalls);
             AssertTrue(runtime.CreatedContexts[0].Disposed);
             AssertTrue(runtime.CreatedContexts[0].TrackedFunctions.All(f => f.Disposed));
+            VerifyRuleBindings(ai);
+            VerifyDeckRegistrations();
         }
         finally
         {
@@ -113,24 +115,30 @@ public sealed class WindBotLuaAndDialogTests
     [Fact]
     public void WindBotGameBehaviorDisposesLuaExecutorOnFailure()
     {
-        FakeLuaRuntime runtime = new(_ => { });
+        FakeLuaRuntime runtime = new(context =>
+        {
+            context.Functions["OnDispose"] = new FakeLuaFunction(_ => throw new IOException("dispose failed"));
+        });
         WindBot.Game.AI.Lua.InMemoryLuaDeckScriptProvider memoryProvider = new();
         memoryProvider.Add("LeakCheckDeck", "-- leak check");
 
         try
         {
             WindBot.Game.AI.DecksManager.ResetLua();
-            WindBot.Game.AI.DecksManager.ConfigureLua(runtime, memoryProvider);
+            WindBot.Game.AI.DecksManager.ConfigureLua(runtime, memoryProvider, throwOnScriptError: true);
 
-            WindBot.Game.GameClient client = new(new WindBot.WindBotInfo
+            using WindBot.Game.GameClient client = new(new WindBot.WindBotInfo
             {
                 Deck = "LeakCheckDeck",
                 DeckFile = "missing_ydk_" + Guid.NewGuid().ToString("N")
             }, TestNamedRepository());
 
-            AssertThrows<InvalidOperationException>(() => _ = new WindBot.Game.GameBehavior(client, TestNamedRepository()));
+            var error = Assert.Throws<InvalidOperationException>(() => new WindBot.Game.GameBehavior(client, TestNamedRepository()));
+            Assert.Contains(client.DeckFile, error.Message);
             AssertEqual(1, runtime.CreatedContexts.Count);
             AssertTrue(runtime.CreatedContexts[0].Disposed);
+            VerifyLoadFailures(aiClient: client);
+            VerifyLuaResourceOwnership(client);
         }
         finally
         {
@@ -290,6 +298,9 @@ public sealed class WindBotLuaAndDialogTests
             // 确认 XLua 释放安全：全部上下文与 ILuaFunction 均已释放
             AssertTrue(runtime.CreatedContexts.All(c => c.Disposed));
             AssertTrue(runtime.CreatedContexts.All(c => c.TrackedFunctions.All(f => f.Disposed)));
+            VerifyDialogFallbacks(tempDir);
+            VerifyDialogLifecycle();
+            VerifyDialogHookSelection();
         }
         finally
         {
@@ -323,14 +334,22 @@ public sealed class WindBotLuaAndDialogTests
         foreach (string dialogFile in dialogFiles)
         {
             string dialogName = Path.GetFileNameWithoutExtension(dialogFile);
-            WindBot.Game.GameClient client = new(new WindBot.WindBotInfo
+            using WindBot.Game.GameClient client = new(new WindBot.WindBotInfo
             {
                 Dialog = dialogName,
                 Chat = false
             }, TestNamedRepository());
 
-            WindBot.Game.AI.Dialogs dialogs = new(client);
+            using WindBot.Game.AI.Dialogs dialogs = new(client);
+            using var json = JsonDocument.Parse(File.ReadAllText(dialogFile));
+            foreach (var field in json.RootElement.EnumerateObject())
+            {
+                if (field.Value.ValueKind == JsonValueKind.Array)
+                    Assert.Equal(field.Value.EnumerateArray().Select(line => line.GetString()), dialogs.GetLines(field.Name));
+            }
             dialogs.SendWelcome();
         }
+
+        VerifyBundledDialogScripts(dialogsDir);
     }
 }

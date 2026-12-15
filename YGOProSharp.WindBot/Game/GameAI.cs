@@ -1,1546 +1,221 @@
-using System;
-using System.Linq;
-using System.Collections.Immutable;
-using YGOProSharp.Core;
-using System.Collections.Generic;
-using System.Threading;
 using WindBot.Game.AI;
-using YGOProSharp.Abstractions.Ocg.Enums;
 
-namespace WindBot.Game
+namespace WindBot.Game;
+
+public partial class GameAI : IDisposable
 {
-    public class GameAI : IDisposable
+    public GameClient Game { get; private set; }
+    public Duel Duel { get; private set; }
+    private Executor _executor;
+    public Executor Executor
     {
-        public GameClient Game { get; private set; }
-        public Duel Duel { get; private set; }
-        private Executor _executor;
-        public Executor Executor
+        get => _executor;
+        set
         {
-            get => _executor;
-            set
-            {
-                if (ReferenceEquals(_executor, value))
-                    return;
-                _executor = value;
-                _rules.ResetTurn();
-                if (Game.Strategy == null)
-                    _skills = value?.DeclaredStrategy is { } plan ? new SkillDecisions(Game, Duel, plan) : null;
-            }
-        }
-
-        private SkillDecisions _skills;
-        internal EffectPlanTracker EffectPlans => _skills?.EffectPlans;
-        internal SummonTracker Summons => _skills?.Summons;
-        internal BattleTracker Battles => _skills?.Battles;
-
-        internal void ResetPlans()
-        {
-            EffectPlans?.Reset();
-            Summons?.Reset();
-            Battles?.Reset();
-        }
-
-        internal bool IsTag { get; set; }
-
-        internal void EnableAdvice() => _skills ??= new SkillDecisions(Game, Duel, new WindBotPlayer());
-
-        private Dialogs _dialogs;
-        private bool _disposed;
-
-        private readonly DeckRuleDispatcher _rules = new();
-
-        private bool _selectingPendulumSummon;
-
-        private ClientCard _pendingAttacker;
-        private ClientCard _pendingAttackTarget;
-        private ISet<ClientCard> _attackersWithInvalidPreselectedTarget = new HashSet<ClientCard>();
-
-        public GameAI(GameClient game, Duel duel)
-        {
-            Game = game;
-            Duel = duel;
-
-            if (game.Strategy != null)
-                _skills = new SkillDecisions(game, duel, game.Strategy);
-            _dialogs = new Dialogs(game, duel);
-        }
-
-        public void Dispose()
-        {
-            if (_disposed)
+            if (ReferenceEquals(_executor, value))
                 return;
-
-            _disposed = true;
-            (Executor as IDisposable)?.Dispose();
-            _dialogs?.Dispose();
-        }
-
-        public Dialogs Dialogs => _dialogs;
-
-        private string ResolveDialogCardName(ClientCard card, bool allowFacedownFallback = false)
-        {
-            if (card == null || card.Id <= 0)
-                return allowFacedownFallback ? _dialogs.FacedownMonsterName : null;
-
-            return Game != null
-                ? Game.ResolveCardName(card.Id, card.Name)
-                : (card.Name ?? $"#{card.Id}");
-        }
-
-        private void CheckSurrender()
-        {
-            if (_rules.Surrender(Executor))
-            {
-                _dialogs.SendSurrender();
-                Game.Surrender();
-            }
-        }
-
-        /// <summary>
-        /// Called when the AI got the error message.
-        /// </summary>
-        public void OnRetry()
-        {
-            _dialogs.SendSorry();
-        }
-
-        public void OnDeckError(string card)
-        {
-            _dialogs.SendDeckSorry(card);
-            if (!Game.IsInMemoryTransport)
-                Thread.Sleep(1000);
-            _dialogs.SendSurrender();
-            Game.Connection.Close();
-        }
-
-        /// <summary>
-        /// Called when the AI join the game.
-        /// </summary>
-        public void OnJoinGame()
-        {
-            _dialogs.SendWelcome();
-        }
-
-        /// <summary>
-        /// 当其他玩家进入当前房间时触发欢迎语（解决 Bot 先于人类入房时欢迎语无人可见的问题）。
-        /// </summary>
-        public void OnPlayerEnter(string playerName)
-        {
-            _dialogs.SendWelcome();
-        }
-
-        /// <summary>
-        /// Called when the duel starts.
-        /// </summary>
-        public void OnStart()
-        {
-            ResetPlans();
-            _dialogs.SendDuelStart();
-        }
-
-        /// <summary>
-        /// Customized called when the AI do something in a duel.
-        /// </summary>
-        public void SendCustomChat(int index, params object[] opts)
-        {
-            _dialogs.SendCustomChat(index, opts);
-        }
-
-        /// <summary>
-        /// Called when the AI do the rock-paper-scissors.
-        /// </summary>
-        /// <returns>1 for Scissors, 2 for Rock, 3 for Paper.</returns>
-        public int OnRockPaperScissors()
-        {
-            return Executor.OnRockPaperScissors();
-        }
-
-        /// <summary>
-        /// Called when the AI won the rock-paper-scissors.
-        /// </summary>
-        /// <returns>True if the AI should begin first, false otherwise.</returns>
-        public bool OnSelectHand()
-        {
-            return Executor.OnSelectHand();
-        }
-
-        /// <summary>
-        /// Called when any player draw card.
-        /// </summary>
-        public void OnDraw(int player)
-        {
-            Executor.OnDraw(player);
-        }
-
-        /// <summary>
-        /// Called when it's a new turn.
-        /// </summary>
-        public void OnNewTurn()
-        {
-            ResetPlans();
-            _rules.ResetTurn();
-            Executor.OnNewTurn();
-        }
-
-        /// <summary>
-        /// Called when it's a new phase.
-        /// </summary>
-        public void OnNewPhase()
-        {
-            _pendingAttacker = null;
-            _pendingAttackTarget = null;
-            _attackersWithInvalidPreselectedTarget.Clear();
-            ResetPlans();
-            ClearSelections();
-            _selectingPendulumSummon = false;
-            if (Duel.Player == 0 && Duel.Phase == DuelPhase.Draw)
-            {
-                _dialogs.SendNewTurn();
-            }
-            Executor.OnNewPhase();
-            CheckSurrender();
-        }
-
-        public void OnMove(ClientCard card, int previousControler, int previousLocation, int currentControler, int currentLocation)
-        {
-            Battles?.Moved(card);
-            if (previousLocation == (int)CardLocation.MonsterZone || currentLocation == (int)CardLocation.MonsterZone)
-                _attackersWithInvalidPreselectedTarget.Clear();
-            Executor.OnMove(card, previousControler, previousLocation, currentControler, currentLocation);
-        }
-
-        /// <summary>
-        /// Called when a card's battle position changes without leaving its zone.
-        /// </summary>
-        public void OnPosChange(ClientCard card, int previousPosition, int currentPosition)
-        {
-            if (card.Location == CardLocation.MonsterZone && previousPosition != currentPosition)
-                _attackersWithInvalidPreselectedTarget.Clear();
-            Executor.OnPosChange(card, previousPosition, currentPosition);
-        }
-
-        /// <summary>
-        /// Called when an attack has been declared and its battling monsters have been recorded.
-        /// </summary>
-        public void OnAttack()
-        {
-            Battles?.Announced(Duel.Fields[0].BattlingMonster);
-            _pendingAttacker = null;
-            _pendingAttackTarget = null;
-            _attackersWithInvalidPreselectedTarget.Clear();
-        }
-
-        /// <summary>
-        /// Called when the AI got attack directly.
-        /// </summary>
-        public void OnDirectAttack(ClientCard card)
-        {
-            _dialogs.SendOnDirectAttack(ResolveDialogCardName(card));
-            CheckSurrender();
-        }
-
-        /// <summary>
-        /// Called when a chain is executed.
-        /// </summary>
-        /// <param name="card">Card who is chained.</param>
-        /// <param name="player">Player who is currently chaining.</param>
-        public void OnChaining(ClientCard card, int player)
-        {
-            Executor.OnChaining(player,card);
-        }
-
-        public void OnSummoning()
-        {
-            Executor.OnSummoning();
-        }
-
-        public void OnChainSolved(int chainIndex)
-        {
-            EffectPlans?.Solved(chainIndex);
-            Executor.OnChainSolved(chainIndex);
-        }
-
-        /// <summary>
-        /// Called when card is successfully special summoned.
-        /// Used on monsters that can only special summoned once per turn.
-        /// </summary>
-        public void OnSpSummoned()
-        {
-            Executor.OnSpSummoned();
-        }
-
-        public void OnSpSummoning()
-        {
-            _selectingPendulumSummon = false;
-            Executor.OnSpSummoning();
-        }
-        
-        /// <summary>
-        /// Called when a chain has been solved.
-        /// </summary>
-        public void OnChainEnd()
-        {
-            Summons?.Reset();
-            EffectPlans?.EndChain();
-            ClearSelections();
-            Executor.OnChainEnd();
-            CheckSurrender();
-        }
-
-        private void ClearSelections()
-        {
-            m_selector.Clear();
-            m_position.Clear();
-            m_selector_pointer = -1;
-            m_materialSelector = null;
-            m_materialSelectorHint = 0;
-            m_place = 0;
-            m_option = -1;
-            m_number = -1;
-            m_announce = 0;
-            m_yesno = -1;
-            m_attributes.Clear();
-            m_races.Clear();
-        }
-
-        /// <summary>
-        /// Called when a PlayerHint message is received (e.g. effect description add/remove hints).
-        /// </summary>
-        /// <param name="player">Player index</param>
-        /// <param name="hintType">Hint type, see PlayerHintType (DescAdd=6, DescRemove=7)</param>
-        /// <param name="description">Effect description id (peffect->description)</param>
-        public void OnPlayerHint(int player, int hintType, int description)
-        {
-            Executor.OnPlayerHint(player, hintType, description);
-        }
-
-        /// <summary>
-        /// Called when a zone hint is received.
-        /// </summary>
-        /// <param name="player">Player index.</param>
-        /// <param name="zone">Zone data (hinted zones, bit field).</param>
-        public void OnHintZone(int player, int zone)
-        {
-            Executor.OnHintZone(player, zone);
-        }
-
-        /// <summary>
-        /// Called when receiving annouce
-        /// </summary>
-        /// <param name="player">Player who announce.</param>
-        /// <param name="data">Annouced info.</param>
-        public void OnReceivingAnnouce(int player, int data)
-        {
-            Executor.OnReceivingAnnouce(player, data);
-        }
-
-        /// <summary>
-        /// Called when the AI has to do something during the battle phase.
-        /// </summary>
-        /// <param name="battle">Informations about usable cards.</param>
-        /// <returns>A new BattlePhaseAction containing the action to do.</returns>
-        public BattlePhaseAction OnSelectBattleCmd(BattlePhase battle)
-        {
-            _pendingAttacker = null;
-            _pendingAttackTarget = null;
-            var advice = Game.Advisor?.Capture(Game.InstanceId);
-            if (!IsTag && _skills?.Select(battle, _attackersWithInvalidPreselectedTarget, advice) is { } choice)
-                return choice;
-
-            if (_rules.Battle(Executor, battle) is { } decision)
-            {
-                if (decision.Command.Action == BattlePhaseAction.BattleAction.Activate)
-                    _dialogs.SendChaining(ResolveDialogCardName(decision.Card));
-                else if (decision.Command.Action == BattlePhaseAction.BattleAction.ToEndPhase)
-                    _dialogs.SendEndTurn();
-                return decision.Command;
-            }
-
-            // Sort the attackers and defenders, make monster with higher battle power go first.
-            List<ClientCard> attackers = battle.AttackableCards
-                .Where(card => !_attackersWithInvalidPreselectedTarget.Contains(card))
-                .ToList();
-            attackers.Sort(CardContainer.CompareCardAttackPower);
-            attackers.Reverse();
-
-            List<ClientCard> defenders = new List<ClientCard>(Duel.Fields[1].GetMonsters());
-            defenders.Sort(CardContainer.CompareDefensePower);
-            defenders.Reverse();
-
-            if (attackers.Count > 0)
-            { // bad indent, just to reduce the diff
-
-            // Let executor decide which card should attack first.
-            ClientCard selected = Executor.OnSelectAttacker(attackers, defenders);
-            if (selected != null && attackers.Contains(selected))
-            {
-                attackers.Remove(selected);
-                attackers.Insert(0, selected);
-            }
-
-            // Check for the executor.
-            BattlePhaseAction result = Executor.OnBattle(attackers, defenders);
-            if (result != null)
-                return result;
-
-            if (defenders.Count == 0)
-            {
-                // Attack with the monster with the lowest attack first
-                ClientCard attacker = attackers[attackers.Count - 1];
-                return Attack(attacker, null);
-            }
-            else
-            {
-                for (int k = 0; k < attackers.Count; ++k)
-                {
-                    ClientCard attacker = attackers[k];
-                    attacker.IsLastAttacker = (k == attackers.Count - 1);
-                    result = Executor.OnSelectAttackTarget(attacker, defenders);
-                    if (result != null)
-                        return result;
-                }
-            }
-
-            } // end of if (attackers.Count > 0)
-
-            if (battle.CanMainPhaseTwo)
-                return ToMainPhase2();
-            if (battle.CanEndPhase)
-                return ToEndPhase();
-
-            Logger.DebugWriteLine("No monster to attack, but can't leave battle phase.", true);
-            if (battle.AttackableCards.Count > 0)
-            {
-                BattlePhaseAction fallbackAction = Attack(battle.AttackableCards[0], (defenders.Count == 0) ? null : defenders[0]);
-                _pendingAttacker = null; // don't fall into the preselected attack target logic which can cancel the attack and cause an infinite loop
-                _pendingAttackTarget = null;
-                return fallbackAction;
-            }
-            if (battle.ActivableCards.Count > 0)
-            {
-                int actionIndex = battle.ActivableIndexes.Count > 0 ? battle.ActivableIndexes[0] : battle.ActivableCards[0].ActionIndex[0];
-                return new BattlePhaseAction(BattlePhaseAction.BattleAction.Activate, actionIndex);
-            }
-            return ToEndPhase();
-        }
-
-        internal bool? SelectTriggerWithSkills(ClientCard card, int code, int description) =>
-            IsTag ? null : _skills?.SelectTrigger(card, code, description);
-
-        internal void BindSummonTrigger(int side, int code, CardLocation location, int slot, int description)
-        {
-            if (!IsTag)
-                _skills?.BindAutomatic(side, code, location, slot, description);
-        }
-
-        internal int? SelectChainWithSkills(ClassicChainPrompt prompt) =>
-            IsTag ? null : _skills?.SelectChain(prompt);
-
-        internal void SkipSelection() => _skills?.SkipSelection();
-
-        internal ImmutableArray<int>? SelectSumWithSkills(ClassicSumPrompt prompt, int hint)
-        {
-            if (_skills == null || IsTag)
-                return null;
-            if (HaveSelectedCards())
-            {
-                _skills.SkipSelection();
-                return null;
-            }
-            return _skills.SelectSum(prompt, hint);
-        }
-
-        internal ImmutableArray<int>? SelectWithSkills(ClassicCardPrompt prompt, int hint, bool stepwise)
-        {
-            if (_skills == null || IsTag)
-                return null;
-            if (HaveSelectedCards()
-                || hint == HintMsg.AttackTarget && _pendingAttacker != null
-                || hint == HintMsg.SpSummon && _selectingPendulumSummon && Summons.Materials == null)
-            {
-                if (hint == HintMsg.AttackTarget)
-                    Battles.Reset();
-                _skills.SkipSelection();
-                return null;
-            }
-            if (hint == HintMsg.AttackTarget && !stepwise
-                && Battles.PickTarget(prompt, _attackersWithInvalidPreselectedTarget) is { } target)
-                return target;
-            return _skills.SelectCards(prompt, hint, stepwise);
-        }
-
-        /// <summary>
-        /// Called when the AI has to select one or more cards.
-        /// </summary>
-        /// <param name="cards">List of available cards.</param>
-        /// <param name="min">Minimal quantity.</param>
-        /// <param name="max">Maximal quantity.</param>
-        /// <param name="hint">The hint message of the select.</param>
-        /// <param name="cancelable">True if you can return an empty list.</param>
-        /// <returns>A new list containing the selected cards.</returns>
-        public IList<ClientCard> OnSelectCard(IList<ClientCard> cards, int min, int max, int hint, bool cancelable)
-        {
-            IList<ClientCard> result;
-
-            // Check for the pendulum summon selection first.
-            if (hint == HintMsg.SpSummon && _selectingPendulumSummon)
-            {
-                result = Executor.OnSelectPendulumSummon(cards, min, max);
-                result = ValidateCardSelection(result, cards, min, max, cancelable);
-                if (result != null)
-                    return result;
-            }
-
-            // Attack target selection uses GameMessage.SelectCard.
-            // Some scripts also use this HintMsg so check _pendingAttacker.
-            if (hint == HintMsg.AttackTarget && _pendingAttacker != null)
-            {
-                if (_pendingAttackTarget != null && cards.Contains(_pendingAttackTarget))
-                {
-                    var target = new List<ClientCard> { _pendingAttackTarget };
-                    return target;
-                }
-                else
-                {
-                    // TODO: Avoid this by redefining the attack logic.
-                    Logger.DebugWriteLine("The preselected attack target is not in the list of legal targets.", true);
-                    if (cancelable)
-                    {
-                        _attackersWithInvalidPreselectedTarget.Add(_pendingAttacker);
-                        _pendingAttacker = null;
-                        _pendingAttackTarget = null;
-                        return new List<ClientCard>();
-                    }
-                    // else: use default selection below, which will attack the monster we don't want.
-                }
-            }
-
-            // Check for the executor.
-            result = Executor.OnSelectCard(cards, min, max, hint, cancelable);
-            result = ValidateCardSelection(result, cards, min, max, cancelable);
-            if (result != null)
-                return result;
-
-            CardSelector selector = null;
-            if (hint == HintMsg.FusionMaterial || hint == HintMsg.SynchroMaterial || hint == HintMsg.XyzMaterial || hint == HintMsg.LinkMaterial)
-            {
-                if (m_materialSelector != null)
-                {
-                    //Logger.DebugWriteLine("m_materialSelector");
-                    selector = m_materialSelector;
-                }
-                else
-                {
-                    if (hint == HintMsg.FusionMaterial)
-                        result = Executor.OnSelectFusionMaterial(cards, min, max);
-                    if (hint == HintMsg.SynchroMaterial)
-                        result = Executor.OnSelectSynchroMaterial(cards, new List<ClientCard>(), 0, min, max);
-                    if (hint == HintMsg.XyzMaterial)
-                        result = Executor.OnSelectXyzMaterial(cards, min, max);
-                    if (hint == HintMsg.LinkMaterial)
-                        result = Executor.OnSelectLinkMaterial(cards, min, max);
-
-                    result = ValidateCardSelection(result, cards, min, max, cancelable);
-                    if (result != null)
-                        return result;
-
-                    // Update the next selector.
-                    selector = GetSelectedCards();
-                }
-            }
-            else
-            {
-                if (m_materialSelector != null && hint == m_materialSelectorHint)
-                {
-                    //Logger.DebugWriteLine("m_materialSelector hint match");
-                    selector = m_materialSelector;
-                }
-                else
-                {
-                    // Update the next selector.
-                    selector = GetSelectedCards();
-                }
-            }
-
-            // If we selected a card, use this card.
-            if (selector != null)
-                return selector.Select(cards, min, max);
-
-            // Always select the first available cards and choose the minimum.
-            IList<ClientCard> selected = new List<ClientCard>();
-            if (cards.Count >= min)
-            {
-                for (int i = 0; i < min; ++i)
-                    selected.Add(cards[i]);
-            }
-
-            if (hint == HintMsg.AttackTarget && cancelable)
-                Logger.DebugWriteLine("Attack target selection not covered by _pendingAttacker.", true);
-
-            return selected;
-        }
-
-        private IList<ClientCard> ValidateCardSelection(IList<ClientCard> selected, IList<ClientCard> cards, int min, int max, bool cancelable)
-        {
-            if (selected == null)
-                return null;
-
-            bool validCount = selected.Count >= min && selected.Count <= max;
-            if (cancelable && selected.Count == 0)
-                validCount = true;
-
-            if (!validCount || selected.Distinct().Count() != selected.Count || selected.Any(card => card == null || !cards.Contains(card)))
-            {
-                Logger.WriteErrorLine("Invalid card selection returned by executor, using default selection.");
-                return null;
-            }
-
-            return selected;
-        }
-
-        /// <summary>
-        /// Called when the AI can chain (activate) a card.
-        /// </summary>
-        /// <param name="cards">List of activable cards.</param>
-        /// <param name="descs">List of effect descriptions.</param>
-        /// <param name="forced">You can't return -1 if this param is true.</param>
-        /// <param name="timing">Current hint timing</param>
-        /// <returns>Index of the activated card or -1.</returns>
-        public int OnSelectChain(IList<ClientCard> cards, IList<int> descs, IList<bool> forces, int timing = -1)
-        {
-            Executor.OnSelectChain(cards);
-            int index = _rules.Chain(Executor, cards, descs, timing);
-            if (index >= 0)
-            {
-                _dialogs.SendChaining(ResolveDialogCardName(cards[index]));
-                return index;
-            }
-            for (int i = 0; i < forces.Count; ++i)
-            {
-                if (forces[i])
-                {
-                    // If the card is forced, we have to activate it.
-                    _dialogs.SendChaining(ResolveDialogCardName(cards[i]));
-                    return i;
-                }
-            }
-            // Don't do anything.
-            return -1;
-        }
-        
-        /// <summary>
-        /// Called when the AI has to use one or more counters.
-        /// </summary>
-        /// <param name="type">Type of counter to use.</param>
-        /// <param name="quantity">Quantity of counter to select.</param>
-        /// <param name="cards">List of available cards.</param>
-        /// <param name="counters">List of available counters.</param>
-        /// <returns>List of used counters.</returns>
-        public IList<int> OnSelectCounter(int type, int quantity, IList<ClientCard> cards, IList<int> counters)
-        {
-            // Always select the first available counters.
-            int[] used = new int[counters.Count];
-            int i = 0;
-            while (quantity > 0 && i < counters.Count)
-            {
-                if (counters[i] >= quantity)
-                {
-                    used[i] = quantity;
-                    quantity = 0;
-                }
-                else
-                {
-                    used[i] = counters[i];
-                    quantity -= counters[i];
-                }
-                i++;
-            }
-            return used;
-        }
-
-        /// <summary>
-        /// Called when the AI has to sort cards.
-        /// </summary>
-        /// <param name="cards">Cards to sort.</param>
-        /// <returns>List of sorted cards.</returns>
-        public IList<ClientCard> OnCardSorting(IList<ClientCard> cards)
-        {
-
-            IList<ClientCard> result = Executor.OnCardSorting(cards);
-            if (result != null)
-                return result;
-            result = new List<ClientCard>();
-            // TODO: use selector
-            result = cards.ToList();
-            return result;
-        }
-
-        /// <summary>
-        /// Called when the AI has to choose to activate or not an effect.
-        /// </summary>
-        /// <param name="card">Card to activate.</param>
-        /// <returns>True for yes, false for no.</returns>
-        public bool OnSelectEffectYn(ClientCard card, int desc)
-        {
-            return _rules.Effect(Executor, card, desc);
-        }
-
-        /// <summary>
-        /// Called when the AI has to do something during the main phase.
-        /// </summary>
-        /// <param name="main">A lot of informations about the available actions.</param>
-        /// <returns>A new MainPhaseAction containing the action to do.</returns>
-        public MainPhaseAction OnSelectIdleCmd(MainPhase main)
-        {
-            _selectingPendulumSummon = false;
-            var advice = Game.Advisor?.Capture(Game.InstanceId);
-            CheckSurrender();
-            if (!IsTag && _skills?.Select(main, advice) is { } choice)
-            {
-                _selectingPendulumSummon = Summons.Materials?.Kind == BotMaterialKind.Pendulum;
-                return choice;
-            }
-            if (_rules.Main(Executor, main) is { } selected)
-            {
-                var card = selected.Card;
-                switch (selected.Command.Action)
-                {
-                    case MainPhaseAction.MainAction.Activate:
-                        _dialogs.SendActivate(ResolveDialogCardName(card));
-                        break;
-                    case MainPhaseAction.MainAction.SetMonster:
-                        _dialogs.SendSetMonster();
-                        break;
-                    case MainPhaseAction.MainAction.SpSummon:
-                        _selectingPendulumSummon = card.HasType(CardType.Pendulum)
-                            && (card == Executor.Util.GetPZone(0, 0) || card == Executor.Util.GetPZone(0, 1));
-                        if (!_selectingPendulumSummon)
-                            _dialogs.SendSummon(ResolveDialogCardName(card));
-                        break;
-                    case MainPhaseAction.MainAction.Summon:
-                        _dialogs.SendSummon(ResolveDialogCardName(card));
-                        break;
-                    case MainPhaseAction.MainAction.ToEndPhase:
-                        _dialogs.SendEndTurn();
-                        break;
-                }
-                return selected.Command;
-            }
-
-            if (main.CanBattlePhase && (Duel.Fields[0].HasAttackingMonster() || !main.CanEndPhase))
-                return new MainPhaseAction(MainPhaseAction.MainAction.ToBattlePhase);
-
-            if (main.CanEndPhase)
-            {
-                _dialogs.SendEndTurn();
-                return new MainPhaseAction(MainPhaseAction.MainAction.ToEndPhase);
-            }
-
-            if (main.CanBattlePhase)
-                return new MainPhaseAction(MainPhaseAction.MainAction.ToBattlePhase);
-            if (main.ActivableCards.Count > 0)
-            {
-                return new MainPhaseAction(MainPhaseAction.MainAction.Activate, main.ActivationIndex(0));
-            }
-            if (main.SummonableCards.Count > 0)
-                return main.SummonAction(0);
-            if (main.SpecialSummonableCards.Count > 0)
-                return main.SpecialSummonAction(0);
-            if (main.ReposableCards.Count > 0)
-                return new MainPhaseAction(MainPhaseAction.MainAction.Repos, main.ReposableCards[0].ActionIndex);
-            if (main.MonsterSetableCards.Count > 0)
-                return new MainPhaseAction(MainPhaseAction.MainAction.SetMonster, main.MonsterSetableCards[0].ActionIndex);
-            if (main.SpellSetableCards.Count > 0)
-                return new MainPhaseAction(MainPhaseAction.MainAction.SetSpell, main.SpellSetableCards[0].ActionIndex);
-
-            _dialogs.SendEndTurn();
-            return new MainPhaseAction(MainPhaseAction.MainAction.ToEndPhase);
-        }
-
-        /// <summary>
-        /// Called when the AI has to select an option.
-        /// </summary>
-        /// <param name="options">List of available options.</param>
-        /// <returns>Index of the selected option.</returns>
-        public int OnSelectOption(IList<int> options)
-        {
-            int selectorSelected = m_option;
-            m_option = -1;
-
-            int result = Executor.OnSelectOption(options);
-            if (result >= 0 && result < options.Count)
-                return result;
-
-            if (selectorSelected >= 0 && selectorSelected < options.Count)
-                return selectorSelected;
-
-            return 0; // Always select the first option.
-        }
-
-        public uint OnSelectPlace(int cardId, int count, uint available)
-        {
-            if (count > 1)
-            {
-                m_place = 0;
-                return OnSelectDisfield(cardId, count, available);
-            }
-
-            int player;
-            CardLocation location;
-            int filter;
-            if ((available & 0x7fu) != 0)
-            {
-                player = 0;
-                location = CardLocation.MonsterZone;
-                filter = (int)(available & (uint)Zones.MonsterZones);
-            }
-            else if ((available & 0x1f00u) != 0)
-            {
-                player = 0;
-                location = CardLocation.SpellZone;
-                filter = (int)((available >> 8) & (uint)Zones.SpellZones);
-            }
-            else if ((available & 0x2000u) != 0)
-            {
-                player = 0;
-                location = CardLocation.FieldZone;
-                filter = Zones.FieldZone;
-            }
-            else if ((available & 0xc000u) != 0)
-            {
-                player = 0;
-                location = CardLocation.PendulumZone;
-                filter = (int)((available >> 14) & (uint)Zones.PendulumZones);
-            }
-            else if ((available & 0x7f0000u) != 0)
-            {
-                player = 1;
-                location = CardLocation.MonsterZone;
-                filter = (int)((available >> 16) & (uint)Zones.MonsterZones);
-            }
-            else if ((available & 0x1f000000u) != 0)
-            {
-                player = 1;
-                location = CardLocation.SpellZone;
-                filter = (int)((available >> 24) & (uint)Zones.SpellZones);
-            }
-            else if ((available & 0x20000000u) != 0)
-            {
-                player = 1;
-                location = CardLocation.FieldZone;
-                filter = Zones.FieldZone;
-            }
-            else
-            {
-                player = 1;
-                location = CardLocation.PendulumZone;
-                filter = (int)((available >> 30) & (uint)Zones.PendulumZones);
-            }
-
-            int selector_selected = m_place;
-            m_place = 0;
-
-            int executor_selected = Executor.OnSelectPlace(cardId, player, location, filter);
-
-            if ((executor_selected & filter) > 0)
-                filter &= executor_selected;
-            else if ((selector_selected & filter) > 0)
-                filter &= selector_selected;
-
-            // TODO: Some helpers for prefering linked zones or non-linked zones
-
-            int sequence = 0;
-            if (location != CardLocation.PendulumZone && location != CardLocation.FieldZone)
-            {
-                if ((filter & Zones.z2) != 0) sequence = 2;
-                else if ((filter & Zones.z1) != 0) sequence = 1;
-                else if ((filter & Zones.z3) != 0) sequence = 3;
-                else if ((filter & Zones.z0) != 0) sequence = 0;
-                else if ((filter & Zones.z4) != 0) sequence = 4;
-                else if ((filter & Zones.z6) != 0) sequence = 6;
-                else if ((filter & Zones.z5) != 0) sequence = 5;
-            }
-            else
-            {
-                location = CardLocation.SpellZone;
-                if ((filter & Zones.FieldZone) != 0) sequence = 5;
-                if ((filter & Zones.z0) != 0) sequence = 6;
-                if ((filter & Zones.z1) != 0) sequence = 7;
-            }
-            return 1u << (player * 16 + (location == CardLocation.MonsterZone ? 0 : 8) + sequence);
-        }
-
-        public uint OnSelectDisfield(int hint, int count, uint available)
-        {
-            int required = System.Math.Max(1, count);
-            uint executorSelected = Executor.OnSelectDisfield(hint, count, available) & available;
-            int executorSelectedCount = 0;
-            for (uint pending = executorSelected; pending != 0; pending &= pending - 1u)
-                ++executorSelectedCount;
-            bool selectsMirroredExtraMonsterZones =
-                (executorSelected & ((1u << 5) | (1u << 22))) == ((1u << 5) | (1u << 22))
-                || (executorSelected & ((1u << 6) | (1u << 21))) == ((1u << 6) | (1u << 21));
-            if (executorSelectedCount == required && !selectsMirroredExtraMonsterZones)
-                return executorSelected;
-
-            // Select zones in central order, opponent's zones first.
-            IList<uint> zones = new List<uint>();
-            int[] monsterZoneOrder = { 2, 1, 3, 0, 4, 6, 5 };
-            int[] spellZoneOrder = { 2, 1, 3, 0, 4 };
-            foreach (int player in new[] { 1, 0 })
-            {
-                int offset = player * 16;
-                foreach (int sequence in monsterZoneOrder)
-                {
-                    uint zone = 1u << (offset + sequence);
-                    if ((available & zone) != 0)
-                        zones.Add(zone);
-                }
-                foreach (int sequence in spellZoneOrder)
-                {
-                    uint zone = 1u << (offset + 8 + sequence);
-                    if ((available & zone) != 0)
-                        zones.Add(zone);
-                }
-            }
-            foreach (int player in new[] { 0, 1 })
-            {
-                int offset = player * 16 + 8;
-                foreach (int sequence in new[] { 5, 7, 6 })
-                {
-                    uint zone = 1u << (offset + sequence);
-                    if ((available & zone) != 0)
-                        zones.Add(zone);
-                }
-            }
-
-            uint selected = 0;
-            int remaining = required;
-            foreach (uint zone in zones)
-            {
-                if (remaining == 0)
-                    break;
-
-                // Each extra monster zone has two protocol coordinates, but selecting both is invalid.
-                if ((zone == (1u << 5) && (selected & (1u << 22)) != 0)
-                    || (zone == (1u << 22) && (selected & (1u << 5)) != 0)
-                    || (zone == (1u << 6) && (selected & (1u << 21)) != 0)
-                    || (zone == (1u << 21) && (selected & (1u << 6)) != 0))
-                    continue;
-
-                selected |= zone;
-                --remaining;
-            }
-            return selected;
-        }
-
-        /// <summary>
-        /// Called when the AI has to select a card position.
-        /// </summary>
-        /// <param name="cardId">Id of the card to position on the field.</param>
-        /// <param name="positions">List of available positions.</param>
-        /// <returns>Selected position.</returns>
-        public CardPosition OnSelectPosition(int cardId, IList<CardPosition> positions)
-        {
-            if (positions == null || positions.Count == 0)
-                return CardPosition.FaceUpAttack;
-
-            CardPosition executor_selected = Executor.OnSelectPosition(cardId, positions);
-
-            CardPosition selector_selected = GetSelectedPosition();
-
-            // Selects the selected position if available, the first available otherwise.
-            if (positions.Contains(executor_selected))
-                return executor_selected;
-            if (positions.Contains(selector_selected))
-                return selector_selected;
-
-            return positions[0];
-        }
-
-        /// <summary>
-        /// Called when the AI has to tribute for a synchro monster or ritual monster.
-        /// </summary>
-        /// <param name="cards">Available optional cards.</param>
-        /// <param name="mandatoryCards">Cards that must be included.</param>
-        /// <param name="sum">Result of the operation.</param>
-        /// <param name="min">Minimum cards.</param>
-        /// <param name="max">Maximum cards.</param>
-        /// <param name="exactEqual">True for exact equality; false for the greater-than mode.</param>
-        /// <returns></returns>
-        public IList<ClientCard> OnSelectSum(IList<ClientCard> cards, IList<ClientCard> mandatoryCards,
-            int sum, int min, int max, int hint, bool exactEqual)
-        {
-            IList<ClientCard> selected = Executor.OnSelectSum(cards, mandatoryCards, sum, min, max,
-                hint, exactEqual);
-            if (IsValidSumSelection(selected, cards, mandatoryCards, sum, min, max, exactEqual))
-                return selected;
-
-            if (hint == HintMsg.Release || hint == HintMsg.SynchroMaterial)
-            {
-                if (m_materialSelector != null)
-                {
-                    CardSelector selector = m_materialSelector;
-                    selected = selector.Select(cards, min, max);
-                }
-                else
-                {
-                    switch (hint)
-                    {
-                        case HintMsg.SynchroMaterial:
-                            selected = Executor.OnSelectSynchroMaterial(cards, mandatoryCards,
-                                sum, min, max);
-                            break;
-                        case HintMsg.Release:
-                            selected = Executor.OnSelectRitualTribute(cards, mandatoryCards,
-                                sum, min, max, exactEqual);
-                            break;
-                    }
-                }
-                if (IsValidSumSelection(selected, cards, mandatoryCards, sum, min, max, exactEqual))
-                    return selected;
-            }
-
-            IList<ClientCard> orderedCards = new List<ClientCard>();
-            if (selected != null)
-            {
-                foreach (ClientCard card in selected)
-                {
-                    if (card != null && cards.Contains(card) && !orderedCards.Contains(card))
-                        orderedCards.Add(card);
-                }
-            }
-            foreach (ClientCard card in cards)
-            {
-                if (!orderedCards.Contains(card))
-                    orderedCards.Add(card);
-            }
-
-            selected = FindSumSelection(orderedCards, mandatoryCards, sum, min, max, exactEqual);
-            if (selected != null)
-                return selected;
-
-            Logger.WriteErrorLine("Fail to select sum.");
-            return new List<ClientCard>();
-        }
-
-        private static SelectSumCandidate Contribution(ClientCard card) =>
-            new(card.Id, card.OpParam1, card.OpParam2);
-
-        public bool IsValidSumSelection(IList<ClientCard> selected, IList<ClientCard> cards,
-            IList<ClientCard> mandatoryCards, int sum, int min, int max, bool exactEqual)
-        {
-            if (selected == null || selected.Distinct().Count() != selected.Count
-                || selected.Any(card => card == null || !cards.Contains(card)))
-                return false;
-
-            if (exactEqual && (selected.Count < min || selected.Count > max))
-                return false;
-
-            var allSelected = mandatoryCards.Concat(selected).Select(Contribution).ToArray();
-            if (allSelected.Length > 63)
-                return false;
-            var mode = exactEqual ? SelectSumMode.Exact : SelectSumMode.MinimalOvershoot;
-            return SelectSumSolver.MatchesTarget(allSelected, sum, mode);
-        }
-
-        public IList<ClientCard> FindSumSelection(IList<ClientCard> cards, IList<ClientCard> mandatoryCards,
-            int sum, int min, int max, bool exactEqual)
-        {
-            SelectSumCandidate[] required = [.. mandatoryCards.Select(Contribution)];
-            SelectSumCandidate[] optional = [.. cards.Select(Contribution)];
-            var indices = exactEqual
-                ? MaterialSumSolver.Find(required, optional, sum, min, max, min)
-                : MaterialSumSolver.FindMinimalOvershoot(required, optional, sum);
-            return indices?.Select(i => cards[i]).ToList();
-        }
-
-        /// <summary>
-        /// Called when the AI has to tribute one or more cards.
-        /// </summary>
-        /// <param name="cards">List of available cards.</param>
-        /// <param name="min">Minimum tribute value.</param>
-        /// <param name="max">Maximum number of cards to tribute.</param>
-        /// <param name="hint">The hint message of the select.</param>
-        /// <param name="cancelable">True if you can return an empty list.</param>
-        /// <returns>A new list containing the tributed cards.</returns>
-        public IList<ClientCard> OnSelectTribute(IList<ClientCard> cards, int min, int max, int hint, bool cancelable)
-        {
-            IList<ClientCard> selected = Executor.OnSelectTribute(cards, min, max, hint, cancelable);
-            bool validCancellation = selected != null && cancelable && selected.Count == 0;
-            bool validSelection = selected != null
-                && selected.Distinct().Count() == selected.Count
-                && selected.All(card => cards.Contains(card))
-                && IsValidTributeSelection(selected, min, max);
-            if (validCancellation || validSelection)
-                return selected;
-
-            List<ClientCard> sorted = new List<ClientCard>();
-            sorted.AddRange(cards);
-            sorted.Sort(CardContainer.CompareCardAttack);
-
-            IList<ClientCard> result = FindTributeSelection(sorted, min, max);
-            if (result != null)
-                return result;
-
-            Logger.WriteErrorLine("Fail to select tribute.");
-            return new List<ClientCard>();
-        }
-
-        public bool IsValidTributeSelection(IList<ClientCard> selected, int min, int max)
-        {
-            return selected != null && selected.Count <= max && selected.All(card => card != null)
-                && selected.Sum(card => (long)Math.Max(card.OpParam1, card.OpParam2)) >= min;
-        }
-
-        public IList<ClientCard> FindTributeSelection(IList<ClientCard> cards, int min, int max, bool preferMaximumCount = false)
-        {
-            var indices = MaterialSumSolver.Find([], [.. cards.Select(Contribution)], min,
-                0, max, preferMaximumCount ? max : 0, atLeast: true);
-            return indices?.Select(i => cards[i]).ToList();
-        }
-
-        /// <summary>
-        /// Called when the AI has to select yes or no.
-        /// </summary>
-        /// <param name="desc">Id of the question.</param>
-        /// <returns>True for yes, false for no.</returns>
-        public bool OnSelectYesNo(int desc)
-        {
-            int selected = m_yesno;
-            m_yesno = -1;
-            if (selected != -1)
-            {
-                EffectPlans?.Answer(null);
-                return selected > 0;
-            }
-            if (!IsTag && _skills?.SelectYesNo(desc) is bool answer)
-                return answer;
-            return Executor.OnSelectYesNo(desc);
-        }
-
-        /// <summary>
-        /// Called when the AI has to select if to continue attacking when replay.
-        /// </summary>
-        /// <returns>True for yes, false for no.</returns>
-        public bool OnSelectBattleReplay()
-        {
-            return Battles?.Replay() ?? Executor.OnSelectBattleReplay();
-        }
-
-        /// <summary>
-        /// Called when the AI has to decide whether the pending attack should be a direct attack.
-        /// </summary>
-        public bool OnSelectBattleDirectAttack()
-        {
-            bool preselectedAnswer = _pendingAttackTarget == null;
-            return Battles?.Direct() ?? Executor.OnSelectBattleDirectAttack(_pendingAttacker, preselectedAnswer);
-        }
-
-        /// <summary>
-        /// Called when the AI has to declare a card.
-        /// </summary>
-        /// <param name="avail">Available card's ids.</param>
-        /// <returns>Id of the selected card.</returns>
-        public int OnAnnounceCard(IList<int> avail)
-        {
-            int announced = m_announce;
-            m_announce = 0;
-
-            if (avail == null || avail.Count == 0)
-                return announced > 0 ? announced : 0;
-
-            int selected = Executor.OnAnnounceCard(avail);
-            if (avail.Contains(selected))
-                return selected;
-            if (avail.Contains(announced))
-                return announced;
-            else if (announced > 0)
-                Logger.WriteErrorLine("Pre-announced card cant be used: " + announced);
-            return avail[0];
-        }
-
-        // _ Others functions _
-        // Those functions are used by the AI behavior.
-
-        
-        private CardSelector m_materialSelector;
-        private int m_materialSelectorHint;
-        private int m_place;
-        private int m_option;
-        private int m_number;
-        private int m_announce;
-        private int m_yesno;
-        private IList<CardAttribute> m_attributes = new List<CardAttribute>();
-        private IList<CardSelector> m_selector = new List<CardSelector>();
-        private IList<CardPosition> m_position = new List<CardPosition>();
-        private int m_selector_pointer = -1;
-        private IList<CardRace> m_races = new List<CardRace>();
-
-        public void SelectCard(ClientCard card)
-        {
-            m_selector_pointer = m_selector.Count();
-            m_selector.Add(new CardSelector(card));
-        }
-
-        public void SelectCard(IList<ClientCard> cards)
-        {
-            m_selector_pointer = m_selector.Count();
-            m_selector.Add(new CardSelector(cards));
-        }
-
-        public void SelectCard(int cardId)
-        {
-            m_selector_pointer = m_selector.Count();
-            m_selector.Add(new CardSelector(cardId));
-        }
-
-        public void SelectCard(IList<int> ids)
-        {
-            m_selector_pointer = m_selector.Count();
-            m_selector.Add(new CardSelector(ids));
-        }
-
-        public void SelectCard(params int[] ids)
-        {
-            m_selector_pointer = m_selector.Count();
-            m_selector.Add(new CardSelector(ids));
-        }
-
-        public void SelectCard(CardLocation loc)
-        {
-            m_selector_pointer = m_selector.Count();
-            m_selector.Add(new CardSelector(loc));
-        }
-
-        public void SelectNextCard(ClientCard card)
-        {
-            if (m_selector_pointer == -1)
-            {
-                //Logger.WriteErrorLine("Called SelectNextCard() before SelectCard()");
-                m_selector_pointer = 0;
-            }
-            m_selector.Insert(m_selector_pointer, new CardSelector(card));
-        }
-
-        public void SelectNextCard(IList<ClientCard> cards)
-        {
-            if (m_selector_pointer == -1)
-            {
-                //Logger.WriteErrorLine("Called SelectNextCard() before SelectCard()");
-                m_selector_pointer = 0;
-            }
-            m_selector.Insert(m_selector_pointer, new CardSelector(cards));
-        }
-
-        public void SelectNextCard(int cardId)
-        {
-            if (m_selector_pointer == -1)
-            {
-                //Logger.WriteErrorLine("Called SelectNextCard() before SelectCard()");
-                m_selector_pointer = 0;
-            }
-            m_selector.Insert(m_selector_pointer, new CardSelector(cardId));
-        }
-
-        public void SelectNextCard(IList<int> ids)
-        {
-            if (m_selector_pointer == -1)
-            {
-                //Logger.WriteErrorLine("Called SelectNextCard() before SelectCard()");
-                m_selector_pointer = 0;
-            }
-            m_selector.Insert(m_selector_pointer, new CardSelector(ids));
-        }
-
-        public void SelectNextCard(params int[] ids)
-        {
-            if (m_selector_pointer == -1)
-            {
-                //Logger.WriteErrorLine("Called SelectNextCard() before SelectCard()");
-                m_selector_pointer = 0;
-            }
-            m_selector.Insert(m_selector_pointer, new CardSelector(ids));
-        }
-
-        public void SelectNextCard(CardLocation loc)
-        {
-            if (m_selector_pointer == -1)
-            {
-                //Logger.WriteErrorLine("Called SelectNextCard() before SelectCard()");
-                m_selector_pointer = 0;
-            }
-            m_selector.Insert(m_selector_pointer, new CardSelector(loc));
-        }
-
-        public void SelectThirdCard(ClientCard card)
-        {
-            if (m_selector_pointer == -1)
-            {
-                //Logger.WriteErrorLine("Called SelectThirdCard() before SelectCard()");
-                m_selector_pointer = 0;
-            }
-            m_selector.Insert(m_selector_pointer, new CardSelector(card));
-        }
-
-        public void SelectThirdCard(IList<ClientCard> cards)
-        {
-            if (m_selector_pointer == -1)
-            {
-                //Logger.WriteErrorLine("Called SelectThirdCard() before SelectCard()");
-                m_selector_pointer = 0;
-            }
-            m_selector.Insert(m_selector_pointer, new CardSelector(cards));
-        }
-
-        public void SelectThirdCard(int cardId)
-        {
-            if (m_selector_pointer == -1)
-            {
-                //Logger.WriteErrorLine("Called SelectThirdCard() before SelectCard()");
-                m_selector_pointer = 0;
-            }
-            m_selector.Insert(m_selector_pointer, new CardSelector(cardId));
-        }
-
-        public void SelectThirdCard(IList<int> ids)
-        {
-            if (m_selector_pointer == -1)
-            {
-                //Logger.WriteErrorLine("Called SelectThirdCard() before SelectCard()");
-                m_selector_pointer = 0;
-            }
-            m_selector.Insert(m_selector_pointer, new CardSelector(ids));
-        }
-
-        public void SelectThirdCard(params int[] ids)
-        {
-            if (m_selector_pointer == -1)
-            {
-                //Logger.WriteErrorLine("Called SelectThirdCard() before SelectCard()");
-                m_selector_pointer = 0;
-            }
-            m_selector.Insert(m_selector_pointer, new CardSelector(ids));
-        }
-
-        public void SelectThirdCard(CardLocation loc)
-        {
-            if (m_selector_pointer == -1)
-            {
-                //Logger.WriteErrorLine("Called SelectThirdCard() before SelectCard()");
-                m_selector_pointer = 0;
-            }
-            m_selector.Insert(m_selector_pointer, new CardSelector(loc));
-        }
-
-        public void SelectMaterials(ClientCard card, int hint = 0)
-        {
-            m_materialSelector = new CardSelector(card);
-            m_materialSelectorHint = hint;
-        }
-
-        public void SelectMaterials(IList<ClientCard> cards, int hint = 0)
-        {
-            m_materialSelector = new CardSelector(cards);
-            m_materialSelectorHint = hint;
-        }
-
-        public void SelectMaterials(int cardId, int hint = 0)
-        {
-            m_materialSelector = new CardSelector(cardId);
-            m_materialSelectorHint = hint;
-        }
-
-        public void SelectMaterials(IList<int> ids, int hint = 0)
-        {
-            m_materialSelector = new CardSelector(ids);
-            m_materialSelectorHint = hint;
-        }
-
-        public void SelectMaterials(CardLocation loc, int hint = 0)
-        {
-            m_materialSelector = new CardSelector(loc);
-            m_materialSelectorHint = hint;
-        }
-
-        public void CleanSelectMaterials()
-        {
-            m_materialSelector = null;
-            m_materialSelectorHint = 0;
-        }
-
-        public bool HaveSelectedCards()
-        {
-            return m_selector.Count > 0 || m_materialSelector != null;
-        }
-
-        public bool HaveSelectedPosition()
-        {
-            return m_position.Count > 0;
-        }
-
-        public CardSelector GetSelectedCards()
-        {
-            CardSelector selected = null;
-            if (m_selector.Count > 0)
-            {
-                selected = m_selector[m_selector.Count - 1];
-                m_selector.RemoveAt(m_selector.Count - 1);
-            }
-            return selected;
-        }
-
-        public CardPosition GetSelectedPosition()
-        {
-            CardPosition selected = CardPosition.FaceUpAttack;
-            if (m_position.Count > 0)
-            {
-                selected = m_position[0];
-                m_position.RemoveAt(0);
-            }
-            return selected;
-        }
-
-        public void SelectPosition(CardPosition pos)
-        {
-            m_position.Add(pos);
-        }
-
-        public void SelectPlace(int zones)
-        {
-            m_place = zones;
-        }
-
-        public void SelectOption(int opt)
-        {
-            m_option = opt;
-        }
-
-        public void SelectNumber(int number)
-        {
-            m_number = number;
-        }
-
-        public void SelectAttribute(CardAttribute attribute)
-        {
-            m_attributes.Clear();
-            m_attributes.Add(attribute);
-        }
-
-        public void SelectAttributes(CardAttribute[] attributes)
-        {
-            m_attributes.Clear();
-            foreach (CardAttribute attribute in attributes)
-                m_attributes.Add(attribute);
-        }
-
-        public void SelectRace(CardRace race)
-        {
-            m_races.Clear();
-            m_races.Add(race);
-        }
-
-        public void SelectRaces(CardRace[] races)
-        {
-            m_races.Clear();
-            foreach (CardRace race in races)
-                m_races.Add(race);
-        }
-
-        public void SelectAnnounceID(int id)
-        {
-            m_announce = id;
-        }
-
-        public void SelectYesNo(bool opt)
-        {
-            m_yesno = opt ? 1 : 0;
-        }
-
-        /// <summary>
-        /// Called when the AI has to declare a number.
-        /// </summary>
-        /// <param name="numbers">List of available numbers.</param>
-        /// <returns>Index of the selected number.</returns>
-        public int OnAnnounceNumber(IList<int> numbers)
-        {
-            int selected = m_number;
-            m_number = -1;
-            if (numbers == null || numbers.Count == 0)
-                return 0;
-            if (numbers.Contains(selected))
-                return numbers.IndexOf(selected);
-
-            return WindBotRuntime.Random.Next(0, numbers.Count); // Returns a random number.
-        }
-
-        /// <summary>
-        /// Called when the AI has to declare one or more attributes.
-        /// </summary>
-        /// <param name="count">Quantity of attributes to declare.</param>
-        /// <param name="attributes">List of available attributes.</param>
-        /// <returns>A list of the selected attributes.</returns>
-        public virtual IList<CardAttribute> OnAnnounceAttrib(int count, IList<CardAttribute> attributes)
-        {
-            IList<CardAttribute> foundAttributes = m_attributes.Where(attributes.Contains).Distinct().Take(count).ToList();
-            m_attributes.Clear();
-            foreach (CardAttribute attribute in attributes)
-            {
-                if (foundAttributes.Count >= count)
-                    break;
-                if (!foundAttributes.Contains(attribute))
-                    foundAttributes.Add(attribute);
-            }
-
-            return foundAttributes;
-        }
-
-        /// <summary>
-        /// Called when the AI has to declare one or more races.
-        /// </summary>
-        /// <param name="count">Quantity of races to declare.</param>
-        /// <param name="races">List of available races.</param>
-        /// <returns>A list of the selected races.</returns>
-        public virtual IList<CardRace> OnAnnounceRace(int count, IList<CardRace> races)
-        {
-            IList<CardRace> foundRaces = m_races.Where(races.Contains).Distinct().Take(count).ToList();
-            m_races.Clear();
-            foreach (CardRace race in races)
-            {
-                if (foundRaces.Count >= count)
-                    break;
-                if (!foundRaces.Contains(race))
-                    foundRaces.Add(race);
-            }
-
-            return foundRaces;
-        }
-
-        public BattlePhaseAction Attack(ClientCard attacker, ClientCard defender)
-        {
-            string attackerName = ResolveDialogCardName(attacker);
-            if (defender != null)
-            {
-                string cardName = ResolveDialogCardName(defender) ?? "monster";
-                _dialogs.SendAttack(attackerName, cardName);
-            }
-            else
-            {
-                _dialogs.SendDirectAttack(attackerName);
-            }
-            _pendingAttacker = attacker;
-            _pendingAttackTarget = defender;
-            return new BattlePhaseAction(BattlePhaseAction.BattleAction.Attack, attacker.ActionIndex);
-        }
-
-        public BattlePhaseAction ToEndPhase()
-        {
-            _dialogs.SendEndTurn();
-            return new BattlePhaseAction(BattlePhaseAction.BattleAction.ToEndPhase);
-        }
-        public BattlePhaseAction ToMainPhase2()
-        {
-            return new BattlePhaseAction(BattlePhaseAction.BattleAction.ToMainPhaseTwo);
+            _executor = value;
+            ResetTurn();
+            if (Game.Strategy == null)
+                _skills = value?.DeclaredStrategy is { } plan ? new SkillDecisions(Game, Duel, plan) : null;
         }
     }
+
+    private SkillDecisions _skills;
+    internal EffectPlanTracker EffectPlans => _skills?.EffectPlans;
+    internal SummonTracker Summons => _skills?.Summons;
+    internal BattleTracker Battles => _skills?.Battles;
+
+    internal void ResetPlans()
+    {
+        EffectPlans?.Reset();
+        Summons?.Reset();
+        Battles?.Reset();
+    }
+
+    public bool IsTag { get; internal set; }
+    internal int PendingEffectCode { get; set; }
+
+    internal void EnableAdvice() => _skills ??= new SkillDecisions(Game, Duel, new WindBotPlayer());
+
+    private readonly Dialogs _dialogs;
+    private bool _disposed;
+
+    private readonly DeckRuleDispatcher _rules = new();
+    private readonly AttackSelection _attacks = new();
+    private bool _selectingPendulumSummon;
+
+    public GameAI(GameClient game, Duel duel)
+    {
+        Game = game;
+        Duel = duel;
+
+        if (game.Strategy != null)
+            _skills = new SkillDecisions(game, duel, game.Strategy);
+        _dialogs = new Dialogs(game, duel);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+
+        _disposed = true;
+        try
+        {
+            (Executor as IDisposable)?.Dispose();
+        }
+        finally
+        {
+            _dialogs?.Dispose();
+        }
+    }
+
+    public Dialogs Dialogs => _dialogs;
+
+    private string ResolveDialogCardName(ClientCard card) =>
+        card is { Id: > 0 } ? Game.ResolveCardName(card.Id, card.Name) : null;
+
+    private void CheckSurrender()
+    {
+        if (_rules.Surrender(Executor))
+        {
+            _dialogs.SendSurrender();
+            Game.Surrender();
+        }
+    }
+
+    public void OnRetry() => _dialogs.SendSorry();
+
+    public void OnDeckError(string card)
+    {
+        _dialogs.SendDeckSorry(card);
+        if (!Game.IsInMemoryTransport)
+            Thread.Sleep(1000);
+        _dialogs.SendSurrender();
+        Game.Connection.Close();
+    }
+
+    public void OnJoinGame() => _dialogs.SendWelcome();
+
+    public void OnPlayerEnter(string playerName) => _dialogs.SendWelcome();
+
+    public void OnStart()
+    {
+        ResetTurn();
+        _dialogs.SendDuelStart();
+    }
+
+    public void SendCustomChat(int index, params object[] opts) => _dialogs.SendCustomChat(index, opts);
+
+    public int OnRockPaperScissors() => Executor.OnRockPaperScissors();
+
+    public bool OnSelectHand() => Executor.OnSelectHand();
+
+    public void OnDraw(int player) => Executor.OnDraw(player);
+
+    public void OnNewTurn()
+    {
+        ResetTurn();
+        Executor.OnNewTurn();
+    }
+
+    private void ResetTurn()
+    {
+        ResetPhase();
+        _rules.ResetTurn();
+    }
+
+    private void ResetPhase()
+    {
+        ResetPlans();
+        ClearCommandSelections();
+        _attacks.Rejected.Clear();
+    }
+
+    internal void ClearCommandSelections()
+    {
+        _attacks.ClearPending();
+        Selections = default;
+        PendingEffectCode = 0;
+        _selectingPendulumSummon = false;
+    }
+
+    public void OnNewPhase()
+    {
+        ResetPhase();
+        if (Duel.Player == 0 && Duel.Phase == DuelPhase.Draw)
+        {
+            _dialogs.SendNewTurn();
+        }
+        Executor.OnNewPhase();
+        CheckSurrender();
+    }
+
+    public void OnMove(ClientCard card, int previousControler, int previousLocation, int currentControler, int currentLocation)
+    {
+        Battles?.Moved(card);
+        if (previousLocation == (int)CardLocation.MonsterZone || currentLocation == (int)CardLocation.MonsterZone)
+            _attacks.Rejected.Clear();
+        Executor.OnMove(card, previousControler, previousLocation, currentControler, currentLocation);
+    }
+
+    public void OnPosChange(ClientCard card, int previousPosition, int currentPosition)
+    {
+        if (card.Location == CardLocation.MonsterZone && previousPosition != currentPosition)
+            _attacks.Rejected.Clear();
+        Executor.OnPosChange(card, previousPosition, currentPosition);
+    }
+
+    public void OnAttack()
+    {
+        Battles?.Announced(Duel.Fields[0].BattlingMonster);
+        _attacks.Reset();
+    }
+
+    public void OnDirectAttack(ClientCard card)
+    {
+        _dialogs.SendOnDirectAttack(ResolveDialogCardName(card));
+        CheckSurrender();
+    }
+
+    public void OnChaining(ClientCard card, int player)
+    {
+        // 连锁确认后不要把上一环的发动意图带到下一次通用选卡。
+        PendingEffectCode = player == 0 ? card?.Id ?? 0 : 0;
+        Executor.OnChaining(player, card);
+    }
+
+    public void OnSummoning() => Executor.OnSummoning();
+
+    public void OnChainSolved(int chainIndex)
+    {
+        PendingEffectCode = 0;
+        EffectPlans?.Solved(chainIndex);
+        Executor.OnChainSolved(chainIndex);
+    }
+
+    public void OnSpSummoned() => Executor.OnSpSummoned();
+
+    public void OnSpSummoning()
+    {
+        _selectingPendulumSummon = false;
+        Executor.OnSpSummoning();
+    }
+
+    public void OnChainEnd()
+    {
+        Summons?.Reset();
+        EffectPlans?.EndChain();
+        Selections = default;
+        PendingEffectCode = 0;
+        Executor.OnChainEnd();
+        CheckSurrender();
+    }
+
+    public void OnPlayerHint(int player, int hintType, int description) => Executor.OnPlayerHint(player, hintType, description);
+
+    public void OnHintZone(int player, int zone) => Executor.OnHintZone(player, zone);
+
+    public void OnReceivingAnnouce(int player, int data) => Executor.OnReceivingAnnouce(player, data);
 }

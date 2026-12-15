@@ -38,6 +38,36 @@ public sealed class WindBotPromptSkillTests
         Assert.Equal(BotActionKind.FinishSelection, kinds[^1]);
         step[2] = 0;
         Assert.Equal(new byte[] { 1, 0 }, match.Ask(step));
+
+        // 逐步选择只能回一张或 -1。没有已选卡也可以完成，普通允许零张则回 [0]。
+        using var legacy = new Match(null);
+        Assert.Equal([0], legacy.Ask(Cards(min: 0)));
+        Assert.Equal([1, 0], legacy.Ask(step));
+        Assert.Equal([1, 1], legacy.Ask([(byte)GameMessage.Retry]));
+        Assert.True(legacy.Bot.IsConnected);
+        step[2] = 1;
+        Assert.Equal(-1, BinaryPrimitives.ReadInt32LittleEndian(legacy.Ask([.. step[..15], 0])));
+        Assert.Equal([1, 0], legacy.Ask([(byte)GameMessage.Retry]));
+        Assert.Equal([1, 0], legacy.Ask([(byte)GameMessage.SelectUnselect, 0, 0, 0, 1, 2, 0, .. step[15..]]));
+        legacy.Feed([(byte)GameMessage.SelectUnselect, 0, 0, 0, 1, 2, 0, 0]);
+        legacy.Feed([(byte)GameMessage.Retry]);
+        Assert.Empty(legacy.Bot.DrainCtosPackets());
+        VerifyStepHintLifetime(legacy);
+    }
+
+    private static void VerifyStepHintLifetime(Match match)
+    {
+        const int link = WindBot.Game.AI.HintMsg.LinkMaterial;
+        match.Legacy.AI.SelectMaterials(1001, link);
+        match.Feed([(byte)GameMessage.Hint, 3, 0, .. WindBotEffectFrames.Code(link)]);
+        byte[] pick = [(byte)GameMessage.SelectUnselect, 0, 0, 0, 1, 2, .. Cards()[5..], 0];
+        byte[] finish = [(byte)GameMessage.SelectUnselect, 0, 1, 0, 1, 2, 0, 1, .. Cards()[14..]];
+        Assert.Equal([1, 1], match.Ask(pick));
+        Assert.Equal(WindBotEffectFrames.Code(-1), match.Ask(finish));
+        Assert.Equal([1, 0], match.Ask([(byte)GameMessage.Retry]));
+        Assert.Equal([1, 1], match.Ask(pick));
+        Assert.Equal(WindBotEffectFrames.Code(-1), match.Ask(finish));
+        Assert.Equal([1, 0], match.Ask(Cards()));
     }
 
     [Fact]
@@ -61,6 +91,24 @@ public sealed class WindBotPromptSkillTests
             Assert.Null(a.CardCode);
             Assert.Null(a.Attack);
         });
+
+        // 即使旧对象还带有卡号，匿名候选也不能命中卡号预选或把新卡号写到对方的暗牌上。
+        using var legacy = new Match(null);
+        legacy.Feed([(byte)GameMessage.Draw, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0]);
+        var hand = legacy.Legacy.Duel.Fields[1].Hand;
+        hand[1].SetId(1002);
+        legacy.Legacy.AI.SelectCard(1002);
+        Assert.Equal([1, 0], legacy.Ask([(byte)GameMessage.SelectCard, 0, 0, 1, 1, 2,
+            0xe9, 3, 0, 0, 1, (byte)CardLocation.Hand, 0, 0,
+            0, 0, 0, 0, 1, (byte)CardLocation.Hand, 1, 0]));
+        Assert.Equal(0, hand[0].Id);
+        Assert.Equal(1002, hand[1].Id);
+
+        // 临时排序可以看到牌堆候选，但后续决策不应获得牌堆顺序。
+        Assert.Equal([0, 1], match.Ask([(byte)GameMessage.SortCard, 0, 2,
+            0xe9, 3, 0, 0, 1, (byte)CardLocation.Deck, 0,
+            0xea, 3, 0, 0, 1, (byte)CardLocation.Deck, 1]));
+        Assert.All(match.Legacy.Duel.Fields[1].Deck, card => Assert.Equal(0, card.Id));
     }
 
     [Fact]
@@ -69,12 +117,22 @@ public sealed class WindBotPromptSkillTests
         using var match = new Match(new WindBotPlayer(BotSkills.ChainEffect(1001)));
         byte[] option = [(byte)GameMessage.SelectOption, 0, 1, 123, 0, 0, 0];
         byte[] position = [(byte)GameMessage.SelectPosition, 0, 0xe9, 3, 0, 0, 1];
-        foreach (var packet in new[] { Chain(), Cards(), option, position })
+        byte[] counters = [(byte)GameMessage.SelectCounter, 0, 1, 0, 1, 0, 1,
+            0xe9, 3, 0, 0, 0, (byte)CardLocation.MonsterZone, 0, 2, 0];
+        Assert.Equal([1, 0], match.Ask(counters));
+        foreach (var packet in new[] { Chain(), Cards(), option, position, counters })
         {
+            match.Legacy.AI.SelectMaterials(1002);
             match.Feed(packet[..^1]);
+            Assert.False(match.Legacy.AI.HaveSelectedCards());
             match.Feed([(byte)GameMessage.Retry]);
             Assert.Empty(match.Bot.DrainCtosPackets());
         }
         Assert.Equal(0, match.Legacy.Chains + match.Legacy.Selections);
+
+        // 必选三张却只给两个候选，不能返回不完整组合，也不能在重试时复用旧答案。
+        match.Feed(Cards(min: 3));
+        match.Feed([(byte)GameMessage.Retry]);
+        Assert.Empty(match.Bot.DrainCtosPackets());
     }
 }

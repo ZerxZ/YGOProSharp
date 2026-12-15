@@ -27,9 +27,7 @@ public partial class MalissExecutor
             mats[2] = maliss;
         }
 
-        if (Util.GetBotAvailZonesFromExtraDeck(mats) == 0) return false;
-        AI.SelectMaterials(mats);
-        return true;
+        return TrySelectLinkMaterials(mats);
     }
 
     private bool HC_Quick_ReturnBanished_AndBanishField()

@@ -42,8 +42,7 @@ public partial class MalissExecutor
                 if (chosen.Count >= minCount && sum == targetLink)
                 {
                     if (requireMaliss && !chosen.Any(IsMalissBody)) return false;
-                    if (Util.GetBotAvailZonesFromExtraDeck(chosen) == 0) return false;
-                    return true;
+                    return Util.GetBotAvailZonesForLink(chosen) != 0;
                 }
 
                 int need = Math.Max(0, minCount - chosen.Count);

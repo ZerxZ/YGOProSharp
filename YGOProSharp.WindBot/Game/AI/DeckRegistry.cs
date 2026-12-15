@@ -1,422 +1,99 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
 using WindBot.Game.AI.Lua;
 using YGOProSharp.Abstractions.Scripting;
-
 using DeckCatalogItem = WindBot.Game.AI.DecksManager.DeckCatalogItem;
-using DeckEntry = WindBot.Game.AI.DecksManager.DeckEntry;
 
-namespace WindBot.Game.AI
+namespace WindBot.Game.AI;
+
+/// <summary>每个运行时独立登记脚本。一次实例化只使用同一时刻的目录和运行时配置。</summary>
+internal sealed class DeckRegistry
 {
-    internal sealed class DeckRegistry
+    private readonly Lock _gate = new();
+    private DeckCatalog _catalog = DeckCatalog.BuiltIns;
+    private DeckExecutorFactory _factory = DeckExecutorFactory.ManagedOnly;
+
+    public bool HasLuaRuntime
     {
-        private readonly object _syncRoot = new();
-        private Dictionary<string, DeckEntry> _decks;
-        private Dictionary<string, DeckEntry> _decksByFile;
-        private List<DeckEntry> _list;
-        private bool _initialized;
+        get { lock (_gate) return _factory.HasRuntime; }
+    }
 
-        private readonly Dictionary<string, LuaDeckDescriptor> _luaDecks =
-            new(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<string, LuaDeckDescriptor> _luaDecksByFile =
-            new(StringComparer.OrdinalIgnoreCase);
-        private ILuaRuntime _luaRuntime;
-        private ILuaScriptSourceProvider _luaScriptProvider;
-        private bool _preferLuaDecks;
-        private bool _throwOnLuaScriptError;
+    public void ConfigureLua(ILuaRuntime runtime, ILuaScriptSourceProvider scriptProvider = null,
+        bool preferLuaDecks = false, bool throwOnScriptError = false)
+    {
+        var factory = new DeckExecutorFactory(runtime, scriptProvider ?? new FileSystemLuaDeckScriptProvider(),
+            preferLuaDecks, throwOnScriptError);
+        lock (_gate)
+            _factory = factory;
+    }
 
-        public void Init()
+    public void RegisterLuaDeck(LuaDeckDescriptor descriptor)
+    {
+        ArgumentNullException.ThrowIfNull(descriptor);
+        RegisterLuaDecks([descriptor]);
+    }
+
+    public void RegisterLuaDecks(IEnumerable<LuaDeckDescriptor> descriptors)
+    {
+        // 调用方的迭代器可能抛异常或再次访问目录，完整取出后才发布新快照。
+        var batch = descriptors?.Where(d => d != null).ToArray();
+        if (batch is not { Length: > 0 })
+            return;
+
+        lock (_gate)
+            _catalog = new DeckCatalog(_catalog.Scripts.Concat(batch));
+    }
+
+    public bool UnregisterLuaDeck(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return false;
+
+        string key = name.Trim();
+        lock (_gate)
         {
-            lock (_syncRoot)
-            {
-                if (_initialized)
-                    return;
-
-                DeckEntry[] generated = DecksManager.BuiltIns;
-                _decks = new Dictionary<string, DeckEntry>(generated.Length, StringComparer.OrdinalIgnoreCase);
-                _decksByFile = new Dictionary<string, DeckEntry>(generated.Length, StringComparer.OrdinalIgnoreCase);
-
-                for (int i = 0; i < generated.Length; i++)
-                {
-                    DeckEntry entry = generated[i];
-                    _decks.TryAdd(entry.Name, entry);
-                    if (!string.IsNullOrWhiteSpace(entry.Deck))
-                        _decksByFile.TryAdd(entry.Deck, entry);
-                }
-
-                _list = new List<DeckEntry>(_decks.Values);
-                _initialized = true;
-
-                Logger.WriteLine("Decks initialized, " + _decks.Count + " found.");
-            }
-        }
-
-        /// <summary>
-        /// 配置泛用 Lua 运行时与脚本源码提供者，使 WindBot 能实例化 Lua 卡组执行器。
-        /// </summary>
-        public void ConfigureLua(
-            ILuaRuntime runtime,
-            ILuaScriptSourceProvider scriptProvider = null,
-            bool preferLuaDecks = false,
-            bool throwOnScriptError = false)
-        {
-            lock (_syncRoot)
-            {
-                _luaRuntime = runtime;
-                _luaScriptProvider = scriptProvider ?? new FileSystemLuaDeckScriptProvider();
-                _preferLuaDecks = preferLuaDecks;
-                _throwOnLuaScriptError = throwOnScriptError;
-            }
-        }
-
-        /// <summary>
-        /// 注册一个 Lua 卡组执行器描述符。
-        /// </summary>
-        public void RegisterLuaDeck(LuaDeckDescriptor descriptor)
-        {
-            ArgumentNullException.ThrowIfNull(descriptor);
-
-            lock (_syncRoot)
-            {
-                _luaDecks[descriptor.Name] = descriptor;
-                if (!string.IsNullOrWhiteSpace(descriptor.File))
-                    _luaDecksByFile[descriptor.File] = descriptor;
-            }
-        }
-
-        /// <summary>
-        /// 批量注册 Lua 卡组执行器描述符。
-        /// </summary>
-        public void RegisterLuaDecks(IEnumerable<LuaDeckDescriptor> descriptors)
-        {
-            if (descriptors == null)
-                return;
-
-            lock (_syncRoot)
-            {
-                foreach (LuaDeckDescriptor descriptor in descriptors)
-                {
-                    if (descriptor == null)
-                        continue;
-
-                    _luaDecks[descriptor.Name] = descriptor;
-                    if (!string.IsNullOrWhiteSpace(descriptor.File))
-                        _luaDecksByFile[descriptor.File] = descriptor;
-                }
-            }
-        }
-
-        /// <summary>
-        /// 注销指定名称的 Lua 卡组执行器描述符。
-        /// </summary>
-        public bool UnregisterLuaDeck(string name)
-        {
-            if (string.IsNullOrWhiteSpace(name))
+            var remaining = _catalog.Scripts
+                .Where(d => !string.Equals(d.Name, key, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (remaining.Length == _catalog.Scripts.Count)
                 return false;
-
-            lock (_syncRoot)
-            {
-                if (!_luaDecks.Remove(name.Trim(), out LuaDeckDescriptor removed))
-                    return false;
-
-                if (!string.IsNullOrWhiteSpace(removed.File) &&
-                    _luaDecksByFile.TryGetValue(removed.File, out LuaDeckDescriptor mapped) &&
-                    ReferenceEquals(mapped, removed))
-                {
-                    _luaDecksByFile.Remove(removed.File);
-                }
-
-                return true;
-            }
+            _catalog = remaining.Length == 0 ? DeckCatalog.BuiltIns : new DeckCatalog(remaining);
+            return true;
         }
+    }
 
-        /// <summary>
-        /// 清空所有已注册的 Lua 卡组描述符（保留当前配置的 Lua 运行时）。
-        /// </summary>
-        public void ClearLuaDecks()
+    public void ClearLuaDecks()
+    {
+        lock (_gate)
+            _catalog = DeckCatalog.BuiltIns;
+    }
+
+    public void ResetLua()
+    {
+        lock (_gate)
         {
-            lock (_syncRoot)
-            {
-                _luaDecks.Clear();
-                _luaDecksByFile.Clear();
-            }
+            _catalog = DeckCatalog.BuiltIns;
+            _factory = DeckExecutorFactory.ManagedOnly;
         }
+    }
 
-        /// <summary>
-        /// 重置 Lua 运行时配置与全部已注册 Lua 卡组（主要用于测试隔离或运行时重新装配）。
-        /// </summary>
-        public void ResetLua()
-        {
-            lock (_syncRoot)
-            {
-                _luaRuntime = null;
-                _luaScriptProvider = null;
-                _preferLuaDecks = false;
-                _throwOnLuaScriptError = false;
-                _luaDecks.Clear();
-                _luaDecksByFile.Clear();
-            }
-        }
+    public IReadOnlyList<DeckCatalogItem> GetRegisteredDecks()
+    {
+        lock (_gate)
+            return _catalog.Items;
+    }
 
-        /// <summary>
-        /// 返回内置 C# 卡组和已注册的 Lua / EraScript 卡组快照。
-        /// </summary>
-        public IReadOnlyList<DeckCatalogItem> GetRegisteredDecks()
-        {
-            EnsureInitialized();
+    public IReadOnlyList<string> GetRegisteredDeckNames()
+    {
+        lock (_gate)
+            return _catalog.Names;
+    }
 
-            List<DeckCatalogItem> items = new List<DeckCatalogItem>();
-            lock (_syncRoot)
-            {
-                foreach (KeyValuePair<string, DeckEntry> pair in _decks)
-                {
-                    items.Add(new DeckCatalogItem(
-                        Name: pair.Key,
-                        File: pair.Value.Deck,
-                        Level: pair.Value.Level,
-                        Kind: "csharp",
-                        ScriptName: null,
-                        AllowOverride: false));
-                }
+    public Executor Instantiate(GameAI ai, Duel duel)
+    {
+        DeckCatalog catalog;
+        DeckExecutorFactory factory;
+        lock (_gate)
+            (catalog, factory) = (_catalog, _factory);
 
-                foreach (LuaDeckDescriptor lua in _luaDecks.Values)
-                {
-                    items.Add(new DeckCatalogItem(
-                        Name: lua.Name,
-                        File: lua.File,
-                        Level: lua.Level,
-                        Kind: "lua",
-                        ScriptName: lua.ScriptName,
-                        AllowOverride: lua.AllowOverride));
-                }
-            }
-
-            items.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
-            return items;
-        }
-
-        /// <summary>
-        /// 返回当前是否已配置泛用 Lua 运行时。
-        /// </summary>
-        public bool HasLuaRuntime
-        {
-            get
-            {
-                lock (_syncRoot)
-                    return _luaRuntime != null;
-            }
-        }
-
-        private void EnsureInitialized()
-        {
-            if (!_initialized)
-                Init();
-        }
-
-        public Executor Instantiate(GameAI ai, Duel duel)
-        {
-            EnsureInitialized();
-
-            string deck = ai.Game.Deck;
-            DeckEntry managedDeck = default;
-            bool hasManagedDeck = false;
-            LuaDeckDescriptor luaDeck = null;
-            ILuaRuntime luaRuntime;
-            ILuaScriptSourceProvider luaScriptProvider;
-            bool preferLuaDecks;
-            bool throwOnLuaScriptError;
-
-            lock (_syncRoot)
-            {
-                luaRuntime = _luaRuntime;
-                luaScriptProvider = _luaScriptProvider;
-                preferLuaDecks = _preferLuaDecks;
-                throwOnLuaScriptError = _throwOnLuaScriptError;
-
-                if (!string.IsNullOrWhiteSpace(deck))
-                {
-                    hasManagedDeck = _decks.TryGetValue(deck, out managedDeck) ||
-                                     _decksByFile.TryGetValue(deck, out managedDeck);
-
-                    if (!_luaDecks.TryGetValue(deck, out luaDeck))
-                        _luaDecksByFile.TryGetValue(deck, out luaDeck);
-                }
-            }
-
-            if (luaDeck != null)
-            {
-                bool shouldUseRegisteredLua = !hasManagedDeck || luaDeck.AllowOverride || preferLuaDecks;
-                if (shouldUseRegisteredLua)
-                    return InstantiateLuaDeck(ai, duel, luaDeck, luaRuntime, luaScriptProvider, throwOnLuaScriptError);
-            }
-
-            if (hasManagedDeck)
-            {
-                if (preferLuaDecks &&
-                    luaRuntime != null &&
-                    luaScriptProvider != null &&
-                    !string.IsNullOrWhiteSpace(deck) &&
-                    luaScriptProvider.TryGetScriptSource(deck, out string overrideSource, out string overrideChunk))
-                {
-                    LuaDeckExecutor overrideExecutor = new LuaDeckExecutor(
-                        ai,
-                        duel,
-                        luaRuntime,
-                        overrideSource,
-                        overrideChunk,
-                        throwOnLuaScriptError,
-                        targetDeckName: deck);
-                    if (string.IsNullOrWhiteSpace(overrideExecutor.Deck))
-                        overrideExecutor.Deck = managedDeck.Deck;
-                    return overrideExecutor;
-                }
-
-                Executor managedExecutor = managedDeck.Factory(ai, duel);
-                managedExecutor.Deck = managedDeck.Deck;
-                return managedExecutor;
-            }
-
-            if (!string.IsNullOrWhiteSpace(deck) &&
-                luaRuntime != null &&
-                luaScriptProvider != null &&
-                luaScriptProvider.TryGetScriptSource(deck, out string dynamicSource, out string dynamicChunk))
-            {
-                LuaDeckExecutor dynamicExecutor = new LuaDeckExecutor(
-                    ai,
-                    duel,
-                    luaRuntime,
-                    dynamicSource,
-                    dynamicChunk,
-                    throwOnLuaScriptError,
-                    targetDeckName: deck);
-                if (string.IsNullOrWhiteSpace(dynamicExecutor.Deck))
-                    dynamicExecutor.Deck = Path.GetFileNameWithoutExtension(deck);
-                return dynamicExecutor;
-            }
-
-            if (ai.Game.IsLocalDuel && !string.Equals(deck, "random", StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException($"未注册的单机卡组执行器 {deck}。", nameof(deck));
-
-            return InstantiateRandomDeck(ai, duel, luaRuntime, luaScriptProvider, throwOnLuaScriptError);
-        }
-
-        private static Executor InstantiateLuaDeck(
-            GameAI ai,
-            Duel duel,
-            LuaDeckDescriptor descriptor,
-            ILuaRuntime luaRuntime,
-            ILuaScriptSourceProvider luaScriptProvider,
-            bool throwOnLuaScriptError)
-        {
-            if (luaRuntime == null)
-            {
-                throw new InvalidOperationException(
-                    $"Lua deck '{descriptor.Name}' is registered, but no ILuaRuntime has been configured in DecksManager or WindBotRuntimeOptions.");
-            }
-
-            ILuaScriptSourceProvider provider = luaScriptProvider ?? new FileSystemLuaDeckScriptProvider();
-            if (!provider.TryGetScriptSource(descriptor.ScriptName, out string source, out string chunkName))
-            {
-                throw new FileNotFoundException(
-                    $"Could not find Lua deck script '{descriptor.ScriptName}' for deck '{descriptor.Name}'.",
-                    descriptor.ScriptName);
-            }
-
-            LuaDeckExecutor executor = new LuaDeckExecutor(
-                ai,
-                duel,
-                luaRuntime,
-                source,
-                chunkName ?? descriptor.ScriptName,
-                throwOnLuaScriptError,
-                targetDeckName: descriptor.Name);
-            if (string.IsNullOrWhiteSpace(executor.Deck))
-                executor.Deck = descriptor.File;
-            return executor;
-        }
-
-        private Executor InstantiateRandomDeck(
-            GameAI ai,
-            Duel duel,
-            ILuaRuntime luaRuntime,
-            ILuaScriptSourceProvider luaScriptProvider,
-            bool throwOnLuaScriptError)
-        {
-            List<DeckEntry> normalManaged = new List<DeckEntry>();
-            List<DeckEntry> allManaged = new List<DeckEntry>();
-            List<LuaDeckDescriptor> normalLua = new List<LuaDeckDescriptor>();
-            List<LuaDeckDescriptor> allLua = new List<LuaDeckDescriptor>();
-
-            lock (_syncRoot)
-            {
-                allManaged.AddRange(_list);
-                for (int i = 0; i < _list.Count; i++)
-                {
-                    if (_list[i].Level == "Normal")
-                        normalManaged.Add(_list[i]);
-                }
-
-                if (luaRuntime != null)
-                {
-                    foreach (LuaDeckDescriptor descriptor in _luaDecks.Values)
-                    {
-                        allLua.Add(descriptor);
-                        if (string.Equals(descriptor.Level, "Normal", StringComparison.OrdinalIgnoreCase))
-                            normalLua.Add(descriptor);
-                    }
-                }
-            }
-
-            int normalTotal = normalManaged.Count + normalLua.Count;
-            if (normalTotal > 0)
-            {
-                int index = ai.Game.Runtime.Random.Next(normalTotal);
-                if (index < normalManaged.Count)
-                {
-                    DeckEntry picked = normalManaged[index];
-                    Executor executor = picked.Factory(ai, duel);
-                    executor.Deck = picked.Deck;
-                    return executor;
-                }
-
-                return InstantiateLuaDeck(ai, duel, normalLua[index - normalManaged.Count], luaRuntime, luaScriptProvider, throwOnLuaScriptError);
-            }
-
-            int total = allManaged.Count + allLua.Count;
-            if (total == 0)
-                throw new InvalidOperationException("No WindBot decks are registered.");
-
-            int fallbackIndex = ai.Game.Runtime.Random.Next(total);
-            if (fallbackIndex < allManaged.Count)
-            {
-                DeckEntry picked = allManaged[fallbackIndex];
-                Executor executor = picked.Factory(ai, duel);
-                executor.Deck = picked.Deck;
-                return executor;
-            }
-
-            return InstantiateLuaDeck(ai, duel, allLua[fallbackIndex - allManaged.Count], luaRuntime, luaScriptProvider, throwOnLuaScriptError);
-        }
-
-        /// <summary>
-        /// 返回内置和已注册的脚本卡组名称（按字母顺序排序）。
-        /// </summary>
-        public IReadOnlyList<string> GetRegisteredDeckNames()
-        {
-            EnsureInitialized();
-            HashSet<string> names = new(StringComparer.OrdinalIgnoreCase);
-            lock (_syncRoot)
-            {
-                foreach (string name in _decks.Keys)
-                    names.Add(name);
-                foreach (string name in _luaDecks.Keys)
-                    names.Add(name);
-            }
-
-            List<string> sorted = new(names);
-            sorted.Sort(StringComparer.OrdinalIgnoreCase);
-            return sorted;
-        }
+        // 读脚本、编译和执行用户钩子都在锁外进行。
+        return factory.Create(catalog, ai, duel);
     }
 }

@@ -40,9 +40,9 @@ public readonly record struct ClassicIdleOptions(
             ClassicIdleCommand.SetMonster => index < SetMonsterCount,
             ClassicIdleCommand.SetSpell => index < SetSpellCount,
             ClassicIdleCommand.Activate => index < ActivateCount,
-            ClassicIdleCommand.BattlePhase => CanBattle,
-            ClassicIdleCommand.EndPhase => CanEnd,
-            ClassicIdleCommand.ShuffleHand => CanShuffle,
+            ClassicIdleCommand.BattlePhase => index == 0 && CanBattle,
+            ClassicIdleCommand.EndPhase => index == 0 && CanEnd,
+            ClassicIdleCommand.ShuffleHand => index == 0 && CanShuffle,
             _ => false
         };
     }

@@ -26,7 +26,8 @@ namespace WindBot.Game.AI
         // 兼容直接调用静态 API 的宿主，服务实例自行持有注册表。
         private static DeckRegistry Registry => BotRuntime.Current.Decks;
 
-        public static void Init() => Registry.Init();
+        // 保留预热入口。生成的内置目录在首次创建注册表时只构建一次。
+        public static void Init() => _ = Registry;
         public static void ConfigureLua(ILuaRuntime runtime, ILuaScriptSourceProvider scriptProvider = null,
             bool preferLuaDecks = false, bool throwOnScriptError = false) =>
             Registry.ConfigureLua(runtime, scriptProvider, preferLuaDecks, throwOnScriptError);

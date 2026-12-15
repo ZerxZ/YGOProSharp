@@ -18,7 +18,8 @@ public sealed class WindBotService : IDisposable, IAsyncDisposable
 
     private readonly WindBotRuntimeOptions _options;
     private readonly ConcurrentDictionary<long, WindBotSession> _activeSessions = new();
-    private bool _disposed;
+    private readonly Lock _lifecycle = new();
+    private volatile bool _disposed;
 
     public WindBotService(WindBotRuntimeOptions options = null)
     {
@@ -125,33 +126,19 @@ public sealed class WindBotService : IDisposable, IAsyncDisposable
     /// <summary>
     /// 停止并等待当前服务启动的全部活跃 Bot 会话退出。
     /// </summary>
-    public async Task StopAllAsync()
-    {
-        WindBotSession[] sessions = _activeSessions.Values.ToArray();
-        if (sessions.Length == 0)
-            return;
+    public Task StopAllAsync() =>
+        Task.WhenAll(GetActiveSessions().Select(session => session.StopAsync()));
 
-        foreach (WindBotSession session in sessions)
-            session.Stop();
-
-        await Task.WhenAll(sessions.Select(session => session.Completion)).ConfigureAwait(false);
-    }
-
-    public void Dispose()
-    {
-        if (_disposed)
-            return;
-
-        _disposed = true;
-        StopAllAsync().GetAwaiter().GetResult();
-    }
+    public void Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
-            return;
-
-        _disposed = true;
+        lock (_lifecycle)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+        }
         await StopAllAsync().ConfigureAwait(false);
     }
 
@@ -174,79 +161,28 @@ public sealed class WindBotService : IDisposable, IAsyncDisposable
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(info);
 
-        GameClient client;
         try
         {
-            client = new GameClient(info, _options.CardRepository, transport, _runtime);
-            // 先向调用方报告无法无损传输的房名，避免返回一个注定无法加入房间的后台会话。
+            var client = new GameClient(info, _options.CardRepository, transport, _runtime);
+            // 同步报告无法无损传输的房名，避免启动注定无法加入房间的会话。
             client.PrepareJoinPacket();
+
+            // 与关闭服务互斥。停止时的会话快照必须包含所有已接纳的 Bot。
+            lock (_lifecycle)
+            {
+                ThrowIfDisposed();
+                var session = new WindBotSession(info, client, cancellationToken,
+                    instanceId => _activeSessions.TryRemove(instanceId, out _));
+                _activeSessions[session.InstanceId] = session;
+                session.Start(_options.TickDelayMilliseconds);
+                return session;
+            }
         }
         catch
         {
             transport?.Dispose();
             throw;
         }
-        WindBotSession session = new WindBotSession(
-            info,
-            client,
-            cancellationToken,
-            instanceId => _activeSessions.TryRemove(instanceId, out _));
-
-        _activeSessions[session.InstanceId] = session;
-
-        _ = Task.Run(async () =>
-        {
-            Exception capturedError = null;
-            // 网络层在 Tick 内通过事件报告断开，不一定抛出异常。
-            client.Disconnected += error =>
-            {
-                if (!session.Token.IsCancellationRequested)
-                    capturedError ??= error;
-            };
-            try
-            {
-                session.Token.ThrowIfCancellationRequested();
-                client.Start();
-                Logger.DebugWriteLine(client.Username + " started.");
-                session.NotifyStarted();
-
-                while (client.IsConnected && !session.Token.IsCancellationRequested)
-                {
-                    try
-                    {
-                        client.Tick();
-                        if (_options.TickDelayMilliseconds > 0)
-                            await Task.Delay(_options.TickDelayMilliseconds, session.Token).ConfigureAwait(false);
-                        else
-                            await Task.Yield();
-                    }
-                    catch (OperationCanceledException) when (session.Token.IsCancellationRequested)
-                    {
-                        break;
-                    }
-                    catch (Exception ex)
-                    {
-                        Logger.WriteErrorLine("Tick Error: " + ex);
-                        capturedError ??= ex;
-                    }
-                }
-            }
-            catch (OperationCanceledException) when (session.Token.IsCancellationRequested)
-            {
-            }
-            catch (Exception ex)
-            {
-                capturedError ??= ex;
-                Logger.WriteErrorLine("Run Error: " + ex);
-            }
-            finally
-            {
-                Logger.DebugWriteLine(client.Username + " end.");
-                session.MarkCompleted(capturedError);
-            }
-        }, CancellationToken.None);
-
-        return session;
     }
 
     private async Task RunBotCoreAsync(WindBotInfo info, INetworkTransport transport, CancellationToken cancellationToken)

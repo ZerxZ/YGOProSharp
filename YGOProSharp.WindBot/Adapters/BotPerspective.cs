@@ -38,7 +38,7 @@ internal sealed class BotPerspective(Duel duel, INamedCardRepository cards)
             { IsDisabled = card.IsDisabled(), Slot = card.Sequence }
         : new BotMonster(null, null, null, (CardPosition)card.Position);
 
-    internal static BotAction Describe(ClientCard card, BotActionKind kind, int? description = null)
+    internal static BotAction Describe(ClientCard card, BotActionKind kind, int? description = null, bool direct = false)
     {
         bool visible = card.Location != CardLocation.Deck &&
             (card.Controller == 0 || (card.IsFaceup() && card.Location is CardLocation.MonsterZone or CardLocation.SpellZone));
@@ -46,7 +46,7 @@ internal sealed class BotPerspective(Duel duel, INamedCardRepository cards)
             return new(kind);
         int? attack = card.Location == CardLocation.MonsterZone
             ? (card.HasAttack ? card.Attack : null) : card.Data?.Attack;
-        return new(kind, card.Id, attack, description, kind == BotActionKind.Attack && card.CanDirectAttack)
+        return new(kind, card.Id, attack, description, direct)
         {
             Location = card.Location,
             MonsterSlot = kind is BotActionKind.Activate or BotActionKind.Chain or BotActionKind.Attack
@@ -67,13 +67,16 @@ internal sealed class BotPerspective(Duel duel, INamedCardRepository cards)
                 ? effect.Sequence : null };
     }
 
+    internal static bool IsSelectionVisible(int side, CardLocation location, bool faceUp) =>
+        side == 0 || location == CardLocation.Grave || (location & CardLocation.Overlay) != 0
+        || faceUp && location is CardLocation.MonsterZone or CardLocation.SpellZone or CardLocation.Removed or CardLocation.Extra;
+
     internal BotAction SelectCard(ClassicCardCandidate entry)
     {
         int side = duel.GetLocalPlayer(entry.Controller);
         var loc = entry.Location;
         bool faceUp = ((CardPosition)entry.Parameter & CardPosition.FaceUp) != 0;
-        bool visible = side == 0 || loc == CardLocation.Grave || (loc & CardLocation.Overlay) != 0
-            || faceUp && loc is CardLocation.MonsterZone or CardLocation.SpellZone or CardLocation.Removed or CardLocation.Extra;
+        bool visible = IsSelectionVisible(side, loc, faceUp);
         var card = loc == CardLocation.MonsterZone ? duel.GetCard(side, loc, entry.Sequence) : null;
         return PromptCard(BotActionKind.SelectCard, side, loc, entry.Code, visible, card);
     }

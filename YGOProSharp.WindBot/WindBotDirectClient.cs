@@ -14,7 +14,6 @@ public sealed class WindBotDirectClient : IDisposable
 {
     private readonly object _outgoingGate = new();
     private readonly Queue<byte[]> _outgoingCtosPackets = new();
-    private readonly InMemoryNetworkTransport _botTransport;
     private readonly InMemoryNetworkTransport _hostTransport;
     private bool _disposed;
 
@@ -28,12 +27,12 @@ public sealed class WindBotDirectClient : IDisposable
     {
         ArgumentNullException.ThrowIfNull(info);
 
-        (_botTransport, _hostTransport) = InMemoryNetworkTransport.CreatePair(connected: true);
+        (var botTransport, _hostTransport) = InMemoryNetworkTransport.CreatePair(connected: true);
         _hostTransport.DataReceived += OnHostDataReceived;
         _hostTransport.Disconnected += OnHostDisconnected;
         _hostTransport.BeginReceive();
 
-        Client = new GameClient(info.ForManualPump(), cardRepository ?? runtime.Cards.Repository, _botTransport, runtime);
+        Client = new GameClient(info.ForManualPump(), cardRepository ?? runtime.Cards.Repository, botTransport, runtime);
     }
 
     public GameClient Client { get; }
@@ -67,11 +66,19 @@ public sealed class WindBotDirectClient : IDisposable
         if (IsStarted)
             return;
 
-        Client.Start();
-        IsStarted = true;
-
-        if (pumpInitialHandshake)
-            Client.Tick();
+        try
+        {
+            Client.Start();
+            IsStarted = true;
+            if (pumpInitialHandshake)
+                Client.Tick();
+        }
+        catch
+        {
+            // 首次同步推送失败后，不能继续使用只发了一部分握手的通道。
+            Dispose();
+            throw;
+        }
     }
 
     /// <summary>
@@ -184,8 +191,14 @@ public sealed class WindBotDirectClient : IDisposable
         if (_disposed)
             return;
 
-        _hostTransport.Close();
-        Client.Dispose();
+        try
+        {
+            _hostTransport.Close();
+        }
+        finally
+        {
+            Dispose();
+        }
     }
 
     public void Dispose()
@@ -194,12 +207,11 @@ public sealed class WindBotDirectClient : IDisposable
             return;
 
         _disposed = true;
+        IsStarted = false;
         _hostTransport.DataReceived -= OnHostDataReceived;
         _hostTransport.Disconnected -= OnHostDisconnected;
-        _hostTransport.Close();
-        Client.Dispose();
         _hostTransport.Dispose();
-        _botTransport.Dispose();
+        Client.Dispose();
     }
 
     private void OnHostDataReceived(byte[] packet)

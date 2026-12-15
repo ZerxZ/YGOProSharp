@@ -378,60 +378,22 @@ internal static class CardSandboxRunner
                     case GameMessage.SelectPlace:
                     case GameMessage.SelectDisfield:
                     {
-                        int pl = cmsg.Reader.ReadByte();
-                        int cnt = Math.Max(1, (int)cmsg.Reader.ReadByte());
-                        uint flag = cmsg.Reader.ReadUInt32();
+                        var prompt = ClassicPlacePrompt.Read(cmsg.Reader);
                         reader.Advance(cmsg.Reader.Position);
-
-                        uint usable = ~flag;
-                        byte[] resp = new byte[cnt * 3];
-                        byte targetPl = (byte)pl;
-                        byte loc = (byte)CardLocation.SpellZone;
-                        byte seq = 0;
-
-                        if ((usable & 0x7fU) != 0)
-                        {
-                            loc = (byte)CardLocation.MonsterZone;
-                            seq = FirstBitIndex(usable & 0x7fU);
-                        }
-                        else if ((usable & 0x1f00U) != 0)
-                        {
-                            loc = (byte)CardLocation.SpellZone;
-                            seq = FirstBitIndex((usable >> 8) & 0x1fU);
-                        }
-                        else if ((usable & 0x7f0000U) != 0)
-                        {
-                            targetPl = (byte)(1 - pl);
-                            loc = (byte)CardLocation.MonsterZone;
-                            seq = FirstBitIndex((usable >> 16) & 0x7fU);
-                        }
-                        else if ((usable & 0x1f000000U) != 0)
-                        {
-                            targetPl = (byte)(1 - pl);
-                            loc = (byte)CardLocation.SpellZone;
-                            seq = FirstBitIndex((usable >> 24) & 0x1fU);
-                        }
-
-                        if (cnt == 1)
-                        {
-                            resp[0] = targetPl;
-                            resp[1] = loc;
-                            resp[2] = seq;
-                            duel.SetResponse(resp);
-                            return 0;
-                        }
-
-                        return 1;
+                        // 沙箱只自动执行单格选择，多格时继续交给宿主处理。
+                        uint selected = prompt.Pick();
+                        if (prompt.Required > 1 || !prompt.Allows(selected))
+                            return 1;
+                        duel.SetResponse(prompt.EncodeResponse(selected));
+                        return 0;
                     }
                     case GameMessage.SelectPosition:
                     {
-                        cmsg.Reader.Skip(5);
-                        int positions = cmsg.Reader.ReadByte();
+                        var prompt = ClassicPositionPrompt.Read(cmsg.Reader);
                         reader.Advance(cmsg.Reader.Position);
-                        int chosen = (positions & (int)CardPosition.FaceUpAttack) != 0
-                            ? (int)CardPosition.FaceUpAttack
-                            : FirstBitValue((uint)positions);
-                        duel.SetResponse(chosen);
+                        if (prompt.Choices() is not [var first, ..])
+                            return 1;
+                        duel.SetResponse((int)first);
                         return 0;
                     }
                     case GameMessage.SelectIdleCmd:
@@ -528,25 +490,5 @@ internal static class CardSandboxRunner
             ActivatableCount: activateCount,
             PostPlayer0Lp: lp[0],
             PostPlayer1Lp: lp[1]);
-    }
-
-    private static byte FirstBitIndex(uint mask)
-    {
-        for (byte i = 0; i < 32; i++)
-        {
-            if (((mask >> i) & 1U) != 0)
-                return i;
-        }
-        return 0;
-    }
-
-    private static int FirstBitValue(uint mask)
-    {
-        for (int i = 0; i < 32; i++)
-        {
-            if (((mask >> i) & 1U) != 0)
-                return 1 << i;
-        }
-        return 1;
     }
 }

@@ -1,545 +1,140 @@
-using System;
-using System.Collections.Generic;
-using System.Collections.Immutable;
-using System.Linq;
 using WindBot.Game.AI;
-using YGOProSharp.Core.Cards;
-using YGOProSharp.Abstractions.Ocg.Enums;
 
-namespace WindBot.Game
+namespace WindBot.Game;
+
+public partial class ClientField
 {
-    public class ClientField
+    public IList<ClientCard> Hand { get; private set; }
+    public ClientCard[] MonsterZone { get; private set; }
+    public ClientCard[] SpellZone { get; private set; }
+    public IList<ClientCard> Graveyard { get; private set; }
+    public IList<ClientCard> Banished { get; private set; }
+    public IList<ClientCard> Deck { get; private set; }
+    public IList<ClientCard> ExtraDeck { get; private set; }
+
+    internal IList<ClientCard> CardsAt(CardLocation location) => location switch
     {
-        private IDictionary<int, int> _deckCardCounts;
-        private ImmutableDictionary<int, int> _deckSnapshot;
-        private bool _countsReliable;
-
-        // 仅在牌堆发生变化后重建。未知移动或数量不同步时，战术不得假定某张卡还在牌堆中。
-        internal ImmutableDictionary<int, int> SnapshotDeckCounts()
-        {
-            if (!DeckTrackingActive || !_countsReliable || _deckCardCounts == null
-                || _deckCardCounts.Values.Sum() != Deck.Count)
-                return ImmutableDictionary<int, int>.Empty;
-            return _deckSnapshot ??= _deckCardCounts.Where(pair => pair.Value > 0).ToImmutableDictionary();
-        }
-
-        public bool DeckTrackingActive;
-
-        public IList<ClientCard> Hand { get; private set; }
-        public ClientCard[] MonsterZone { get; private set; }
-        public ClientCard[] SpellZone { get; private set; }
-        public IList<ClientCard> Graveyard { get; private set; }
-        public IList<ClientCard> Banished { get; private set; }
-        public IList<ClientCard> Deck { get; private set; }
-        public IList<ClientCard> ExtraDeck { get; private set; }
-
-        public int LifePoints;
-        public ClientCard BattlingMonster;
-        public bool UnderAttack;
-
-        public HashSet<int> HintDescriptions { get; private set; }
-
-        public ClientField()
-        {
-        }
-
-        public void Init(int deck, int extra, int player)
-        {
-            Hand = new List<ClientCard>();
-            MonsterZone = new ClientCard[7];
-            SpellZone = new ClientCard[8];
-            Graveyard = new List<ClientCard>();
-            Banished = new List<ClientCard>();
-            Deck = new List<ClientCard>();
-            ExtraDeck = new List<ClientCard>();
-            HintDescriptions = new HashSet<int>();
-
-            for (int i = 0; i < deck; ++i)
-            {
-                ClientCard card = new ClientCard(0, CardLocation.Deck, i, (int)CardPosition.FaceDownDefence);
-                card.Owner = player;
-                card.Controller = player;
-                Deck.Add(card);
-            }
-            for (int i = 0; i < extra; ++i)
-            {
-                ClientCard card = new ClientCard(0, CardLocation.Extra, i, (int)CardPosition.FaceDownDefence);
-                card.Owner = player;
-                card.Controller = player;
-                ExtraDeck.Add(card);
-            }
-        }
-
-        public void SetInitialDeck(IEnumerable<NamedCard> cards)
-        {
-            _deckCardCounts = new Dictionary<int, int>();
-            _deckSnapshot = null;
-            _countsReliable = true;
-            DeckTrackingActive = true;
-            foreach (NamedCard card in cards)
-                IncrementDeckCardCount(card.Id);
-        }
-
-        private void IncrementDeckCardCount(int cardId)
-        {
-            _deckSnapshot = null;
-            int count;
-            _deckCardCounts.TryGetValue(cardId, out count);
-            _deckCardCounts[cardId] = count + 1;
-        }
-
-        private int GetTrackedDeckCount(int cardId)
-        {
-            int remaining = 0;
-            bool found = false;
-            foreach (KeyValuePair<int, int> pair in _deckCardCounts)
-            {
-                NamedCard card = CardDatabase.Get(pair.Key);
-                if (pair.Key != cardId && (card == null || card.Alias != cardId || !NamedCard.IsAltartAlias(card.Id, card.Alias)))
-                    continue;
-                found = true;
-                remaining += pair.Value;
-            }
-            if (!found)
-            {
-                // at most cases we don't want to log this
-                // Logger.DebugWriteLine($"GetTrackedDeckCount: cardId {cardId} not found in the deck being used.");
-            }
-            return remaining;
-        }
-
-        internal void TrackAddToDeck(int cardId)
-        {
-            if (!DeckTrackingActive || _deckCardCounts == null)
-                return;
-
-            if (cardId == 0)
-            {
-                _countsReliable = false;
-                Logger.WriteErrorLine("Deck tracking: an unknown card entered the deck.");
-                return;
-            }
-            IncrementDeckCardCount(cardId);
-        }
-
-        internal void TrackRemoveFromDeck(int cardId)
-        {
-            if (!DeckTrackingActive || _deckCardCounts == null)
-                return;
-
-            int count = 0;
-            if (cardId != 0 && _deckCardCounts.TryGetValue(cardId, out count) && count > 0)
-            {
-                _deckSnapshot = null;
-                _deckCardCounts[cardId] = count - 1;
-                return;
-            }
-
-            // No currently OCG card moves a card directly from one player's Deck to another zone hidden to that player,
-            // so an unknown or untracked departure indicates a protocol parsing or state-sync error.
-            _countsReliable = false;
-            Logger.WriteErrorLine("Deck tracking: an unknown or untracked card left the deck.");
-        }
-
-        internal void TrackReplaceDeck(IEnumerable<ClientCard> cards)
-        {
-            if (!DeckTrackingActive || _deckCardCounts == null)
-                return;
-
-            _deckCardCounts.Clear();
-            _deckSnapshot = null;
-            _countsReliable = true;
-            foreach (ClientCard card in cards)
-            {
-                if (card == null || card.Id == 0)
-                {
-                    _countsReliable = false;
-                    Logger.WriteErrorLine("Deck tracking: an unknown card was found while replacing the deck.");
-                    continue;
-                }
-                IncrementDeckCardCount(card.Id);
-            }
-        }
-
-        internal void ValidateTrackedDeckCount(int actualCount)
-        {
-            if (!DeckTrackingActive || _deckCardCounts == null)
-                return;
-
-            int trackedCount = _deckCardCounts.Values.Sum();
-            if (trackedCount == actualCount)
-                return;
-
-            Logger.WriteErrorLine("Deck tracking count mismatch: tracked=" + trackedCount + ", actual=" + actualCount + ".");
-        }
-
-        private bool CanQueryDeck()
-        {
-            if (_deckCardCounts != null && DeckTrackingActive) return true;
-            if (_deckCardCounts != null)
-            {
-                Logger.DebugWriteLine("Deck contents cannot be queried while this bot's deck is inactive in a tag duel.");
-                return false;
-            }
-            Logger.WriteErrorLine("Deck contents cannot be queried because the opponent's deck is hidden to AI.");
-            return false;
-        }
-
-        public int GetMonstersExtraZoneCount()
-        {
-            int count = 0;
-            if (MonsterZone[5] != null)
-                count++;
-            if (MonsterZone[6] != null)
-                count++;
-            return count;
-        }
-        public int GetMonsterCount()
-        {
-            return GetCount(MonsterZone);
-        }
-
-        public int GetSpellCount()
-        {
-            return GetCount(SpellZone);
-        }
-
-        public int GetHandCount()
-        {
-            return GetCount(Hand);
-        }
-
-        public int GetSpellCountWithoutField()
-        {
-            int count = 0;
-            for (int i = 0; i < 5; ++i)
-            {
-                if (SpellZone[i] != null)
-                    ++count;
-            }
-            return count;
-        }
-
-        /// <summary>
-        /// Count Column
-        /// </summary>
-        /// <param zone>range of zone 0-4</param>
-        public int GetColumnCount(int zone, bool IncludeExtraMonsterZone = true)
-        {
-            int count = 0;
-            if (SpellZone[zone] != null)
-                count++;
-            if (MonsterZone[zone] != null)
-                count++;
-            if(zone == 1 && IncludeExtraMonsterZone)
-            {
-                if (MonsterZone[5] != null)
-                    count++;
-            }
-            if (zone == 3 && IncludeExtraMonsterZone)
-            {
-                if (MonsterZone[6] != null)
-                    count++;
-            }
-            return count;
-        }
-
-        public int GetFieldCount()
-        {
-            return GetSpellCount() + GetMonsterCount();
-        }
-
-        public int GetFieldHandCount()
-        {
-            return GetSpellCount() + GetMonsterCount() + GetHandCount();
-        }
-
-        public bool IsFieldEmpty()
-        {
-            return GetMonsters().Count == 0 && GetSpells().Count == 0;
-        }
-
-        public int GetLinkedZones()
-        {
-            int zones = 0;
-            for (int i = 0; i < 7; i++)
-            {
-                zones |= MonsterZone[i]?.GetLinkedZones() ?? 0;
-            }
-            return zones;
-        }
-
-        public List<ClientCard> GetMonsters()
-        {
-            return GetCards(MonsterZone);
-        }
-
-        public List<ClientCard> GetFaceupMonsters()
-        {
-            return MonsterZone.Where(card => card != null && card.IsFaceup()).ToList();
-        }
-
-        public List<ClientCard> GetGraveyardMonsters()
-        {
-            return GetCards(Graveyard, CardType.Monster);
-        }
-
-        public List<ClientCard> GetGraveyardSpells()
-        {
-            return GetCards(Graveyard, CardType.Spell);
-        }
-
-        public List<ClientCard> GetGraveyardTraps()
-        {
-            return GetCards(Graveyard, CardType.Trap);
-        }
-
-        public List<ClientCard> GetSpells()
-        {
-            return GetCards(SpellZone);
-        }
-
-        public List<ClientCard> GetMonstersInExtraZone()
-        {
-            return GetMonsters().Where(card => card.Sequence >= 5).ToList();
-        }
-
-        public List<ClientCard> GetMonstersInMainZone()
-        {
-            return GetMonsters().Where(card => card.Sequence < 5).ToList();
-        }
-
-        public ClientCard GetFieldSpellCard()
-        {
-            return SpellZone[5];
-        }
-
-        public bool HasInDeck(int cardId)
-        {
-            if (!CanQueryDeck()) return false;
-            return GetTrackedDeckCount(cardId) > 0;
-        }
-
-        public bool HasInDeck(params int[] cardIds)
-        {
-            if (!CanQueryDeck()) return false;
-            return cardIds.Any(id => GetTrackedDeckCount(id) > 0);
-        }
-
-        public bool HasInHand(int cardId)
-        {
-            return HasInCards(Hand, cardId);
-        }
-
-        public bool HasInHand(IList<int> cardId)
-        {
-            return HasInCards(Hand, cardId);
-        }
-
-        public bool HasInGraveyard(int cardId)
-        {
-            return HasInCards(Graveyard, cardId);
-        }
-    
-        public bool HasInGraveyard(IList<int> cardId)
-        {
-            return HasInCards(Graveyard, cardId);
-        }
-
-        public bool HasInBanished(int cardId)
-        {
-            return HasInCards(Banished, cardId);
-        }
-
-        public bool HasInBanished(IList<int> cardId)
-        {
-            return HasInCards(Banished, cardId);
-        }
-
-        public bool HasInExtra(int cardId)
-        {
-            return HasInCards(ExtraDeck, cardId);
-        }
-
-        public bool HasInExtra(IList<int> cardId)
-        {
-            return HasInCards(ExtraDeck, cardId);
-        }
-
-        public bool HasAttackingMonster(bool strict = false)
-        {
-            return GetMonsters().Any(card => card.IsAttack() || (!strict && card.IsMonsterAttackWhileInDefPos()));
-        }
-
-        public bool HasDefendingMonster()
-        {
-            return GetMonsters().Any(card => card.IsDefense());
-        }
-
-        public bool HasInMonstersZone(int cardId, bool notDisabled = false, bool hasXyzMaterial = false, bool faceUp = false)
-        {
-            return HasInCards(MonsterZone, cardId, notDisabled, hasXyzMaterial, faceUp);
-        }
-
-        public bool HasInMonstersZone(IList<int> cardId, bool notDisabled = false, bool hasXyzMaterial = false, bool faceUp = false)
-        {
-            return HasInCards(MonsterZone, cardId, notDisabled, hasXyzMaterial, faceUp);
-        }
-
-        public bool HasInSpellZone(int cardId, bool notDisabled = false, bool faceUp = false)
-        {
-            return HasInCards(SpellZone, cardId, notDisabled, false, faceUp);
-        }
-
-        public bool HasInSpellZone(IList<int> cardId, bool notDisabled = false, bool faceUp = false)
-        {
-            return HasInCards(SpellZone, cardId, notDisabled, false, faceUp);
-        }
-
-        /// <summary>
-        /// True if the given card is currently a pendulum card in a Pendulum Zone.
-        /// Left/right Spell/Trap columns can also hold a pendulum monster treated as a non-pendulum S/T, so current type must still be Pendulum.
-        /// </summary>
-        /// <param name="cardId">Card code to look for.</param>
-        /// <param name="notDisabled">If true, a disabled copy does not count.</param>
-        /// <returns>True if a matching face-up pendulum scale is in a Pendulum Zone.</returns>
-        public bool HasInPendulumZone(int cardId, bool notDisabled = false)
-        {
-            // Sequences 0/4 are P-zones in older layouts or the left/right S/T columns; 6/7 are dedicated P-zones.
-            ClientCard[] pendulumCards = new ClientCard[] { SpellZone[0], SpellZone[4], SpellZone[6], SpellZone[7] };
-            foreach (ClientCard card in pendulumCards)
-            {
-                if (card == null || !card.IsCode(cardId) || card.IsFacedown())
-                    continue;
-                if (notDisabled && card.IsDisabled())
-                    continue;
-                if (!card.HasType(CardType.Pendulum))
-                    continue;
-                return true;
-            }
-            return false;
-        }
-
-        public bool HasInHandOrInSpellZone(int cardId)
-        {
-            return HasInHand(cardId) || HasInSpellZone(cardId);
-        }
-
-        public bool HasInHandOrHasInMonstersZone(int cardId)
-        {
-            return HasInHand(cardId) || HasInMonstersZone(cardId);
-        }
-
-        public bool HasInHandOrInGraveyard(int cardId)
-        {
-            return HasInHand(cardId) || HasInGraveyard(cardId);
-        }
-
-        public bool HasInGraveyardOrInBanished(int cardId)
-        {
-            return HasInBanished(cardId) || HasInGraveyard(cardId);
-        }
-
-        public bool HasInMonstersZoneOrInGraveyard(int cardId)
-        {
-            return HasInMonstersZone(cardId) || HasInGraveyard(cardId);
-        }
-
-        public bool HasInSpellZoneOrInGraveyard(int cardId)
-        {
-            return HasInSpellZone(cardId) || HasInGraveyard(cardId);
-        }
-
-        public bool HasInHandOrInMonstersZoneOrInGraveyard(int cardId)
-        {
-            return HasInHand(cardId) || HasInMonstersZone(cardId) || HasInGraveyard(cardId);
-        }
-
-        public bool HasInHandOrInSpellZoneOrInGraveyard(int cardId)
-        {
-            return HasInHand(cardId) || HasInSpellZone(cardId) || HasInGraveyard(cardId);
-        }
-
-        public bool HasInHandOrInSpellZone(IList<int> cardId)
-        {
-            return HasInHand(cardId) || HasInSpellZone(cardId);
-        }
-
-        public bool HasInHandOrHasInMonstersZone(IList<int> cardId)
-        {
-            return HasInHand(cardId) || HasInMonstersZone(cardId);
-        }
-
-        public bool HasInHandOrInGraveyard(IList<int> cardId)
-        {
-            return HasInHand(cardId) || HasInGraveyard(cardId);
-        }
-
-        public bool HasInMonstersZoneOrInGraveyard(IList<int> cardId)
-        {
-            return HasInMonstersZone(cardId) || HasInGraveyard(cardId);
-        }
-
-        public bool HasInSpellZoneOrInGraveyard(IList<int> cardId)
-        {
-            return HasInSpellZone(cardId) || HasInGraveyard(cardId);
-        }
-
-        public bool HasInHandOrInMonstersZoneOrInGraveyard(IList<int> cardId)
-        {
-            return HasInHand(cardId) || HasInMonstersZone(cardId) || HasInGraveyard(cardId);
-        }
-
-        public bool HasInHandOrInSpellZoneOrInGraveyard(IList<int> cardId)
-        {
-            return HasInHand(cardId) || HasInSpellZone(cardId) || HasInGraveyard(cardId);
-        }
-
-        /// <summary>
-        /// Deprecated. Will be removed in the future.
-        /// </summary>
-        /// <param name="initialCount">The param is ignored now.</param>
-        [Obsolete("Use GetCardCountInDeck instead.")]
-        public int GetRemainingCount(int cardId, int initialCount = 0)
-        {
-            return GetCardCountInDeck(cardId);
-        }
-
-        public int GetCardCountInDeck(int cardId)
-        {
-            if (!CanQueryDeck()) return 0;
-            return GetTrackedDeckCount(cardId);
-        }
-
-        public int GetCardCountInDeck(IList<int> cardIds)
-        {
-            if (!CanQueryDeck()) return 0;
-            return cardIds.Sum(id => GetTrackedDeckCount(id));
-        }
-
-        private static int GetCount(IEnumerable<ClientCard> cards)
-        {
-            return cards.Count(card => card != null);
-        }
-
-        private static List<ClientCard> GetCards(IEnumerable<ClientCard> cards, CardType type)
-        {
-            return cards.Where(card => card != null && card.HasType(type)).ToList();
-        }
-
-        private static List<ClientCard> GetCards(IEnumerable<ClientCard> cards)
-        {
-            return cards.Where(card => card != null).ToList();
-        }
-
-        private static bool HasInCards(IEnumerable<ClientCard> cards, int cardId, bool notDisabled = false, bool hasXyzMaterial = false, bool faceUp = false)
-        {
-            return cards.Any(card => card != null && card.IsCode(cardId) && !(notDisabled && card.IsDisabled()) && !(hasXyzMaterial && !card.HasXyzMaterial()) && !(faceUp && card.IsFacedown()));
-        }
-
-        private static bool HasInCards(IEnumerable<ClientCard> cards, IList<int> cardId, bool notDisabled = false, bool hasXyzMaterial = false, bool faceUp = false)
-        {
-            return cards.Any(card => card != null && card.IsCode(cardId) && !(notDisabled && card.IsDisabled()) && !(hasXyzMaterial && !card.HasXyzMaterial()) && !(faceUp && card.IsFacedown()));
-        }
+        CardLocation.Deck => Deck,
+        CardLocation.Hand => Hand,
+        CardLocation.MonsterZone => MonsterZone,
+        CardLocation.SpellZone => SpellZone,
+        CardLocation.Grave => Graveyard,
+        CardLocation.Removed => Banished,
+        CardLocation.Extra => ExtraDeck,
+        _ => null
+    };
+
+    public int LifePoints;
+    public ClientCard BattlingMonster;
+    public bool UnderAttack;
+
+    public HashSet<int> HintDescriptions { get; private set; }
+
+    public ClientField() { }
+
+    public void Init(int deck, int extra, int player)
+    {
+        Hand = [];
+        MonsterZone = new ClientCard[7];
+        SpellZone = new ClientCard[8];
+        Graveyard = [];
+        Banished = [];
+        Deck = HiddenPile(deck, CardLocation.Deck, player);
+        ExtraDeck = HiddenPile(extra, CardLocation.Extra, player);
+        HintDescriptions = [];
+        BattlingMonster = null;
+        UnderAttack = false;
+        DeckTrackingActive = false;
+        _tracker = null;
     }
+
+    private static List<ClientCard> HiddenPile(int count, CardLocation location, int player)
+    {
+        var cards = new List<ClientCard>(Math.Max(0, count));
+        for (int i = 0; i < count; i++)
+            cards.Add(new ClientCard(0, location, i, (int)CardPosition.FaceDownDefence)
+                { Owner = player, Controller = player });
+        return cards;
+    }
+
+    public int GetMonstersExtraZoneCount() => Occupied(MonsterZone.AsSpan(5));
+
+    public int GetMonsterCount() => Occupied(MonsterZone);
+
+    public int GetSpellCount() => Occupied(SpellZone);
+
+    public int GetHandCount() => Hand.Count(card => card != null);
+
+    public int GetSpellCountWithoutField() => Occupied(SpellZone.AsSpan(0, 5));
+
+    private static int Occupied(ReadOnlySpan<ClientCard> slots)
+    {
+        int count = 0;
+        foreach (var card in slots)
+            if (card != null)
+                count++;
+        return count;
+    }
+
+    public int GetColumnCount(int zone, bool IncludeExtraMonsterZone = true)
+    {
+        if ((uint)zone >= 5)
+            return 0;
+        int count = SpellZone[zone] != null ? 1 : 0;
+        if (MonsterZone[zone] != null)
+            count++;
+        if (IncludeExtraMonsterZone && zone is 1 or 3 && MonsterZone[zone == 1 ? 5 : 6] != null)
+            count++;
+        return count;
+    }
+
+    public int GetFieldCount() => GetSpellCount() + GetMonsterCount();
+
+    public int GetFieldHandCount() => GetFieldCount() + GetHandCount();
+
+    public bool IsFieldEmpty() => GetFieldCount() == 0;
+
+    public int GetLinkedZones()
+    {
+        int zones = 0;
+        foreach (var card in MonsterZone)
+            zones |= card?.GetLinkedZones() ?? 0;
+        return zones;
+    }
+
+    // 区域列表包含占位的暗牌，不依赖卡库是否识别卡号。格位以数组下标为准。
+    public List<ClientCard> GetMonsters() => CardsIn(MonsterZone);
+
+    public List<ClientCard> GetMonstersInExtraZone() => CardsIn(MonsterZone.AsSpan(5));
+
+    public List<ClientCard> GetMonstersInMainZone() => CardsIn(MonsterZone.AsSpan(0, 5));
+
+    public List<ClientCard> GetFaceupMonsters() => MonsterZone.Where(c => c != null && c.IsFaceup()).ToList();
+
+    public List<ClientCard> GetSpells() => CardsIn(SpellZone);
+
+    private static List<ClientCard> CardsIn(ReadOnlySpan<ClientCard> slots)
+    {
+        List<ClientCard> result = [];
+        foreach (var card in slots)
+            if (card != null)
+                result.Add(card);
+        return result;
+    }
+
+    public List<ClientCard> GetGraveyardMonsters() => GraveyardOfType(CardType.Monster);
+
+    public List<ClientCard> GetGraveyardSpells() => GraveyardOfType(CardType.Spell);
+
+    public List<ClientCard> GetGraveyardTraps() => GraveyardOfType(CardType.Trap);
+
+    private List<ClientCard> GraveyardOfType(CardType type) =>
+        Graveyard.Where(c => c != null && c.HasType(type)).ToList();
+
+    public ClientCard GetFieldSpellCard() => SpellZone[5];
+
+    public bool HasAttackingMonster(bool strict = false) =>
+        MonsterZone.Any(c => c != null && (c.IsAttack() || !strict && c.IsMonsterAttackWhileInDefPos()));
+
+    public bool HasDefendingMonster() => MonsterZone.Any(c => c != null && c.IsDefense());
 }

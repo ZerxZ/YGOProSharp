@@ -13,7 +13,8 @@ namespace WindBot.Game
             SetSpell = (int)ClassicIdleCommand.SetSpell,
             Activate = (int)ClassicIdleCommand.Activate,
             ToBattlePhase = (int)ClassicIdleCommand.BattlePhase,
-            ToEndPhase = (int)ClassicIdleCommand.EndPhase
+            ToEndPhase = (int)ClassicIdleCommand.EndPhase,
+            ShuffleHand = (int)ClassicIdleCommand.ShuffleHand
         }
 
         public MainAction Action { get; private set; }

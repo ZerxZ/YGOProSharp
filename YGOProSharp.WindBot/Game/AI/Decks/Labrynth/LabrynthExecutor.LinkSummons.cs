@@ -4,37 +4,20 @@ public partial class LabrynthExecutor
 {
     public bool SPLittleKnightSpSummon()
     {
-        if (CheckCanDirectAttack())
-        {
-            // for attack
-            List<ClientCard> materialList = SPLittleKnightSelectMaterial();
-            if (materialList.Count() >= 2 && GetMaterialAttack(materialList) < 1600)
-            {
-                AI.SelectMaterials(materialList);
-                return true;
-            }
-        } else if (!CheckWhetherNegated(true, true, CardType.Monster | CardType.Link) && GetProblematicEnemyCardList(true, selfType: CardType.Monster).Count() > 0)
-        {
-            // for remove
-            List<ClientCard> materialList = SPLittleKnightSelectMaterial(true);
-            if (materialList.Count() >= 2 && materialList.Any(card => card.HasType(CardType.Fusion | CardType.Synchro | CardType.Xyz | CardType.Link)))
-            {
-                AI.SelectMaterials(materialList);
-                return true;
-            }
-        }
-        return false;
+        bool useRemoval = !CheckCanDirectAttack();
+        if (useRemoval && (CheckWhetherNegated(true, true, CardType.Monster | CardType.Link)
+            || GetProblematicEnemyCardList(true, selfType: CardType.Monster).Count == 0))
+            return false;
+
+        var materials = SPLittleKnightSelectMaterial(useRemoval);
+        if (materials.Count < 2 || !useRemoval && GetMaterialAttack(materials) >= 1600)
+            return false;
+        AI.SelectMaterials(materials);
+        return true;
     }
 
-    public List<ClientCard> SPLittleKnightSelectMaterial(bool needToUseEffect = false)
-    {
-        List<ClientCard> candidates = GetCanBeUsedForLinkMaterial(true)
-            .Where(card => card.HasType(CardType.Effect)
-                && (!card.HasType(CardType.Link) || card.LinkCount <= 2)).ToList();
-        return Util.GetLinkMaterials(candidates, 2, 2, 2).FirstOrDefault(materials =>
-            (!needToUseEffect || materials.Any(card => card.HasType(CardType.Fusion | CardType.Synchro | CardType.Xyz | CardType.Link)))
-            && Util.GetBotAvailZonesFromExtraDeck(materials) > 0) ?? new List<ClientCard>();
-    }
+    public List<ClientCard> SPLittleKnightSelectMaterial(bool needToUseEffect = false) =>
+        LittleKnightMaterials(GetCanBeUsedForLinkMaterial(true), needToUseEffect);
 
     public bool SPLittleKnightActivate()
     {

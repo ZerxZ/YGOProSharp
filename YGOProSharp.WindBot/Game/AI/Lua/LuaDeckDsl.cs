@@ -1,7 +1,6 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.IO;
 using YGOProSharp.Abstractions.Scripting;
 
 namespace WindBot.Game.AI.Lua
@@ -27,15 +26,14 @@ namespace WindBot.Game.AI.Lua
         private readonly ILuaScriptContext _context;
         private readonly string _targetDeckName;
 
-        private string _currentDeckScope;
-        private bool _hasMatchedDeckScope;
+        private bool _hasDeckScopes;
         private bool _activeScope = true;
         internal LuaStrategyDsl Plans { get; }
         private readonly Dictionary<string, ILuaFunction> _components = new(StringComparer.Ordinal);
         private readonly HashSet<string> _applying = new(StringComparer.Ordinal);
 
-        private readonly Dictionary<string, object> _registeredHooks =
-            new(StringComparer.OrdinalIgnoreCase);
+        private List<Action> _pendingRules = [];
+        internal LuaHookBindings Hooks { get; }
 
         /// <summary>
         /// 脚本中通过 <c>deck("...")</c> 声明的生效卡组名称。
@@ -72,17 +70,16 @@ namespace WindBot.Game.AI.Lua
         /// </summary>
         public bool? DeclaredThrowOnError { get; private set; }
 
-        internal LuaDeckDsl(LuaDeckExecutor executor, ILuaScriptContext context, string targetDeckName)
+        internal LuaDeckDsl(LuaDeckExecutor executor, LuaScriptHost host, string targetDeckName)
         {
             _executor = executor ?? throw new ArgumentNullException(nameof(executor));
-            _context = context ?? throw new ArgumentNullException(nameof(context));
-            Plans = new LuaStrategyDsl(context, () => _activeScope);
+            _context = host.Context;
+            Hooks = new LuaHookBindings(host, () => _activeScope, message => new InvalidOperationException(message));
+            Plans = new LuaStrategyDsl(_context, () => _activeScope);
             _targetDeckName = string.IsNullOrWhiteSpace(targetDeckName) ? null : targetDeckName.Trim();
             if (_targetDeckName != null && DeckScriptNames.HasExtension(_targetDeckName))
-                _targetDeckName = Path.GetFileNameWithoutExtension(_targetDeckName);
+                _targetDeckName = DeckScriptNames.LogicalName(_targetDeckName);
         }
-
-        internal IReadOnlyDictionary<string, object> RegisteredHooks => _registeredHooks;
 
         /// <summary>
         /// 将 xmake 风格的全局 DSL 函数注入到当前 Lua 上下文。
@@ -136,7 +133,7 @@ namespace WindBot.Game.AI.Lua
             if (name is not string key || string.IsNullOrWhiteSpace(key) || apply == null ||
                 _components.ContainsKey(key))
                 throw new ArgumentException($"无效或重复的卡组组件 '{name}'。");
-            _components.Add(key, _executor.ResolveHookObject(apply, key));
+            _components.Add(key, Hooks.ResolveCallback(apply, key));
         }
 
         private void AddComponent(object name, object options = null)
@@ -164,39 +161,24 @@ namespace WindBot.Game.AI.Lua
                 throw new ArgumentException("deck(name) requires a non-empty deck name.", nameof(name));
 
             Plans.EndGroup();
-            _currentDeckScope = scopeName;
-
-            if (_targetDeckName == null)
-            {
-                // 未指定目标名时，默认激活脚本中的第一个 deck(...) 作用域。
-                if (!_hasMatchedDeckScope)
-                {
-                    _hasMatchedDeckScope = true;
-                    _activeScope = true;
-                    DeclaredDeckName = scopeName;
-                }
-                else
-                {
-                    _activeScope = string.Equals(DeclaredDeckName, scopeName, StringComparison.OrdinalIgnoreCase);
-                }
-            }
-            else
-            {
-                bool matched = string.Equals(_targetDeckName, scopeName, StringComparison.OrdinalIgnoreCase);
-                _activeScope = matched;
-                if (matched)
-                {
-                    _hasMatchedDeckScope = true;
-                    DeclaredDeckName = scopeName;
-                }
-            }
+            _hasDeckScopes = true;
+            // 未指定目标时，选中第一次声明的卡组，允许同一作用域分段声明。
+            string target = _targetDeckName ?? DeclaredDeckName ?? scopeName;
+            _activeScope = string.Equals(target, scopeName, StringComparison.OrdinalIgnoreCase);
+            if (_activeScope)
+                DeclaredDeckName = scopeName;
         }
 
         public void DeckEnd()
         {
             Plans.EndGroup();
-            _currentDeckScope = null;
             _activeScope = true;
+        }
+
+        internal void ValidateTarget(string chunkName)
+        {
+            if (_hasDeckScopes && DeclaredDeckName == null)
+                throw new InvalidOperationException($"卡组脚本 {chunkName} 未声明目标 deck({_targetDeckName})。");
         }
 
         public void SetDeckFile(object fileName)
@@ -267,6 +249,25 @@ namespace WindBot.Game.AI.Lua
                 DeclaredThrowOnError = value;
         }
 
+        // 即使规则引用了脚本末尾的函数，仍按声明顺序注册，规则组不能越过具名回调。
+        private void RegisterRule(Action register, object callback = null)
+        {
+            ObjectDisposedException.ThrowIf(_executor.IsDisposed, _executor);
+            Hooks.TrackDirectFunction(callback);
+            if (_pendingRules == null)
+                register();
+            else
+                _pendingRules.Add(register);
+        }
+
+        internal void FlushRules()
+        {
+            var pending = _pendingRules;
+            _pendingRules = null;
+            foreach (var register in pending)
+                register();
+        }
+
         public void AddExecutorRule(object type, object cardIdOrCallback = null, object callback = null)
         {
             if (!_activeScope)
@@ -282,12 +283,10 @@ namespace WindBot.Game.AI.Lua
                 return;
 
             ExecutorType executorType = ParseExecutorType(type);
-            IList<int> ids = ResolveCardIds(cardIds);
-            if (ids == null || ids.Count == 0)
-                throw new ArgumentException("add_executors(type, cardIds, callback) requires a non-empty card id list.", nameof(cardIds));
-
-            for (int i = 0; i < ids.Count; i++)
-                _executor.QueueDslExecutorRule(executorType, ids[i], callback);
+            var ids = ResolveCardIds(cardIds);
+            if (ids.Length == 0)
+                throw new ArgumentException("add_executors 需要非空的卡号列表。", nameof(cardIds));
+            RegisterRule(() => _executor.AddLuaExecutors(executorType, ids, callback), callback);
         }
 
         public void AddRuleGroup(object name)
@@ -297,7 +296,7 @@ namespace WindBot.Game.AI.Lua
             if (name is not string text || !Enum.TryParse<DeckRuleGroup>(text, true, out var group)
                 || !string.Equals(Enum.GetName(group), text, StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException($"未知规则组 '{name}'。可用组为 {string.Join(", ", Enum.GetNames<DeckRuleGroup>())}。");
-            _executor.QueueDslRuleGroup(group);
+            RegisterRule(() => _executor.AddRuleGroup(group));
         }
 
         public void AddDefaultRule(object type, object cardIdOrRuleName, object ruleName = null)
@@ -309,7 +308,7 @@ namespace WindBot.Game.AI.Lua
 
             if (ruleName == null && cardIdOrRuleName is string directRuleName)
             {
-                _executor.QueueDslDefaultRule(executorType, -1, directRuleName);
+                RegisterRule(() => _executor.AddDefaultExecutor(executorType, -1, directRuleName));
                 return;
             }
 
@@ -324,7 +323,7 @@ namespace WindBot.Game.AI.Lua
             if (string.IsNullOrWhiteSpace(resolvedRuleName))
                 throw new ArgumentException("add_default requires a non-empty DefaultExecutor rule name.", nameof(ruleName));
 
-            _executor.QueueDslDefaultRule(executorType, cardId, resolvedRuleName);
+            RegisterRule(() => _executor.AddDefaultExecutor(executorType, cardId, resolvedRuleName));
         }
 
         public void OnActivateRule(object cardIdOrCallback = null, object callback = null) => AddTypedRule(ExecutorType.Activate, cardIdOrCallback, callback);
@@ -347,44 +346,23 @@ namespace WindBot.Game.AI.Lua
             // 1 参（无 cardId 与回调）：等价于 Executor.AddExecutor(type)
             if (cardIdOrCallback == null && callback == null)
             {
-                _executor.QueueDslNoExecutorRule(executorType);
+                RegisterRule(() => _executor.AddExecutor(executorType));
                 return;
             }
 
-            // 2/3 参且首个实参是卡号
-            if (callback != null || LuaValueConverter.TryToInt32(cardIdOrCallback, out _))
+            if (LuaValueConverter.TryToInt32(cardIdOrCallback, out int cardId))
             {
-                if (!LuaValueConverter.TryToInt32(cardIdOrCallback, out int cardId))
-                {
-                    throw new ArgumentException(
-                        $"Expected numeric card id for '{executorType}' rule, got '{cardIdOrCallback}'.",
-                        nameof(cardIdOrCallback));
-                }
-
-                _executor.QueueDslExecutorRule(executorType, cardId, callback);
+                RegisterRule(() => _executor.AddLuaExecutor(executorType, cardId, callback), callback);
                 return;
             }
+            if (callback != null || cardIdOrCallback is double or float or long or uint)
+                throw new ArgumentException($"{executorType} 的卡号需要 32 位整数。", nameof(cardIdOrCallback));
 
             // 2 参且实参是回调（不限卡号）
-            _executor.QueueDslExecutorRule(executorType, -1, cardIdOrCallback);
+            RegisterRule(() => _executor.AddLuaExecutor(executorType, -1, cardIdOrCallback), cardIdOrCallback);
         }
 
-        private void BindHook(string dslName, string hookName)
-        {
-            _context.SetGlobal(dslName, (LuaDslAction1)(callback =>
-            {
-                if (!_activeScope)
-                    return;
-
-                if (callback == null)
-                {
-                    _registeredHooks.Remove(hookName);
-                    return;
-                }
-
-                _registeredHooks[hookName] = callback;
-            }));
-        }
+        private void BindHook(string dslName, string hookName) => Hooks.Bind(dslName, hookName);
 
         private static ExecutorType ParseExecutorType(object type)
         {
@@ -394,39 +372,32 @@ namespace WindBot.Game.AI.Lua
             throw new ArgumentException($"Invalid ExecutorType value '{type}'.", nameof(type));
         }
 
-        private IList<int> ResolveCardIds(object cardIds)
+        private int[] ResolveCardIds(object cardIds)
         {
-            if (cardIds == null)
-                return null;
+            if (cardIds is IList<int> ids)
+                return ids.ToArray();
+            if (LuaValueConverter.TryToInt32(cardIds, out int single))
+                return [single];
 
-            if (cardIds is IList<int> intList)
-                return intList;
+            // 优先读取原值。直接转换成 int 列表可能截断小数或跳过无效项。
+            IEnumerable items;
+            if (_context.TryConvertList(cardIds, out IList<object> raw) && raw != null)
+                items = raw;
+            else if (_context.TryConvertList(cardIds, out IList<int> converted) && converted != null)
+                return converted.ToArray();
+            else if (cardIds is IEnumerable sequence && cardIds is not string)
+                items = sequence;
+            else
+                throw new ArgumentException("add_executors 需要整数卡号或卡号列表。", nameof(cardIds));
 
-            if (_context.TryConvertList(cardIds, out IList<int> convertedInt) && convertedInt != null)
-                return convertedInt;
-
-            // 某些 Lua 引擎（如 LuaJIT/XLua）数字表元素可能先映射为 double/long/object
-            if (_context.TryConvertList(cardIds, out IList<object> convertedObjects) && convertedObjects != null)
-                return ConvertObjectSequenceToInts(convertedObjects);
-
-            if (cardIds is IEnumerable enumerable && cardIds is not string)
-                return ConvertObjectSequenceToInts(enumerable);
-
-            if (LuaValueConverter.TryToInt32(cardIds, out int singleId))
-                return [singleId];
-
-            return null;
-        }
-
-        private static List<int> ConvertObjectSequenceToInts(IEnumerable source)
-        {
-            List<int> ids = new List<int>();
-            foreach (object item in source)
+            List<int> result = [];
+            foreach (object item in items)
             {
-                if (LuaValueConverter.TryToInt32(item, out int id))
-                    ids.Add(id);
+                if (!LuaValueConverter.TryToInt32(item, out int id))
+                    throw new ArgumentException($"add_executors 第 {result.Count + 1} 个卡号不是 32 位整数。", nameof(cardIds));
+                result.Add(id);
             }
-            return ids;
+            return result.ToArray();
         }
     }
 }

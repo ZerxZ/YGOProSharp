@@ -1,104 +1,42 @@
-using System.Collections.Generic;
-using YGOProSharp.Abstractions.Ocg.Enums;
+namespace WindBot.Game.AI;
 
-namespace WindBot.Game.AI
+public class CardSelector
 {
-    public class CardSelector
+    private readonly ClientCard _card;
+    // 预选登记后，卡组可以清空或复用原列表。保留卡片引用，以便后续仍能和场上实体匹配。
+    private readonly ClientCard[] _cards;
+    private readonly int? _id;
+    private readonly int[] _ids;
+    private readonly CardLocation? _location;
+
+    public CardSelector(ClientCard card) => _card = card;
+    public CardSelector(IList<ClientCard> cards) => _cards = cards?.ToArray();
+    public CardSelector(int cardId) => _id = cardId;
+    public CardSelector(IList<int> ids) => _ids = ids?.ToArray();
+    public CardSelector(CardLocation location) => _location = location;
+
+    // 仅看显式指定的实体。按卡号或区域预选时可能还有其他副本可用。
+    internal bool OnlyTeammateCards => TagCardSelection.Protected(_card)
+        || _cards is { Length: > 0 } && _cards.All(TagCardSelection.Protected);
+
+    public IList<ClientCard> Select(IList<ClientCard> cards, int min, int max)
     {
-        private enum SelectType
-        {
-            Card,
-            Cards,
-            Id,
-            Ids,
-            Location
-        }
+        var result = CardSelectionRules.Match(cards, Preferred(cards), max);
+        if (result.Count < min)
+            CardSelectionRules.Fill(result, cards, Math.Min(min, max));
+        return result;
+    }
 
-        private SelectType _type;
-        private ClientCard _card;
-        private IList<ClientCard> _cards;
-        private int _id;
-        private IList<int> _ids;
-        private CardLocation _location;
-
-        public CardSelector(ClientCard card)
-        {
-            _type = SelectType.Card;
-            _card = card;
-        }
-
-        public CardSelector(IList<ClientCard> cards)
-        {
-            _type = SelectType.Cards;
-            _cards = cards;
-        }
-
-        public CardSelector(int cardId)
-        {
-            _type = SelectType.Id;
-            _id = cardId;
-        }
-
-        public CardSelector(IList<int> ids)
-        {
-            _type = SelectType.Ids;
-            _ids = ids;
-        }
-
-        public CardSelector(CardLocation location)
-        {
-            _type = SelectType.Location;
-            _location = location;
-        }
-
-        public IList<ClientCard> Select(IList<ClientCard> cards, int min, int max)
-        {
-            IList<ClientCard> result = new List<ClientCard>();
-
-            switch (_type)
-            {
-                case SelectType.Card:
-                    if (cards.Contains(_card))
-                        result.Add(_card);
-                    break;
-                case SelectType.Cards:
-                    foreach (ClientCard card in _cards)
-                        if (cards.Contains(card) && !result.Contains(card))
-                            result.Add(card);
-                    break;
-                case SelectType.Id:
-                    foreach (ClientCard card in cards)
-                        if (card.IsCode(_id))
-                            result.Add(card);
-                    break;
-                case SelectType.Ids:
-                    foreach (int id in _ids)
-                        foreach (ClientCard card in cards)
-                            if (card.IsCode(id) && !result.Contains(card))
-                                result.Add(card);
-                    break;
-                case SelectType.Location:
-                    foreach (ClientCard card in cards)
-                        if (card.Location == _location)
-                            result.Add(card);
-                    break;
-            }
-
-            if (result.Count < min)
-            {
-                foreach (ClientCard card in cards)
-                {
-                    if (!result.Contains(card))
-                        result.Add(card);
-                    if (result.Count >= min)
-                        break;
-                }
-            }
-
-            while (result.Count > max)
-                result.RemoveAt(result.Count - 1);
-
-            return result;
-        }
+    private IEnumerable<ClientCard> Preferred(IList<ClientCard> cards)
+    {
+        if (_cards != null)
+            return _cards;
+        if (_ids != null)
+            return _ids.SelectMany(id => cards.Where(card => card != null && card.IsCode(id)));
+        if (_id is int code)
+            return cards.Where(card => card != null && card.IsCode(code));
+        if (_location is CardLocation zone)
+            return cards.Where(card => card?.Location == zone);
+        return _card == null ? [] : [_card];
     }
 }

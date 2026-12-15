@@ -174,13 +174,8 @@ internal sealed class LuaStrategyDsl(ILuaScriptContext context, Func<bool> activ
         return code > 0 ? code : throw new InvalidDataException("卡号必须是正整数。");
     }
 
-    private static int Int(object value) => value switch
-    {
-        int n => n,
-        long n when n is >= int.MinValue and <= int.MaxValue => (int)n,
-        double n when n is >= int.MinValue and <= int.MaxValue && n == Math.Truncate(n) => (int)n,
-        _ => throw new InvalidDataException("计划参数需要 32 位整数。")
-    };
+    private static int Int(object value) =>
+        LuaValueConverter.RequireScriptInt32(value, "计划参数需要 32 位整数。");
 
     private static T Named<T>(object value) where T : struct, Enum =>
         value is string name && Enum.TryParse<T>(name, true, out var result)

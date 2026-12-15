@@ -54,7 +54,7 @@ public sealed class BotBattlePlan(int score = 100)
             || board.OpponentMonsters.Length > 7 || board.OpponentLifePoints <= 0)
             return null;
 
-        Span<int> attackers = stackalloc int[7];
+        Span<BattleSearch.Choice> attackers = stackalloc BattleSearch.Choice[7];
         int count = 0;
         int? main2 = null, end = null;
         for (int i = 0; i < actions.Length; i++)
@@ -67,15 +67,8 @@ public sealed class BotBattlePlan(int score = 100)
             else if (action is { Kind: BotActionKind.Attack, Attack: > 0, IsOpponent: not true,
                 Location: null or CardLocation.MonsterZone })
             {
-                if (count == attackers.Length)
+                if (!IncludeAttacker(actions, i, attackers, ref count))
                     return null;
-                if (action.MonsterSlot is int slot)
-                {
-                    foreach (int previous in attackers[..count])
-                        if (actions[previous].MonsterSlot == slot)
-                            return null;
-                }
-                attackers[count++] = i;
             }
         }
 
@@ -88,6 +81,33 @@ public sealed class BotBattlePlan(int score = 100)
             Attack = new BotAttackIntent(best.Target, best.Target is int defender ? defenders[defender].Slot : null,
                 best.Damage, best.Total, best.Defeated)
         };
+    }
+
+    // 同一格只能用一次。保留首个攻击选项和首个获准直攻的选项，避免把两种宣言当作两只怪兽。
+    private static bool IncludeAttacker(ReadOnlySpan<BotAction> actions, int index,
+        Span<BattleSearch.Choice> attackers, ref int count)
+    {
+        ref readonly var action = ref actions[index];
+        if (action.MonsterSlot is int slot)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                ref var choice = ref attackers[i];
+                ref readonly var previous = ref actions[choice.Index];
+                if (previous.MonsterSlot != slot)
+                    continue;
+                if (previous.CardCode != action.CardCode || previous.Attack != action.Attack)
+                    return false;
+                if (choice.DirectIndex < 0 && action.CanDirectAttack)
+                    choice = choice with { DirectIndex = index };
+                return true;
+            }
+        }
+
+        if (count == attackers.Length)
+            return false;
+        attackers[count++] = new(index, action.CanDirectAttack ? index : -1);
+        return true;
     }
 
     internal static int? Damage(int attack, BotMonster monster) => monster.Position switch

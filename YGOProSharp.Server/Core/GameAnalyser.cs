@@ -517,8 +517,9 @@ namespace YGOProSharp.Server
 
         private void OnSelectPlace(CoreMessage msg)
         {
-            int player = msg.Reader.ReadByte();
-            msg.Reader.Skip(5);
+            int player = msg.Message == GameMessage.SelectPosition
+                ? ClassicPositionPrompt.Read(msg.Reader).Player
+                : ClassicPlacePrompt.Read(msg.Reader).Player;
             Game.WaitForResponse(player);
             SendToPlayer(msg, player);
         }

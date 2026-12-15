@@ -42,11 +42,8 @@ public partial class SkyStrikerExecutor
         if (halqifibrax != null && linkuriboh != null && bulb != null)
         {
             List<ClientCard> comboMaterials = new List<ClientCard> { halqifibrax, linkuriboh, bulb };
-            if (Util.GetBotAvailZonesFromExtraDeck(comboMaterials) > 0)
-            {
-                AI.SelectMaterials(comboMaterials);
+            if (TrySelectLinkMaterials(comboMaterials))
                 return true;
-            }
         }
 
         ClientCard positionTarget = Bot.GetMonsters()

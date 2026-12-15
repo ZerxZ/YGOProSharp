@@ -11,14 +11,10 @@ namespace WindBot.Game.AI.Lua
     [GenerateLuaExecutorBindings]
     public partial class LuaDeckExecutor : DefaultExecutor, IDisposable
     {
+        private readonly LuaScriptHost _host;
         private readonly ILuaScriptContext _context;
-        private readonly ILuaTable _moduleTable;
-        private readonly List<ILuaFunction> _ownedFunctions = new List<ILuaFunction>();
-        private readonly List<PendingDslRule> _pendingDslRules = new List<PendingDslRule>();
-        private readonly List<LuaThoughtEntry> _thoughts = new List<LuaThoughtEntry>();
-        private bool _isLoadingScript;
-        private bool _throwOnScriptError;
-        private bool _disposed;
+        private readonly List<LuaThoughtEntry> _thoughts = [];
+        private bool _disposeStarted;
 
         /// <summary>
         /// 当前脚本块名，用于日志与排错定位。
@@ -34,7 +30,7 @@ namespace WindBot.Game.AI.Lua
         /// <summary>
         /// 是否已释放底层 Lua 资源。
         /// </summary>
-        public bool IsDisposed => _disposed;
+        public bool IsDisposed => _host.IsDisposed;
 
         // 将 Executor 中的 protected 状态以公开属性暴露，便于各类 Lua 引擎直接读取。
         public ExecutorType CurrentType => Type;
@@ -77,6 +73,12 @@ namespace WindBot.Game.AI.Lua
             string chunkName = null,
             bool throwOnScriptError = false,
             string targetDeckName = null)
+            : this(ai, duel, runtime, scriptSource, chunkName, throwOnScriptError, targetDeckName, null)
+        {
+        }
+
+        internal LuaDeckExecutor(GameAI ai, Duel duel, ILuaRuntime runtime, string scriptSource,
+            string chunkName, bool throwOnScriptError, string targetDeckName, string defaultFile)
             : base(ai, duel)
         {
             ArgumentNullException.ThrowIfNull(runtime);
@@ -84,45 +86,44 @@ namespace WindBot.Game.AI.Lua
                 throw new ArgumentException("Lua deck script source cannot be null or whitespace.", nameof(scriptSource));
 
             ScriptChunkName = string.IsNullOrWhiteSpace(chunkName) ? "LuaDeck.lua" : chunkName;
-            _throwOnScriptError = throwOnScriptError;
+            // 装载脚本和 OnInit 都能读取默认文件，set_deckfile 仍可覆盖。
+            Deck = defaultFile;
 
-            _context = runtime.CreateContext(ScriptChunkName)
-                ?? throw new InvalidOperationException($"Lua runtime returned a null context for '{ScriptChunkName}'.");
+            _host = new LuaScriptHost(runtime, "LuaDeck", ScriptChunkName);
+            _context = _host.Context;
 
             try
             {
                 scriptSource = DeckScriptSource.ToLua(runtime, _context, scriptSource, ScriptChunkName);
 
-                Dsl = new LuaDeckDsl(this, _context, targetDeckName);
+                Dsl = new LuaDeckDsl(this, _host, targetDeckName);
                 BindHostGlobals();
                 Dsl.BindGlobals();
 
-                _isLoadingScript = true;
-                object scriptResult;
-                try
-                {
-                    scriptResult = _context.DoString(scriptSource, ScriptChunkName);
-                }
-                finally
-                {
-                    _isLoadingScript = false;
-                }
-
-                _moduleTable = scriptResult as ILuaTable;
-
-                if (Dsl.DeclaredThrowOnError.HasValue)
-                    _throwOnScriptError = Dsl.DeclaredThrowOnError.Value;
+                _host.Execute(scriptSource);
+                Dsl.ValidateTarget(ScriptChunkName);
+                Dsl.Hooks.ThrowOnError = Dsl.DeclaredThrowOnError ?? throwOnScriptError;
 
                 DeclaredStrategy = Dsl.Plans.Build();
-                FlushPendingDslRules();
+                Dsl.FlushRules();
                 ResolveGeneratedHooks();
 
                 if (_onInit != null)
                     InvokeVoid(_onInit, LuaDeckHookNames.OnInit, this);
+                ThrowIfDisposed();
+                if (string.IsNullOrWhiteSpace(Deck))
+                    Deck = defaultFile;
             }
             catch
             {
-                Dispose();
+                try
+                {
+                    Dispose();
+                }
+                catch (Exception cleanupError)
+                {
+                    LogError($"初始化失败后清理执行器时发生异常 {cleanupError}");
+                }
                 throw;
             }
         }
@@ -132,6 +133,15 @@ namespace WindBot.Game.AI.Lua
             ThrowIfDisposed();
             Func<bool> resolved = ResolveExecutorCallback(callback);
             AddExecutor(type, cardId, resolved);
+        }
+
+        internal void AddLuaExecutors(ExecutorType type, int[] cardIds, object callback)
+        {
+            ThrowIfDisposed();
+            // 一条 add_executors 声明只绑定一次，所有卡号共用同一回调。
+            var rule = ResolveExecutorCallback(callback);
+            foreach (int id in cardIds)
+                AddExecutor(type, id, rule);
         }
 
         public void AddLuaExecutor(int type, int cardId, object callback = null) =>
@@ -279,9 +289,11 @@ namespace WindBot.Game.AI.Lua
 
         public void Dispose()
         {
-            if (_disposed)
+            if (_disposeStarted)
                 return;
 
+            // OnDispose 可以再次调用 Self:Dispose()，此时上下文还必须可用。
+            _disposeStarted = true;
             try
             {
                 if (_onDispose != null)
@@ -289,39 +301,8 @@ namespace WindBot.Game.AI.Lua
             }
             finally
             {
-                _disposed = true;
                 Executors.Clear();
-
-                for (int i = _ownedFunctions.Count - 1; i >= 0; i--)
-                {
-                    try
-                    {
-                        _ownedFunctions[i]?.Dispose();
-                    }
-                    catch (Exception ex)
-                    {
-                        Logger.WriteErrorLine($"[LuaDeck:{ScriptChunkName}] Dispose function error: {ex}");
-                    }
-                }
-                _ownedFunctions.Clear();
-
-                try
-                {
-                    _moduleTable?.Dispose();
-                }
-                catch (Exception ex)
-                {
-                    Logger.WriteErrorLine($"[LuaDeck:{ScriptChunkName}] Dispose module table error: {ex}");
-                }
-
-                try
-                {
-                    _context?.Dispose();
-                }
-                catch (Exception ex)
-                {
-                    Logger.WriteErrorLine($"[LuaDeck:{ScriptChunkName}] Dispose context error: {ex}");
-                }
+                _host.Dispose();
             }
         }
 
@@ -339,141 +320,7 @@ namespace WindBot.Game.AI.Lua
             BindGeneratedEnumGlobals();
         }
 
-        internal void QueueDslExecutorRule(ExecutorType type, int cardId, object callback)
-        {
-            ThrowIfDisposed();
-            if (_isLoadingScript)
-            {
-                _pendingDslRules.Add(new PendingDslRule(PendingDslRuleKind.LuaExecutor, type, cardId, callback, null));
-                return;
-            }
-
-            AddLuaExecutor(type, cardId, callback);
-        }
-
-        internal void QueueDslDefaultRule(ExecutorType type, int cardId, string defaultRuleName)
-        {
-            ThrowIfDisposed();
-            if (_isLoadingScript)
-            {
-                _pendingDslRules.Add(new PendingDslRule(PendingDslRuleKind.DefaultRule, type, cardId, null, defaultRuleName));
-                return;
-            }
-
-            AddDefaultExecutor(type, cardId, defaultRuleName);
-        }
-
-        internal void QueueDslRuleGroup(DeckRuleGroup group)
-        {
-            ThrowIfDisposed();
-            if (_isLoadingScript)
-                _pendingDslRules.Add(new PendingDslRule(PendingDslRuleKind.RuleGroup, default, -1, null, null, group));
-            else
-                AddRuleGroup(group);
-        }
-
-        internal void QueueDslNoExecutorRule(ExecutorType type)
-        {
-            ThrowIfDisposed();
-            if (_isLoadingScript)
-            {
-                _pendingDslRules.Add(new PendingDslRule(PendingDslRuleKind.DefaultNoExecutor, type, -1, null, null));
-                return;
-            }
-
-            AddExecutor(type);
-        }
-
-        private void FlushPendingDslRules()
-        {
-            for (int i = 0; i < _pendingDslRules.Count; i++)
-            {
-                PendingDslRule rule = _pendingDslRules[i];
-                switch (rule.Kind)
-                {
-                    case PendingDslRuleKind.LuaExecutor:
-                        AddLuaExecutor(rule.Type, rule.CardId, rule.Callback);
-                        break;
-                    case PendingDslRuleKind.DefaultRule:
-                        AddDefaultExecutor(rule.Type, rule.CardId, rule.DefaultRuleName);
-                        break;
-                    case PendingDslRuleKind.RuleGroup:
-                        AddRuleGroup(rule.Group);
-                        break;
-                    case PendingDslRuleKind.DefaultNoExecutor:
-                        AddExecutor(rule.Type);
-                        break;
-                }
-            }
-
-            _pendingDslRules.Clear();
-        }
-
-        private ILuaFunction ResolveHook(string name)
-        {
-            if (Dsl != null && Dsl.RegisteredHooks.TryGetValue(name, out object dslCallback) && dslCallback != null)
-            {
-                ILuaFunction dslFunction = ResolveHookObject(dslCallback, name);
-                if (dslFunction != null)
-                    return dslFunction;
-            }
-
-            return ResolveNamedFunction(name);
-        }
-
-        private ILuaFunction ResolveNamedFunction(string name)
-        {
-            ILuaFunction function = null;
-
-            if (_moduleTable != null && _moduleTable.TryGetFunction(name, out ILuaFunction moduleFunction) && moduleFunction != null)
-                function = moduleFunction;
-            else if (_context.TryGetFunction(name, out ILuaFunction globalFunction) && globalFunction != null)
-                function = globalFunction;
-
-            if (function != null)
-                TrackOwnedFunction(function);
-
-            return function;
-        }
-
-        internal ILuaFunction ResolveHookObject(object callback, string hookName)
-        {
-            if (callback is ILuaFunction luaFunction)
-            {
-                TrackOwnedFunction(luaFunction);
-                return luaFunction;
-            }
-
-            if (callback is string functionName)
-            {
-                ILuaFunction resolved = ResolveNamedFunction(functionName);
-                if (resolved == null)
-                {
-                    throw new InvalidOperationException(
-                        $"Lua hook callback function '{functionName}' registered for '{hookName}' was not found in '{ScriptChunkName}'.");
-                }
-
-                return resolved;
-            }
-
-            if (callback is Delegate managedDelegate)
-            {
-                ILuaFunction adapted = new DelegateLuaFunction(managedDelegate);
-                TrackOwnedFunction(adapted);
-                return adapted;
-            }
-
-            if (_context.TryWrapFunction(callback, out ILuaFunction wrapped) && wrapped != null)
-            {
-                TrackOwnedFunction(wrapped);
-                return wrapped;
-            }
-
-            throw new ArgumentException(
-                $"Unsupported Lua hook callback of type '{callback.GetType().FullName}' for '{hookName}'. " +
-                "Pass an ILuaFunction, Delegate, function name string, or implement ILuaScriptContext.TryWrapFunction.",
-                nameof(callback));
-        }
+        private ILuaFunction ResolveHook(string name) => Dsl.Hooks.Resolve(name);
 
         private Func<bool> ResolveExecutorCallback(object callback)
         {
@@ -486,82 +333,31 @@ namespace WindBot.Game.AI.Lua
             if (callback is Func<LuaDeckExecutor, bool> selfDelegate)
                 return () => selfDelegate(this);
 
-            if (callback is ILuaFunction luaFunction)
+            if (callback is string name)
             {
-                TrackOwnedFunction(luaFunction);
-                return CreateLuaRuleDelegate(luaFunction, "<inline>");
-            }
-
-            if (callback is string functionOrRuleName)
-            {
-                if (string.IsNullOrWhiteSpace(functionOrRuleName))
+                name = name.Trim();
+                if (name.Length == 0)
                     return null;
-
-                ILuaFunction namedFunction = ResolveNamedFunction(functionOrRuleName);
-                if (namedFunction != null)
-                    return CreateLuaRuleDelegate(namedFunction, functionOrRuleName);
-
-                if (TryGetDefaultRule(functionOrRuleName, out Func<bool> defaultRule))
-                    return defaultRule;
-
-                throw new InvalidOperationException(
-                    $"Lua callback or DefaultExecutor rule '{functionOrRuleName}' was not found in '{ScriptChunkName}'.");
+                if (_host.FindFunction(name) is { } named)
+                    return CreateLuaRuleDelegate(named, name);
+                if (TryGetDefaultRule(name, out var rule))
+                    return rule;
+                throw new InvalidOperationException($"脚本 {ScriptChunkName} 未定义 Lua 函数或内置规则 {name}。");
             }
 
-            if (_context.TryWrapFunction(callback, out ILuaFunction wrapped) && wrapped != null)
-            {
-                TrackOwnedFunction(wrapped);
-                return CreateLuaRuleDelegate(wrapped, "<wrapped>");
-            }
-
-            throw new ArgumentException(
-                $"Unsupported Lua executor callback of type '{callback.GetType().FullName}'. " +
-                "Pass a Func<bool>, ILuaFunction, function/default-rule name string, or implement ILuaScriptContext.TryWrapFunction.",
-                nameof(callback));
+            return CreateLuaRuleDelegate(Dsl.Hooks.ResolveCallback(callback, "executor"), "<inline>");
         }
 
-        private Func<bool> CreateLuaRuleDelegate(ILuaFunction function, string label)
-        {
-            return () => !_disposed && TryInvokeBool(function, label, out bool result, this) && result;
-        }
+        private Func<bool> CreateLuaRuleDelegate(ILuaFunction function, string label) =>
+            () => !IsDisposed && TryInvokeBool(function, label, out bool result, this) && result;
 
-        private void TrackOwnedFunction(ILuaFunction function)
-        {
-            if (!_ownedFunctions.Contains(function))
-                _ownedFunctions.Add(function);
-        }
-
-        private void InvokeVoid(ILuaFunction function, string hookName, params object[] args)
-        {
-            if (_disposed)
-                return;
-
-            try
-            {
-                function.Call(args);
-            }
-            catch (Exception ex)
-            {
-                HandleScriptError(hookName, ex);
-            }
-        }
+        private void InvokeVoid(ILuaFunction function, string hookName, params object[] args) =>
+            TryInvokeObject(function, hookName, out _, args);
 
         private bool TryInvokeObject(ILuaFunction function, string hookName, out object result, params object[] args)
         {
-            result = null;
-            if (_disposed)
-                return false;
-
-            try
-            {
-                result = function.Call(args);
-                return result != null;
-            }
-            catch (Exception ex)
-            {
-                HandleScriptError(hookName, ex);
-                return false;
-            }
+            result = Dsl.Hooks.Invoke(function, hookName, args);
+            return result != null;
         }
 
         private bool TryInvokeBool(ILuaFunction function, string hookName, out bool result, params object[] args)
@@ -600,68 +396,7 @@ namespace WindBot.Game.AI.Lua
             return false;
         }
 
-        private void HandleScriptError(string hookName, Exception ex)
-        {
-            Logger.WriteErrorLine($"[LuaDeck:{ScriptChunkName}] Error in '{hookName}': {ex}");
-            if (_throwOnScriptError)
-                throw ex;
-        }
-
-        private void ThrowIfDisposed()
-        {
-            if (_disposed)
-                throw new ObjectDisposedException(nameof(LuaDeckExecutor));
-        }
-
-        private enum PendingDslRuleKind
-        {
-            LuaExecutor,
-            DefaultRule,
-            DefaultNoExecutor,
-            RuleGroup
-        }
-
-        private readonly record struct PendingDslRule(
-            PendingDslRuleKind Kind,
-            ExecutorType Type,
-            int CardId,
-            object Callback,
-            string DefaultRuleName,
-            DeckRuleGroup Group = default);
-
-        private sealed class DelegateLuaFunction : ILuaFunction
-        {
-            private readonly Delegate _delegate;
-            private readonly int _paramCount;
-
-            public DelegateLuaFunction(Delegate managedDelegate)
-            {
-                _delegate = managedDelegate;
-                _paramCount = managedDelegate.Method.GetParameters().Length;
-            }
-
-            public object Call(params object[] args)
-            {
-                if (_paramCount == 0)
-                    return _delegate.DynamicInvoke(Array.Empty<object>());
-
-                if (args != null && args.Length == _paramCount)
-                    return _delegate.DynamicInvoke(args);
-
-                object[] invokeArgs = new object[_paramCount];
-                if (args != null)
-                {
-                    int copyCount = Math.Min(args.Length, _paramCount);
-                    Array.Copy(args, invokeArgs, copyCount);
-                }
-
-                return _delegate.DynamicInvoke(invokeArgs);
-            }
-
-            public void Dispose()
-            {
-            }
-        }
+        private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(IsDisposed, this);
     }
 
     public sealed record LuaThoughtEntry(

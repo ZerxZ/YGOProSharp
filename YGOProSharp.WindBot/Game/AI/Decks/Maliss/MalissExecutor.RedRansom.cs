@@ -223,27 +223,17 @@ public partial class MalissExecutor
 
     private bool Step2_LinkSummon_RedRansom()
     {
-        if (step2Done) return false;
-
-        var mats = PickMaterialsForRedRansom();
-        if (mats.Count != 2) return false;
-
-        if (Util.GetBotAvailZonesFromExtraDeck(mats) == 0) return false;
-
-        AI.SelectMaterials(mats);
+        if (step2Done || !TrySelectRedRansomPair()) return false;
         madeIt3 = true;
         return true;
     }
 
-    private bool Step2N_LinkSummon_WB()
+    private bool Step2N_LinkSummon_WB() => TrySelectRedRansomPair();
+
+    private bool TrySelectRedRansomPair()
     {
-        var mats = PickMaterialsForRedRansom();
-        if (mats.Count != 2) return false;
-
-        if (Util.GetBotAvailZonesFromExtraDeck(mats) == 0) return false;
-
-        AI.SelectMaterials(mats);
-        return true;
+        var materials = PickMaterialsForRedRansom();
+        return materials.Count == 2 && TrySelectLinkMaterials(materials);
     }
 
     private bool Step2N_LinkSummon_RedRansom()

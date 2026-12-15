@@ -230,18 +230,28 @@ namespace WindBot.Game.AI
     public sealed class LuaI18nHelper
     {
         private readonly GameClient _game;
+        private readonly string _dialogLocale;
 
-        public LuaI18nHelper(GameClient game)
+        public LuaI18nHelper(GameClient game) : this(game, null) { }
+
+        internal LuaI18nHelper(GameClient game, string dialogLocale)
         {
             _game = game;
+            _dialogLocale = dialogLocale;
         }
 
-        public string Locale => WindBotLocalization.NormalizeLocale(_game?.Locale ?? WindBotRuntime.Locale) ?? WindBotLocalization.EnUs;
+        public string Locale => WindBotLocalization.NormalizeLocale(_dialogLocale)
+            ?? WindBotLocalization.NormalizeLocale(_game == null ? WindBotRuntime.Locale : _game.Locale ?? _game.Runtime.Locale)
+            ?? WindBotLocalization.EnUs;
 
-        public string CardName(int cardId) =>
-            _game != null
+        public string CardName(int cardId)
+        {
+            if (_game == null)
+                return CardDatabase.GetLocalizedName(cardId, Locale);
+            return string.IsNullOrWhiteSpace(_dialogLocale)
                 ? _game.ResolveCardName(cardId)
-                : CardDatabase.GetLocalizedName(cardId, Locale);
+                : _game.ResolveCardName(cardId, null, _dialogLocale);
+        }
 
         public string FacedownName() => WindBotLocalization.GetFacedownMonsterName(Locale);
 

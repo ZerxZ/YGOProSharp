@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using YGOProSharp.Abstractions.Scripting;
 
@@ -15,17 +14,14 @@ namespace WindBot.Game.AI.Lua
     [GenerateLuaDialogBindings]
     public sealed partial class LuaDialogScript : IDisposable
     {
-        private ILuaScriptContext _context;
-        private ILuaTable _moduleTable;
+        private readonly LuaScriptHost _host;
         private readonly ILuaScriptSourceProvider _scriptProvider;
         private readonly HashSet<string> _includedScripts = new(StringComparer.OrdinalIgnoreCase);
-        private readonly List<ILuaFunction> _ownedFunctions = new();
-        private readonly Dictionary<string, Func<object[], object>> _eventHooks = new(StringComparer.OrdinalIgnoreCase);
-        private Func<object[], object> _onInitHook;
-        private Func<object[], object> _onMessageHook;
-        private Func<object[], object> _onDisposeHook;
+        private readonly Dictionary<string, ILuaFunction> _eventHooks = new(StringComparer.OrdinalIgnoreCase);
+        private ILuaFunction _onInitHook;
+        private ILuaFunction _onMessageHook;
+        private ILuaFunction _onDisposeHook;
         private bool _initialized;
-        private bool _throwOnScriptError;
         private bool _disposed;
 
         /// <summary>
@@ -89,41 +85,36 @@ namespace WindBot.Game.AI.Lua
             ScriptChunkName = string.IsNullOrWhiteSpace(chunkName) ? "LuaDialog.lua" : chunkName;
             _scriptProvider = scriptProvider;
             _includedScripts.Add(ScriptChunkName);
-            _throwOnScriptError = throwOnScriptError;
-
-            _context = runtime.CreateContext(ScriptChunkName)
-                ?? throw new InvalidOperationException($"Lua runtime returned a null context for '{ScriptChunkName}'.");
+            _host = new LuaScriptHost(runtime, "LuaDialog", ScriptChunkName);
 
             try
             {
-                Dsl = new LuaDialogDsl(_context, dialogName, locale, ExecuteInclude);
-                Context = new LuaDialogContext(dialogs, game, duel, _context, dialogName, locale, ScriptChunkName);
+                Dsl = new LuaDialogDsl(_host, dialogName, locale, ExecuteInclude);
+                Context = new LuaDialogContext(dialogs, game, duel, _host.Context, dialogName, locale, ScriptChunkName);
 
                 BindHostGlobals(game, duel);
                 Dsl.BindGlobals();
 
-                object scriptResult = _context.DoString(scriptSource, ScriptChunkName);
-                _moduleTable = scriptResult as ILuaTable;
-
-                if (Dsl.DeclaredThrowOnError.HasValue)
-                    _throwOnScriptError = Dsl.DeclaredThrowOnError.Value;
+                _host.Execute(scriptSource);
+                Dsl.ValidateTarget(ScriptChunkName);
+                Dsl.Hooks.ThrowOnError = Dsl.DeclaredThrowOnError ?? throwOnScriptError;
 
                 // 汇总静态台词与元数据（DSL 声明优先于返回表字段）
                 Dictionary<string, string[]> definedLines = new(StringComparer.OrdinalIgnoreCase);
                 string facedownName = Dsl.DeclaredFacedownMonsterName;
                 string fallback = Dsl.DeclaredFallback;
 
-                if (_moduleTable != null)
+                if (_host.Module != null)
                 {
                     if (string.IsNullOrEmpty(facedownName) &&
-                        _moduleTable.TryGet(LuaDialogHookNames.FacedownMonsterName, out object tableFacedown) &&
+                        _host.Module.TryGet(LuaDialogHookNames.FacedownMonsterName, out object tableFacedown) &&
                         tableFacedown != null)
                     {
                         facedownName = tableFacedown.ToString();
                     }
 
                     if (string.IsNullOrWhiteSpace(fallback) &&
-                        _moduleTable.TryGet("fallback", out object tableFallback) &&
+                        _host.Module.TryGet("fallback", out object tableFallback) &&
                         tableFallback != null)
                     {
                         fallback = tableFallback.ToString()?.Trim();
@@ -131,7 +122,7 @@ namespace WindBot.Game.AI.Lua
 
                     foreach (string eventKey in AllEventKeys)
                     {
-                        if (_moduleTable.TryGet(eventKey, out object rawLines) && rawLines != null)
+                        if (_host.Module.TryGet(eventKey, out object rawLines) && rawLines != null)
                         {
                             List<string> parsed = new List<string>();
                             Dsl.AppendResolvedStrings(parsed, rawLines);
@@ -152,14 +143,14 @@ namespace WindBot.Game.AI.Lua
                 FallbackDialog = string.IsNullOrWhiteSpace(fallback) ? null : fallback;
 
                 // 解析所有动态钩子（DSL -> 模块表 -> 全局函数）
-                _onInitHook = ResolveHook(LuaDialogHookNames.OnInit);
-                _onDisposeHook = ResolveHook(LuaDialogHookNames.OnDispose);
-                _onMessageHook = ResolveHook(LuaDialogHookNames.OnMessage);
+                _onInitHook = Dsl.Hooks.Resolve(LuaDialogHookNames.OnInit);
+                _onDisposeHook = Dsl.Hooks.Resolve(LuaDialogHookNames.OnDispose);
+                _onMessageHook = Dsl.Hooks.Resolve(LuaDialogHookNames.OnMessage);
 
                 foreach (string eventKey in AllEventKeys)
                 {
                     string hookName = LuaDialogHookNames.GetHookNameForEvent(eventKey);
-                    Func<object[], object> invoker = ResolveHook(hookName);
+                    ILuaFunction invoker = Dsl.Hooks.Resolve(hookName);
                     if (invoker != null)
                         _eventHooks[eventKey] = invoker;
                 }
@@ -185,14 +176,14 @@ namespace WindBot.Game.AI.Lua
             {
                 if (_onInitHook != null)
                 {
-                    Func<object[], object> initHook = _onInitHook;
+                    ILuaFunction initHook = _onInitHook;
                     _onInitHook = null;
-                    InvokeHookSafely(initHook, LuaDialogHookNames.OnInit, [Context]);
+                    Dsl.Hooks.Invoke(initHook, LuaDialogHookNames.OnInit, [Context]);
                 }
 
                 // 若脚本为纯静态台词声明（无任何运行期钩子），加载完毕即可释放底层 Lua 上下文，避免未手动 Dispose 时残留资源。
                 if (!HasDynamicHooks)
-                    ReleaseLuaResources();
+                    _host.Dispose();
             }
             catch
             {
@@ -210,11 +201,11 @@ namespace WindBot.Game.AI.Lua
             suppressMessage = false;
             message = null;
 
-            if (_disposed || !_eventHooks.TryGetValue(eventKey, out Func<object[], object> hook))
+            if (_disposed || !_eventHooks.TryGetValue(eventKey, out ILuaFunction hook))
                 return false;
 
             object[] invokeArgs = BuildInvokeArgs(args);
-            object rawResult = InvokeHookSafely(hook, LuaDialogHookNames.GetHookNameForEvent(eventKey), invokeArgs);
+            object rawResult = Dsl.Hooks.Invoke(hook, LuaDialogHookNames.GetHookNameForEvent(eventKey), invokeArgs);
             return InterpretHookResult(rawResult, out suppressMessage, out message);
         }
 
@@ -227,7 +218,7 @@ namespace WindBot.Game.AI.Lua
             if (_disposed || _onMessageHook == null)
                 return true;
 
-            object rawResult = InvokeHookSafely(
+            object rawResult = Dsl.Hooks.Invoke(
                 _onMessageHook,
                 LuaDialogHookNames.OnMessage,
                 [Context, eventKey, currentMessage]);
@@ -257,15 +248,16 @@ namespace WindBot.Game.AI.Lua
 
             _disposed = true;
 
-            if (_onDisposeHook != null)
+            // 回退层只提供静态定义，未初始化的脚本不调用清理钩子。
+            if (_initialized && _onDisposeHook != null)
             {
                 try
                 {
-                    InvokeHookSafely(_onDisposeHook, LuaDialogHookNames.OnDispose, [Context]);
+                    Dsl.Hooks.Invoke(_onDisposeHook, LuaDialogHookNames.OnDispose, [Context]);
                 }
-                catch (Exception ex)
+                catch (Exception) when (Dsl.Hooks.ThrowOnError)
                 {
-                    Logger.WriteErrorLine($"[LuaDialog:{ScriptChunkName}] Error in OnDispose: {ex}");
+                    // Invoke 已记录异常。台词清理不能阻止剩余资源释放或覆盖初始化异常。
                 }
             }
 
@@ -273,52 +265,7 @@ namespace WindBot.Game.AI.Lua
             _onInitHook = null;
             _onMessageHook = null;
             _onDisposeHook = null;
-            ReleaseLuaResources();
-        }
-
-        private void ReleaseLuaResources()
-        {
-            for (int i = _ownedFunctions.Count - 1; i >= 0; i--)
-            {
-                try
-                {
-                    _ownedFunctions[i]?.Dispose();
-                }
-                catch (Exception ex)
-                {
-                    Logger.DebugWriteLine($"[LuaDialog:{ScriptChunkName}] Failed to dispose Lua function: {ex.Message}");
-                }
-            }
-
-            _ownedFunctions.Clear();
-
-            if (_moduleTable != null)
-            {
-                try
-                {
-                    _moduleTable.Dispose();
-                }
-                catch (Exception ex)
-                {
-                    Logger.DebugWriteLine($"[LuaDialog:{ScriptChunkName}] Failed to dispose Lua module table: {ex.Message}");
-                }
-
-                _moduleTable = null;
-            }
-
-            if (_context != null)
-            {
-                try
-                {
-                    _context.Dispose();
-                }
-                catch (Exception ex)
-                {
-                    Logger.DebugWriteLine($"[LuaDialog:{ScriptChunkName}] Failed to dispose Lua context: {ex.Message}");
-                }
-
-                _context = null;
-            }
+            _host.Dispose();
         }
 
         private void ExecuteInclude(string includeName)
@@ -333,133 +280,20 @@ namespace WindBot.Game.AI.Lua
             if (!_includedScripts.Add(normalizedKey))
                 return;
 
-            object includeResult = _context.DoString(includeSource, normalizedKey);
+            object includeResult = _host.Context.DoString(includeSource, normalizedKey);
             if (includeResult is ILuaTable disposableTable)
                 disposableTable.Dispose();
         }
 
         private void BindHostGlobals(GameClient game, Duel duel)
         {
-            _context.SetGlobal("Self", Context);
-            _context.SetGlobal("Dialog", Context);
-            _context.SetGlobal("Game", game);
-            _context.SetGlobal("Duel", duel);
-            _context.SetGlobal("Bot", Context.BotField);
-            _context.SetGlobal("Enemy", Context.EnemyField);
-            _context.SetGlobal("I18n", new LuaI18nHelper(game));
-        }
-
-        private Func<object[], object> ResolveHook(string hookName)
-        {
-            if (string.IsNullOrWhiteSpace(hookName))
-                return null;
-
-            if (Dsl.RegisteredHooks.TryGetValue(hookName, out object dslHook))
-                return CreateInvoker(dslHook, hookName);
-
-            if (_moduleTable != null && _moduleTable.TryGetFunction(hookName, out ILuaFunction moduleFn) && moduleFn != null)
-            {
-                _ownedFunctions.Add(moduleFn);
-                return args => CallLuaFunction(moduleFn, args);
-            }
-
-            if (_context.TryGetFunction(hookName, out ILuaFunction globalFn) && globalFn != null)
-            {
-                _ownedFunctions.Add(globalFn);
-                return args => CallLuaFunction(globalFn, args);
-            }
-
-            return null;
-        }
-
-        private Func<object[], object> CreateInvoker(object callback, string hookName)
-        {
-            if (callback == null)
-                return null;
-
-            if (callback is ILuaFunction luaFn)
-            {
-                _ownedFunctions.Add(luaFn);
-                return args => CallLuaFunction(luaFn, args);
-            }
-
-            if (callback is string functionName)
-            {
-                string trimmed = functionName.Trim();
-                if (_moduleTable != null && _moduleTable.TryGetFunction(trimmed, out ILuaFunction moduleFn) && moduleFn != null)
-                {
-                    _ownedFunctions.Add(moduleFn);
-                    return args => CallLuaFunction(moduleFn, args);
-                }
-
-                if (_context.TryGetFunction(trimmed, out ILuaFunction globalFn) && globalFn != null)
-                {
-                    _ownedFunctions.Add(globalFn);
-                    return args => CallLuaFunction(globalFn, args);
-                }
-
-                throw new MissingMethodException($"Lua dialog hook '{hookName}' references missing Lua function '{trimmed}'.");
-            }
-
-            if (_context.TryWrapFunction(callback, out ILuaFunction wrapped) && wrapped != null)
-            {
-                _ownedFunctions.Add(wrapped);
-                return args => CallLuaFunction(wrapped, args);
-            }
-
-            if (callback is Delegate del)
-            {
-                return args => InvokeClrDelegate(del, args);
-            }
-
-            throw new ArgumentException(
-                $"Unsupported callback type '{callback.GetType().Name}' for Lua dialog hook '{hookName}'.",
-                nameof(callback));
-        }
-
-        private static object CallLuaFunction(ILuaFunction function, object[] args)
-        {
-            return args.Length switch
-            {
-                0 => function.Call(),
-                1 => function.Call(args[0]),
-                2 => function.Call(args[0], args[1]),
-                _ => function.Call(args)
-            };
-        }
-
-        private static object InvokeClrDelegate(Delegate del, object[] args)
-        {
-            var parameters = del.Method.GetParameters();
-            if (parameters.Length == 0)
-                return del.DynamicInvoke();
-
-            object[] fitted = new object[parameters.Length];
-            for (int i = 0; i < parameters.Length; i++)
-            {
-                if (i < args.Length)
-                    fitted[i] = args[i];
-                else if (parameters[i].HasDefaultValue)
-                    fitted[i] = parameters[i].DefaultValue;
-            }
-
-            return del.DynamicInvoke(fitted);
-        }
-
-        private object InvokeHookSafely(Func<object[], object> hook, string hookName, object[] args)
-        {
-            try
-            {
-                return hook(args);
-            }
-            catch (Exception ex)
-            {
-                Logger.WriteErrorLine($"[LuaDialog:{ScriptChunkName}] Error invoking '{hookName}': {ex}");
-                if (_throwOnScriptError)
-                    throw;
-
-                return null;
-            }
+            _host.Context.SetGlobal("Self", Context);
+            _host.Context.SetGlobal("Dialog", Context);
+            _host.Context.SetGlobal("Game", game);
+            _host.Context.SetGlobal("Duel", duel);
+            _host.Context.SetGlobal("Bot", Context.BotField);
+            _host.Context.SetGlobal("Enemy", Context.EnemyField);
+            _host.Context.SetGlobal("I18n", new LuaI18nHelper(game, Context.Locale));
         }
 
         private object[] BuildInvokeArgs(object[] eventArgs)
@@ -504,36 +338,12 @@ namespace WindBot.Game.AI.Lua
                 return true;
             }
 
-            // 支持返回 Lua 字符串数组表，自动随机抽取一条
-            List<string> candidates = new List<string>();
-            if (_context != null && _context.TryConvertList(rawResult, out IList<string> convertedStrings) && convertedStrings != null)
-            {
-                foreach (string item in convertedStrings)
-                {
-                    if (item != null)
-                        candidates.Add(item);
-                }
-            }
-            else if (_context != null && _context.TryConvertList(rawResult, out IList<object> convertedObjects) && convertedObjects != null)
-            {
-                foreach (object item in convertedObjects)
-                {
-                    if (item != null)
-                        candidates.Add(item.ToString());
-                }
-            }
-            else if (rawResult is IEnumerable enumerable)
-            {
-                foreach (object item in enumerable)
-                {
-                    if (item != null)
-                        candidates.Add(item.ToString());
-                }
-            }
-
+            // 其他标量不构成消息，继续走静态台词。
+            List<string> candidates = [];
+            LuaValueConverter.AppendStrings(_host.Context, rawResult, candidates, allowScalar: false);
             if (candidates.Count > 0)
             {
-                string picked = candidates[WindBotRuntime.Random.Next(candidates.Count)];
+                string picked = candidates[Context.Game.Runtime.Random.Next(candidates.Count)];
                 if (string.IsNullOrEmpty(picked))
                 {
                     suppressMessage = true;

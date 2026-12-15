@@ -30,6 +30,9 @@ public sealed class WindBotBattlePlanTests
             var board = Board with { OpponentLifePoints = random.Next(1, 10) * 500, OpponentMonsters = [.. defenders] };
             BotAction[] menu = [new(BotActionKind.EndPhase), .. Enumerable.Range(0, random.Next(1, 5))
                 .Select(i => Attack(random.Next(1, 7) * 500, random.Next(3) == 0) with { MonsterSlot = i })];
+            // 同格的另一条宣言可能额外允许直攻，选中任何一项都会用掉这只怪兽。
+            if (sample % 2 == 0)
+                menu = [.. menu, menu[1] with { CanDirectAttack = !menu[1].CanDirectAttack }];
             var expected = Enumerate(Enumerable.Range(1, menu.Length - 1).ToArray(),
                 Enumerable.Range(0, defenders.Length).ToArray());
             Assert.Equal(expected, Bot.Decide(board, menu));
@@ -41,7 +44,7 @@ public sealed class WindBotBattlePlanTests
                 foreach (int i in attackers)
                 {
                     int power = menu[i].Attack!.Value;
-                    int[] rest = [.. attackers.Where(index => index != i)];
+                    int[] rest = [.. attackers.Where(index => menu[index].MonsterSlot != menu[i].MonsterSlot)];
                     if (menu[i].CanDirectAttack || targets.Length == 0 && defenders.Length > 0)
                         Consider(null, power, targets);
                     foreach (int d in targets)
@@ -194,6 +197,24 @@ public sealed class WindBotBattlePlanTests
         Assert.Equal(Source, prompt.Effects[2].Code);
         Assert.True(prompt.Effects[2].FieldOnly);
         Assert.True(prompt.Allows(2 << 16));
+
+        using var match = new WindBotTestMatch(null);
+        var duel = match.Legacy.Duel;
+        Put(match, Target, 1, 1, 2200, position: Down);
+        _ = Ask(match, [(byte)GameMessage.SelectBattleCmd, .. buffer.ToArray()]);
+        Assert.Equal(0, duel.BattlePhase.ActivableCards[0].Id);
+        Assert.NotSame(duel.Fields[1].MonsterZone[1], duel.BattlePhase.ActivableCards[0]);
+
+        // 主要阶段与效果确认都可能给出牌堆候选。询问序号不代表牌序。
+        const byte deck = (byte)CardLocation.Deck;
+        _ = Ask(match, [(byte)GameMessage.SelectIdleCmd, 0, 0, 0, 0, 0, 0, 3,
+            .. Code(Target), 0, deck, 0, .. Code(123),
+            .. Code(Source), 0, deck, 0, .. Code(456),
+            .. Code(0), 1, Monster, 1, .. Code(0), 0, 1, 0]);
+        Assert.Equal([Target, Source, 0], duel.MainPhase.ActivableCards.Select(card => card.Id));
+        Assert.NotSame(duel.MainPhase.ActivableCards[0], duel.MainPhase.ActivableCards[1]);
+        _ = Ask(match, [(byte)GameMessage.SelectEffectYn, 0, .. Code(Source), 0, deck, 1, 0, .. Code(123)]);
+        Assert.All(duel.Fields[0].Deck, card => Assert.Equal(0, card.Id));
     }
 
     [Fact]
@@ -206,5 +227,39 @@ public sealed class WindBotBattlePlanTests
         match.Feed([(byte)GameMessage.SelectBattleCmd, 0, 0, 0, 0, 0]);
         Assert.Empty(match.Bot.DrainCtosPackets());
         Assert.Equal(1, Ask(match, Menu(true)));
+
+        // 同一攻击者的直接攻击许可属于候选项，不能被最后一条覆盖。
+        var direct = new List<bool>();
+        using var choices = new WindBotTestMatch(new WindBotPlayer((_, action) =>
+        {
+            if (action.Kind != BotActionKind.Attack)
+                return 0;
+            direct.Add(action.CanDirectAttack);
+            return action.CanDirectAttack ? 100 : -1;
+        }));
+        Start(choices);
+        Put(choices, Source, 0, 0, 2100);
+        byte[] attack = [.. Code(Source), 0, Monster, 0];
+        Assert.Equal(1, Ask(choices, [(byte)GameMessage.SelectBattleCmd, 0, 0, 2,
+            .. attack, 1, .. attack, 0, 1, 1]));
+        Assert.Equal([true, false], direct);
+        var attacker = choices.Legacy.Duel.Fields[0].MonsterZone[0];
+        Assert.True(attacker.CanDirectAttack);
+        Assert.Equal(2, Ask(choices, [(byte)GameMessage.SelectBattleCmd, 0, 0, 0, 1, 0]));
+        Assert.False(attacker.CanDirectAttack);
+        Assert.True(attacker.Attacked);
+
+        // 规划器和旧执行器都应返回获准直攻的原始序号。
+        using var planned = new WindBotTestMatch(Bot);
+        Start(planned);
+        Put(planned, Source, 0, 0, 2100);
+        Assert.Equal(1 << 16 | 1, Ask(planned, [(byte)GameMessage.SelectBattleCmd, 0, 0, 2,
+            .. attack, 0, .. attack, 1, 1, 1]));
+        using var legacy = new WindBotTestMatch(null);
+        Start(legacy);
+        Put(legacy, Source, 0, 0, 2100);
+        Assert.Equal(2, Ask(legacy, Menu(direct: false)));
+        Assert.Equal(1, Ask(legacy, [(byte)GameMessage.SelectBattleCmd, 0, 0, 2,
+            .. attack, 1, .. attack, 0, 1, 1]));
     }
 }

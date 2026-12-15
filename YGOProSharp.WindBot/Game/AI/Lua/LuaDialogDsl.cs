@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using YGOProSharp.Abstractions.Scripting;
 
@@ -21,10 +20,11 @@ namespace WindBot.Game.AI.Lua
     {
         private readonly ILuaScriptContext _context;
         private readonly string _targetDialogName;
+        private readonly HashSet<string> _scopeNames = new(StringComparer.OrdinalIgnoreCase);
         private readonly string _activeLocale;
         private readonly Action<string> _includeExecutor;
 
-        private bool _hasMatchedDialogScope;
+        private bool _hasDialogScopes;
         private bool _dialogScopeActive = true;
         private bool _localeScopeActive = true;
 
@@ -36,8 +36,7 @@ namespace WindBot.Game.AI.Lua
         private readonly HashSet<string> _definedEvents =
             new(StringComparer.OrdinalIgnoreCase);
 
-        private readonly Dictionary<string, object> _registeredHooks =
-            new(StringComparer.OrdinalIgnoreCase);
+        internal LuaHookBindings Hooks { get; }
 
         /// <summary>
         /// 脚本中通过 <c>dialog("...")</c> 声明的生效对话名称。
@@ -85,20 +84,27 @@ namespace WindBot.Game.AI.Lua
         public string ActiveLocale => _activeLocale;
 
         internal LuaDialogDsl(
-            ILuaScriptContext context,
+            LuaScriptHost host,
             string targetDialogName,
             string activeLocale = null,
             Action<string> includeExecutor = null)
         {
-            _context = context ?? throw new ArgumentNullException(nameof(context));
-            _targetDialogName = NormalizeTargetName(targetDialogName);
+            _context = host.Context;
+            Hooks = new LuaHookBindings(host, () => IsActiveScope, message => new MissingMethodException(message));
             _activeLocale = NormalizeLocale(activeLocale);
+            _targetDialogName = DialogNames.Scope(targetDialogName, _activeLocale);
+            _scopeNames.Add(_targetDialogName);
+            _scopeNames.Add(Path.GetFileName(DialogNames.WithoutLua(targetDialogName).Replace('\\', '/')));
+            if (!string.IsNullOrEmpty(_activeLocale))
+            {
+                _scopeNames.Add(_targetDialogName + "." + _activeLocale);
+                _scopeNames.Add(_targetDialogName + "." + WindBotLocalization.GetPrimaryLanguage(_activeLocale));
+            }
             _includeExecutor = includeExecutor;
         }
 
         internal IReadOnlyDictionary<string, List<string>> LinesByEvent => _linesByEvent;
         internal IReadOnlySet<string> DefinedEvents => _definedEvents;
-        internal IReadOnlyDictionary<string, object> RegisteredHooks => _registeredHooks;
 
         /// <summary>
         /// 将 xmake 风格的全局对话 DSL 函数注入到当前 Lua 上下文。
@@ -141,31 +147,16 @@ namespace WindBot.Game.AI.Lua
 
             _localeScopeActive = true;
 
-            if (_targetDialogName == null)
-            {
-                if (!_hasMatchedDialogScope)
-                {
-                    _hasMatchedDialogScope = true;
-                    _dialogScopeActive = true;
-                    DeclaredDialogName = scopeName;
-                }
-                else
-                {
-                    _dialogScopeActive = string.Equals(DeclaredDialogName, scopeName, StringComparison.OrdinalIgnoreCase);
-                }
-            }
-            else
-            {
-                bool matched = string.Equals(_targetDialogName, scopeName, StringComparison.OrdinalIgnoreCase)
-                    || (!string.IsNullOrEmpty(_activeLocale) &&
-                        string.Equals(_targetDialogName + "." + _activeLocale, scopeName, StringComparison.OrdinalIgnoreCase));
-                _dialogScopeActive = matched;
-                if (matched)
-                {
-                    _hasMatchedDialogScope = true;
-                    DeclaredDialogName = scopeName;
-                }
-            }
+            _hasDialogScopes = true;
+            _dialogScopeActive = _scopeNames.Contains(scopeName);
+            if (_dialogScopeActive)
+                DeclaredDialogName = scopeName;
+        }
+
+        internal void ValidateTarget(string chunkName)
+        {
+            if (_hasDialogScopes && DeclaredDialogName == null)
+                throw new InvalidOperationException($"台词脚本 {chunkName} 未声明目标 dialog({_targetDialogName})。");
         }
 
         public void DialogEnd()
@@ -357,25 +348,7 @@ namespace WindBot.Game.AI.Lua
             }
         }
 
-        private void BindHook(string dslName, string hookName)
-        {
-            HookBinder binder = new(this, hookName);
-            _context.SetGlobal(dslName, (LuaDslAction1)binder.Register);
-        }
-
-        private void RegisterHookInternal(string hookName, object callback)
-        {
-            if (!IsActiveScope)
-                return;
-
-            if (callback == null)
-            {
-                _registeredHooks.Remove(hookName);
-                return;
-            }
-
-            _registeredHooks[hookName] = callback;
-        }
+        private void BindHook(string dslName, string hookName) => Hooks.Bind(dslName, hookName);
 
         private sealed class EventLineBinder
         {
@@ -405,23 +378,6 @@ namespace WindBot.Game.AI.Lua
             }
         }
 
-        private sealed class HookBinder
-        {
-            private readonly LuaDialogDsl _owner;
-            private readonly string _hookName;
-
-            public HookBinder(LuaDialogDsl owner, string hookName)
-            {
-                _owner = owner;
-                _hookName = hookName;
-            }
-
-            public void Register(object callback = null)
-            {
-                _owner.RegisterHookInternal(_hookName, callback);
-            }
-        }
-
         private void AddEventLinesInternal(string eventKey, object arg1, object arg2, object arg3, bool replace)
         {
             _definedEvents.Add(eventKey);
@@ -437,59 +393,8 @@ namespace WindBot.Game.AI.Lua
             AppendResolvedStrings(target, arg3);
         }
 
-        internal void AppendResolvedStrings(List<string> target, object value)
-        {
-            if (value == null)
-                return;
-
-            if (value is string single)
-            {
-                target.Add(single);
-                return;
-            }
-
-            if (value is IList<string> stringList)
-            {
-                for (int i = 0; i < stringList.Count; i++)
-                {
-                    if (stringList[i] != null)
-                        target.Add(stringList[i]);
-                }
-                return;
-            }
-
-            if (_context.TryConvertList(value, out IList<string> convertedStrings) && convertedStrings != null)
-            {
-                for (int i = 0; i < convertedStrings.Count; i++)
-                {
-                    if (convertedStrings[i] != null)
-                        target.Add(convertedStrings[i]);
-                }
-                return;
-            }
-
-            if (_context.TryConvertList(value, out IList<object> convertedObjects) && convertedObjects != null)
-            {
-                for (int i = 0; i < convertedObjects.Count; i++)
-                {
-                    if (convertedObjects[i] != null)
-                        target.Add(convertedObjects[i].ToString());
-                }
-                return;
-            }
-
-            if (value is IEnumerable enumerable)
-            {
-                foreach (object item in enumerable)
-                {
-                    if (item != null)
-                        target.Add(item.ToString());
-                }
-                return;
-            }
-
-            target.Add(value.ToString());
-        }
+        internal void AppendResolvedStrings(List<string> target, object value) =>
+            LuaValueConverter.AppendStrings(_context, value, target);
 
         private static string RequireEventKey(object eventName)
         {
@@ -510,6 +415,12 @@ namespace WindBot.Game.AI.Lua
         /// </summary>
         public static bool MatchesLocale(string currentLocale, string candidateTag)
         {
+            // 先按主语言匹配。将 zh 提前规范为 zh-CN 会错误排除 zh-TW。
+            string tag = candidateTag?.Trim();
+            if (!string.IsNullOrWhiteSpace(currentLocale) && !string.IsNullOrEmpty(tag) &&
+                string.Equals(WindBotLocalization.GetPrimaryLanguage(currentLocale), tag, StringComparison.OrdinalIgnoreCase))
+                return true;
+
             string normalizedCandidate = NormalizeLocale(candidateTag);
             if (string.IsNullOrEmpty(normalizedCandidate))
                 return false;
@@ -526,78 +437,6 @@ namespace WindBot.Game.AI.Lua
 
             // 前缀匹配：candidate="zh" 匹配 current="zh-CN"；candidate="en" 匹配 current="en-US"
             return normalizedCurrent.StartsWith(normalizedCandidate + "-", StringComparison.OrdinalIgnoreCase);
-        }
-
-        /// <summary>
-        /// 为给定对话名和区域生成按优先级排序的本地化候选名（不含扩展名）。
-        /// 例如：(<c>"cirno"</c>, <c>"zh-CN"</c>) -> <c>["cirno.zh-CN", "cirno.zh", "cirno"]</c>；
-        /// (<c>"default"</c>, <c>"zh-CN"</c>) -> <c>["default.zh-CN", "zh-CN", "default.zh", "zh", "default"]</c>。
-        /// </summary>
-        internal static IReadOnlyList<string> ExpandLocalizedDialogCandidates(string dialogName, string locale)
-        {
-            List<string> candidates = new List<string>(5);
-            if (string.IsNullOrWhiteSpace(dialogName))
-                return candidates;
-
-            string trimmedName = dialogName.Trim();
-            string normalizedLocale = NormalizeLocale(locale);
-            bool hasExplicitLuaExt = trimmedName.EndsWith(".lua", StringComparison.OrdinalIgnoreCase);
-            string baseName = hasExplicitLuaExt ? trimmedName[..^4] : trimmedName;
-
-            void AddUnique(string value)
-            {
-                if (!string.IsNullOrWhiteSpace(value) &&
-                    !candidates.Contains(value, StringComparer.OrdinalIgnoreCase))
-                {
-                    candidates.Add(value);
-                }
-            }
-
-            if (!string.IsNullOrEmpty(normalizedLocale))
-            {
-                bool alreadyHasLocaleSuffix =
-                    baseName.EndsWith("." + normalizedLocale, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(baseName, normalizedLocale, StringComparison.OrdinalIgnoreCase);
-
-                if (!alreadyHasLocaleSuffix)
-                {
-                    AddUnique(baseName + "." + normalizedLocale);
-                    if (string.Equals(baseName, "default", StringComparison.OrdinalIgnoreCase))
-                        AddUnique(normalizedLocale);
-
-                    int dash = normalizedLocale.IndexOf('-');
-                    if (dash > 0)
-                    {
-                        string primaryLang = normalizedLocale[..dash];
-                        if (!baseName.EndsWith("." + primaryLang, StringComparison.OrdinalIgnoreCase) &&
-                            !string.Equals(baseName, primaryLang, StringComparison.OrdinalIgnoreCase))
-                        {
-                            AddUnique(baseName + "." + primaryLang);
-                            if (string.Equals(baseName, "default", StringComparison.OrdinalIgnoreCase))
-                                AddUnique(primaryLang);
-                        }
-                    }
-                }
-            }
-
-            AddUnique(baseName);
-            return candidates;
-        }
-
-        private static string NormalizeTargetName(string targetDialogName)
-        {
-            if (string.IsNullOrWhiteSpace(targetDialogName))
-                return null;
-
-            string trimmed = targetDialogName.Trim();
-            if (trimmed.EndsWith(".lua", StringComparison.OrdinalIgnoreCase))
-                trimmed = trimmed[..^4];
-
-            int slash = Math.Max(trimmed.LastIndexOf('/'), trimmed.LastIndexOf('\\'));
-            if (slash >= 0 && slash + 1 < trimmed.Length)
-                trimmed = trimmed[(slash + 1)..];
-
-            return string.IsNullOrWhiteSpace(trimmed) ? null : trimmed;
         }
     }
 }

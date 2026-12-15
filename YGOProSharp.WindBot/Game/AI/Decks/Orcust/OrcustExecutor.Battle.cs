@@ -30,8 +30,8 @@ internal partial class OrcustExecutor
         mats.Sort(CardContainer.CompareCardAttack);
         mats.Reverse();
 
-        List<ClientCard> selected = Util.GetLinkMaterials(mats, 4, 3, 4)
-            .FirstOrDefault(materials => Util.GetBotAvailZonesFromExtraDeck(materials) > 0);
+        List<ClientCard> selected = LinkMaterialSearch.Enumerate(mats, 4, 3, 4)
+            .FirstOrDefault(materials => Util.GetBotAvailZonesForLink(materials) != 0);
         if (selected != null)
         {
             AI.SelectMaterials(selected);

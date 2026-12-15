@@ -41,10 +41,11 @@ public sealed class WindBotSummonTriggerTests
             0, 0, .. Code(Source), 0, (byte)CardLocation.MonsterZone, 1, 1, .. Code(456),
             0, 0, .. Code(Source), 0, (byte)CardLocation.MonsterZone, 2, 1, .. Code(456)]));
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void TriggerBindsOnlyTheChosenMonsterAndOriginalEffectIndex(bool special)
+    [Fact]
+    public void TriggerBindsOnlyTheChosenMonsterAndOriginalEffectIndex() =>
+        Assert.All(new[] { true, false }, CheckTrigger);
+
+    private static void CheckTrigger(bool special)
     {
         using var match = new WindBotTestMatch(Strategy(special: special), deck: Deck);
         Start(match, special);

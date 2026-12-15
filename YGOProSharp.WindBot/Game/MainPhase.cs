@@ -1,80 +1,79 @@
-using System.Collections.Generic;
 using YGOProSharp.Core;
+using static WindBot.Game.MainPhaseAction;
 
-namespace WindBot.Game
+namespace WindBot.Game;
+
+public class MainPhase
 {
-    public class MainPhase
+    public IList<ClientCard> SummonableCards { get; private set; } = [];
+    public IList<ClientCard> SpecialSummonableCards { get; private set; } = [];
+    public IList<ClientCard> ReposableCards { get; private set; } = [];
+    public IList<ClientCard> MonsterSetableCards { get; private set; } = [];
+    public IList<ClientCard> SpellSetableCards { get; private set; } = [];
+    public IList<ClientCard> ActivableCards { get; private set; } = [];
+    public IList<int> ActivableDescs { get; private set; } = [];
+    public IList<int> ActivableIndexes => IndexesFor(MainAction.Activate);
+    public bool CanBattlePhase { get; set; }
+    public bool CanEndPhase { get; set; }
+    internal bool CanShuffle { get; private set; }
+    internal MainPhaseAction FirstOffered { get; private set; }
+
+    // 每组独立编号。同一实例可有多个手续，跳过缺失卡片后仍需保留每一项的原始下标。
+    private readonly List<int>[] _indexes = new List<int>[(int)MainAction.Activate + 1];
+
+    private List<int> IndexesFor(MainAction action) => _indexes[(int)action] ??= [];
+
+    internal IList<ClientCard> Candidates(MainAction action) => action switch
     {
-        public IList<ClientCard> SummonableCards { get; private set; }
-        public IList<ClientCard> SpecialSummonableCards { get; private set; }
-        // 同一张卡可有多个召唤手续。索引属于菜单项，不能从卡片上读取最后一次写入的值。
-        private readonly List<int> _summonIndexes = [];
-        private readonly List<int> _specialSummonIndexes = [];
+        MainAction.Summon => SummonableCards,
+        MainAction.SpSummon => SpecialSummonableCards,
+        MainAction.Repos => ReposableCards,
+        MainAction.SetMonster => MonsterSetableCards,
+        MainAction.SetSpell => SpellSetableCards,
+        MainAction.Activate => ActivableCards,
+        _ => throw new ArgumentOutOfRangeException(nameof(action))
+    };
 
-        internal MainPhaseAction SummonAction(int choice) => new(MainPhaseAction.MainAction.Summon,
-            choice < _summonIndexes.Count ? _summonIndexes[choice]
-                : SummonableCards[choice].ActionIndex[(int)ClassicIdleCommand.Summon]);
+    public int ActivationIndex(int choice) => choice < ActivableIndexes.Count ? ActivableIndexes[choice] : choice;
 
-        internal MainPhaseAction SpecialSummonAction(int choice) => new(MainPhaseAction.MainAction.SpSummon,
-            choice < _specialSummonIndexes.Count ? _specialSummonIndexes[choice]
-                : SpecialSummonableCards[choice].ActionIndex[(int)ClassicIdleCommand.SpecialSummon]);
+    internal MainPhaseAction Command(MainAction action, int choice)
+    {
+        if (action == MainAction.Activate)
+            return new(action, ActivationIndex(choice));
+        var indexes = _indexes[(int)action];
+        if (indexes != null && choice < indexes.Count)
+            return new(action, indexes[choice]);
 
-        public IList<ClientCard> ReposableCards { get; private set; }
-        public IList<ClientCard> MonsterSetableCards { get; private set; }
-        public IList<ClientCard> SpellSetableCards { get; private set; }
-        public IList<ClientCard> ActivableCards { get; private set; }
-        public IList<int> ActivableDescs { get; private set; }
-        // 同卡同描述也可能对应不同效果。跳过无法定位的卡片后仍保留原始包索引。
-        public IList<int> ActivableIndexes { get; } = new List<int>();
-        public int ActivationIndex(int choice) => choice < ActivableIndexes.Count ? ActivableIndexes[choice] : choice;
-        public bool CanBattlePhase { get; set; }
-        public bool CanEndPhase { get; set; }
+        // 兼容直接构造 MainPhase 并在卡片上提供索引的 C# 执行器。
+        return new(action, Candidates(action)[choice].ActionIndex);
+    }
 
-        // 旧执行器依赖可变的 ClientCard 和并行列表，仅在这里把只读询问投影到旧模型。
-        internal static MainPhase FromPrompt(Duel duel, ClassicIdleOptions options, ReadOnlySpan<ClassicIdleCard> cards)
+    internal static MainPhase FromPrompt(ActionCards resolver, ClassicIdleOptions options, ReadOnlySpan<ClassicIdleCard> cards)
+    {
+        resolver.Reset();
+        var main = new MainPhase
         {
-            var main = new MainPhase { CanBattlePhase = options.CanBattle, CanEndPhase = options.CanEnd };
-            foreach (var choice in cards)
+            CanBattlePhase = options.CanBattle,
+            CanEndPhase = options.CanEnd,
+            CanShuffle = options.CanShuffle
+        };
+        foreach (var choice in cards)
+        {
+            var action = (MainAction)choice.Command;
+            main.FirstOffered ??= new(action, choice.Index);
+            var card = resolver.Command(choice.Code, choice.Controller, choice.Location, choice.Sequence, choice.FieldOnly);
+            if (card == null)
+                continue;
+
+            main.Candidates(action).Add(card);
+            main.IndexesFor(action).Add(choice.Index);
+            card.ActionIndex[(int)action] = choice.Index;
+            if (action == MainAction.Activate)
             {
-                var card = duel.GetCard(duel.GetLocalPlayer(choice.Controller), choice.Location, choice.Sequence);
-                if (card == null)
-                    continue;
-                if (card.Id == 0 && choice.Code > 0)
-                    card.SetId(choice.Code);
-                card.ActionIndex[(int)choice.Command] = choice.Index;
-                switch (choice.Command)
-                {
-                    case ClassicIdleCommand.Summon:
-                        main.SummonableCards.Add(card);
-                        main._summonIndexes.Add(choice.Index);
-                        break;
-                    case ClassicIdleCommand.SpecialSummon:
-                        main.SpecialSummonableCards.Add(card);
-                        main._specialSummonIndexes.Add(choice.Index);
-                        break;
-                    case ClassicIdleCommand.Reposition: main.ReposableCards.Add(card); break;
-                    case ClassicIdleCommand.SetMonster: main.MonsterSetableCards.Add(card); break;
-                    case ClassicIdleCommand.SetSpell: main.SpellSetableCards.Add(card); break;
-                    case ClassicIdleCommand.Activate:
-                        card.ActionActivateIndex[choice.Description] = choice.Index;
-                        main.ActivableCards.Add(card);
-                        main.ActivableDescs.Add(choice.Description);
-                        main.ActivableIndexes.Add(choice.Index);
-                        break;
-                }
+                card.ActionActivateIndex[choice.Description] = choice.Index;
+                main.ActivableDescs.Add(choice.Description);
             }
-            return main;
         }
-
-        public MainPhase()
-        {
-            SummonableCards = new List<ClientCard>();
-            SpecialSummonableCards = new List<ClientCard>();
-            ReposableCards = new List<ClientCard>();
-            MonsterSetableCards = new List<ClientCard>();
-            SpellSetableCards = new List<ClientCard>();
-            ActivableCards = new List<ClientCard>();
-            ActivableDescs = new List<int>();
-        }
+        return main;
     }
 }

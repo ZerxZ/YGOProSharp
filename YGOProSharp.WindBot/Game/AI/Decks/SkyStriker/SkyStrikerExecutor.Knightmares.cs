@@ -89,16 +89,7 @@ public partial class SkyStrikerExecutor
         {
             materials = GetLinkMaterials(2, 2, 2, false, true);
         }
-        if (materials == null)
-            return false;
-        int available = Util.GetBotAvailZonesFromExtraDeck(materials);
-        if (requireExtraMonsterZone && !Duel.IsNewRule2020 &&
-            (available & Zones.ExtraMonsterZones) == 0)
-            return false;
-        AI.SelectMaterials(materials);
-        if (requireExtraMonsterZone)
-            AI.SelectPlace(Zones.ExtraMonsterZones);
-        return true;
+        return TrySelectLinkMaterials(materials, requireExtraMonsterZone);
     }
 
     private ClientCard GetProblematicKnightmareCerberusTarget()
@@ -122,11 +113,8 @@ public partial class SkyStrikerExecutor
         if (halqifibrax != null && tuner != null)
         {
             List<ClientCard> comboMaterials = new List<ClientCard> { halqifibrax, tuner };
-            if (Util.GetBotAvailZonesFromExtraDeck(comboMaterials) != 0)
-            {
-                AI.SelectMaterials(comboMaterials);
+            if (TrySelectLinkMaterials(comboMaterials))
                 return true;
-            }
         }
 
         if (Util.GetProblematicEnemyCard(0, true) == null)

@@ -34,7 +34,8 @@ namespace WindBot.Game.AI.Lua
             ArgumentNullException.ThrowIfNull(source);
 
             string normalized = NormalizeKey(scriptName);
-            _scripts[normalized] = source;
+            lock (_scripts)
+                _scripts[normalized] = source;
             return this;
         }
 
@@ -43,7 +44,8 @@ namespace WindBot.Game.AI.Lua
             if (string.IsNullOrWhiteSpace(scriptName))
                 return false;
 
-            return _scripts.Remove(NormalizeKey(scriptName));
+            lock (_scripts)
+                return _scripts.Remove(NormalizeKey(scriptName));
         }
 
         public bool TryGetScriptSource(string scriptName, out string source, out string chunkName)
@@ -53,27 +55,23 @@ namespace WindBot.Game.AI.Lua
             if (string.IsNullOrWhiteSpace(scriptName))
                 return false;
 
-            string key = NormalizeKey(scriptName);
-            if (!_scripts.TryGetValue(key, out string found))
+            lock (_scripts)
             {
-                string fileName = Path.GetFileNameWithoutExtension(scriptName.Trim());
-                if (string.IsNullOrWhiteSpace(fileName) || !_scripts.TryGetValue(fileName, out found))
-                    return false;
-
-                key = fileName;
+                foreach (string key in DialogNames.ScriptFiles(scriptName.Trim()))
+                {
+                    if (!_scripts.TryGetValue(key, out source))
+                        continue;
+                    chunkName = key;
+                    return true;
+                }
             }
-
-            source = found;
-            chunkName = key.EndsWith(".lua", StringComparison.OrdinalIgnoreCase) ? key : key + ".lua";
-            return true;
+            return false;
         }
 
         private static string NormalizeKey(string scriptName)
         {
-            string trimmed = scriptName.Trim().Replace('\\', '/');
-            if (trimmed.EndsWith(".lua", StringComparison.OrdinalIgnoreCase))
-                trimmed = trimmed[..^4];
-            return trimmed;
+            string path = scriptName.Trim().Replace('\\', '/');
+            return DialogNames.IsLua(path) ? path : path + ".lua";
         }
     }
 
@@ -145,7 +143,7 @@ namespace WindBot.Game.AI.Lua
 
                     result.Add(new LuaDialogDescriptor(
                         name: dialogName,
-                        scriptName: filePath,
+                        scriptName: Path.GetFullPath(filePath),
                         allowOverride: allowOverride));
                 }
             }
@@ -158,69 +156,16 @@ namespace WindBot.Game.AI.Lua
             if (scriptName.Contains("..", StringComparison.Ordinal))
                 return null;
 
-            string withExtension = scriptName.EndsWith(".lua", StringComparison.OrdinalIgnoreCase)
-                ? scriptName
-                : scriptName + ".lua";
-
-            if (Path.IsPathRooted(scriptName))
-            {
-                if (File.Exists(scriptName) && IsWithinSearchDirectories(scriptName))
-                    return Path.GetFullPath(scriptName);
-                if (File.Exists(withExtension) && IsWithinSearchDirectories(withExtension))
-                    return Path.GetFullPath(withExtension);
-                return null;
-            }
-
             foreach (string directory in _searchDirectories)
             {
-                if (string.IsNullOrWhiteSpace(directory))
-                    continue;
-
-                string direct = Path.Combine(directory, scriptName);
-                if (File.Exists(direct) && IsWithinDirectory(direct, directory))
-                    return Path.GetFullPath(direct);
-
-                string extended = Path.Combine(directory, withExtension);
-                if (File.Exists(extended) && IsWithinDirectory(extended, directory))
-                    return Path.GetFullPath(extended);
-
-                // 支持按角色分子目录存放多语言文件：例如 "ExampleBlueEyes.zh-CN" -> "<dir>/ExampleBlueEyes/zh-CN.lua"
-                string baseWithoutExt = scriptName.EndsWith(".lua", StringComparison.OrdinalIgnoreCase)
-                    ? scriptName[..^4]
-                    : scriptName;
-                int dotIndex = baseWithoutExt.IndexOf('.');
-                if (dotIndex > 0 && dotIndex + 1 < baseWithoutExt.Length)
+                foreach (string candidate in DialogNames.ScriptFiles(scriptName))
                 {
-                    string folder = baseWithoutExt[..dotIndex];
-                    string leaf = baseWithoutExt[(dotIndex + 1)..] + ".lua";
-                    string nested = Path.Combine(directory, folder, leaf);
-                    if (File.Exists(nested) && IsWithinDirectory(nested, directory))
-                        return Path.GetFullPath(nested);
-                }
-                else if (!baseWithoutExt.Contains('/') && !baseWithoutExt.Contains('\\'))
-                {
-                    // 基础名同时兼容子目录入口 "<dir>/<name>/default.lua" 或 "<dir>/<name>/index.lua"
-                    string nestedDefault = Path.Combine(directory, baseWithoutExt, "default.lua");
-                    if (File.Exists(nestedDefault) && IsWithinDirectory(nestedDefault, directory))
-                        return Path.GetFullPath(nestedDefault);
-
-                    string nestedIndex = Path.Combine(directory, baseWithoutExt, "index.lua");
-                    if (File.Exists(nestedIndex) && IsWithinDirectory(nestedIndex, directory))
-                        return Path.GetFullPath(nestedIndex);
+                    string path = Path.Combine(directory, candidate);
+                    if (IsWithinDirectory(path, directory) && File.Exists(path))
+                        return Path.GetFullPath(path);
                 }
             }
-
             return null;
-        }
-
-        private bool IsWithinSearchDirectories(string candidatePath)
-        {
-            foreach (string directory in _searchDirectories)
-            {
-                if (!string.IsNullOrWhiteSpace(directory) && IsWithinDirectory(candidatePath, directory))
-                    return true;
-            }
-            return false;
         }
 
         private static bool IsWithinDirectory(string candidatePath, string baseDirectory)

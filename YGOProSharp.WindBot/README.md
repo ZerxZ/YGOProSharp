@@ -81,7 +81,7 @@ var opponent = new WindBotInfo
 - **连锁**使用 `BotActionKind.Chain` 和 `PassChain`。从 `board.Chain` 读取时点、连锁长度与放弃权限，`action.IsForced` 标记必发项。有必发项时不提供放弃。唯一必发项直接确认。
 - **选卡**使用 `WindBotPlayer.DecideCards`。设置 `board.Selection`，仅传入 `SelectCard` 候选。返回原列表索引，`null` 表示放弃建议，空数组表示主动取消或结束。默认选满足下限的最少张数，下限为零且有建议时选一张。评分不足时不擅自补齐。只有允许取消或结束时才会询问 `CancelSelection` 或 `FinishSelection`。停止分数高于最佳卡片或可选张数不足且明确给出了停止分数时停止。
 - **逐步选卡**每次只选一张，`Selection.SelectedCount` 表示已选张数。战术不主动撤回。牌堆检索只提供当前询问明示的卡片，按卡号排序，不传牌堆位置。
-- **原执行器**已预选的卡片和素材优先，保留攻击目标与解放权重等专用规则。没有匹配素材计划的灵摆和选和询问也由原执行器处理。Tag 不启用战术。测试样例见 [WindBotPromptSkillTests](../YGOProSharp.Tests/WindBotPromptSkillTests.cs)。
+- **原执行器**已预选的卡片和素材优先，保留攻击目标与解放权重等专用规则。没有匹配素材计划的灵摆和选和询问也由原执行器处理。双打不启用 1v1 评分，使用[双打选卡规则](#双打时保护队友的卡)。测试样例见 [WindBotPromptSkillTests](../YGOProSharp.Tests/WindBotPromptSkillTests.cs)。
 
 ### 局面评估与连续检索
 
@@ -334,7 +334,34 @@ if (advisor.GetContext() is { PendingTactic: null } view)
 
 只有确认大厅席位的 1v1 对局可用。先尝试宿主或卡组的本地策略，再尝试已登记的建议，最后回退到原执行器。顾问只能在接下来的主要阶段或战斗菜单提出一次合法选择，不能发包、打断当前评分或替换素材与连锁选卡。每局使用新通道。需要从外部 MCP 客户端调用时，见[授权配置与 Skill](../YGOProSharp.Mcp/README.md#windbot-单局顾问)。
 
+## 破坏目标的优先级
+
+在 1v1 和双打中，收到破坏提示时，Bot 会先选对方控制的怪兽、魔法和陷阱，再选自己的卡，最后才选队友的卡。候选来自当前询问。对方盖卡不需要公开卡号。同一优先级内沿用卡组、Lua 或本地战术选好的目标。
+
+例如，对方只有一张合法目标，最多可破坏两张时只选这一张。若必须选两张且不能取消，第二张才从己方候选里补。若能取消且不伤己方就凑不齐下限，Bot 会取消。重试时保留同样的优先级，回包仍用原始候选下标。1v1 卡组规则同时面对雷击和黑洞、羽毛扫和大风暴时，若会误伤，优先尝试只影响对方的那一张。参见[目标选择测试](../YGOProSharp.Tests/WindBotTargetTests.cs)。
+
+## 双打时保护队友的卡
+
+双打共用场区。Bot 换上场后，仍会区分自己和队友留下的卡。C# 与 Lua 执行器可以读取 `AI.IsTag` 和 `card.IsTeammateCard`。后者是依据执牌座位、移动与公开场面更新推断的来源，`Owner` 和 `Controller` 仍表示阵营。卡名相同、换格或再次换人都不会改变已知来源。盖卡洗切后无法确认对应关系时，包含队友卡的那组己方盖卡都会受到保护。
+
+- **发动前**，会避开会破坏己方场面的黑洞、激流葬和大风暴等可选效果，并保留有效的己方场地魔法。强制响应仍按内核要求执行。
+- **选素材时**，先寻找不用队友卡也能满足解放值或等级和的组合。除外、洗回卡组或取融合素材时，也会尽量保留队友留在共享墓地的卡。装备、苏生等支援操作沿用卡组选择。
+- **响应连锁时**，如果本方已发动效果遮蒙者或无限泡影等无效效果，会尽量避免重复对同一只怪兽交康。已被无效的连锁环不再占用目标，同名的另一只怪兽仍可选。
+- **选格时**，默认给队友的连接箭头和另一端灵摆刻度留空间。卡组明确指定唯一格位或只剩一格可选时，仍使用该格。明确的禁区提示优先封锁对方独立的怪兽区和魔陷区，再考虑共享格和己方区域。
+
+这套判断依赖可见的消息和已识别的效果。自定义卡若只发送通用的取对象提示，脚本应结合实际用途检查候选。示例与回归场景见[双打测试](../YGOProSharp.Tests/WindBotTagTests.cs)和[连锁与选格测试](../YGOProSharp.Tests/WindBotCoordinationTests.cs)。
+
+## 卡组规则查询
+
+C# 卡组和 Lua、ERS 脚本都可以通过 [AIUtil](Game/AI/AIUtil.cs) 读取当前席位的局面。脚本签名见 [LuaLS 声明](lua-api/windbot-deck.lua)。
+
+- `ChainContainsCard(id, player)` 按发动时的卡号和发动方查询，`0` 为我方，`1` 为对手。省略发动方时检查双方。`GetLastChainCard()` 返回实际卡片，卡片移动后其位置或控制者可能已变化。
+- 预估融合、同调、超量的出场格位用 `GetBotAvailZonesFromExtraDeck(materials)`。连接召唤和从额外卡组灵摆召唤用 `GetBotAvailZonesForLink(materials)`。传入计划使用的场上卡片后，计算时会扣除这些卡及其箭头，场面保持不变。
+- 返回值的第 0～4 位是主怪兽区，第 5～6 位是额外怪兽区。估算只考虑普通占用和连接标记，不判断额外连接、卡片效果或特殊召唤限制。最终选择以引擎发来的格位询问为准。
+
 ## 回放与性能复测
+
+选格时，[位置策略](Game/AI/PlacementPolicy.cs) 先询问卡组执行器，再考虑预选与默认顺序。禁用多个区域时优先对方，双方共用的额外怪兽区只计一次。询问截断、必选格数不足或没有合法表示形式时，Bot 会清除本次备选并记录错误。实际回包示例见[席位回放](../YGOProSharp.Tests/WindBotReplayTests.cs)。
 
 收到 `MSG_RETRY` 时，客户端先清空当前计划，再按[本次询问的备选顺序](Game/PromptResponses.cs)尝试未用过的响应。每次询问最多重试三次，提示或等待消息不会重置计数。没有可用备选或超过次数时终止连接。卡片移动、阶段变化或新询问等会清除旧备选，迟到的重试不会重发旧动作。
 
@@ -388,15 +415,39 @@ dotnet run --project YGOProSharp.Cli/YGOProSharp.Cli.csproj -c Release -- windbo
 
 在 C# 内可通过 `new WindBotService(options)` 启动异步 `StartBot(...)`（支持 `InMemoryNetworkTransport` 零端口内联），或调用 `CreateDirectClient(...)` 在无后台线程模式下同步喂入 STOC 包并拉取 CTOS 响应。
 
+同一个 `GameClient` 重复调用 `Start()` 会沿用活动连接。通过 `Start(transport)` 传入新通道时，客户端会接管该通道并释放旧连接。外部通道断开后，请提供新通道再启动。手动驱动时请在同一线程调用 `Tick()`，同步回调中追加的收包由外层 `Tick()` 继续处理。
+
+`WindBotDirectClient.Close()` 和 `Dispose()` 都会结束这个实例的生命周期。关闭后重新连接需创建新的直调客户端。后台会话通过 `StopAsync()` 等待资源释放，通过 `LastError` 查看启动或断线错误。
+
 ## 扩展能力
 
 - **卡组脚本**支持 Lua 和 EraScript。两者共用 `LuaDeckExecutor`，由 CLI 提供 NLua 沙箱。`.ers` 先编译成 Lua。内置 C# 卡组与本地战术接口保持可用。
 - **规则与钩子**支持 `deck("Name") ... deck_end()`、返回模块、全局函数三种写法。可注册 `on_summon`、`on_activate` 等规则，也可通过 `emit_thought` 和 `ask_external_agent` 调用宿主提供的回调。
 - **本地化**按每个 Bot 的 `Locale` 匹配卡库、台词和提示，支持 `zh-CN`、`zh-TW`、`ja-JP`、`en-US` 和 `ko-KR`。
 
+## 卡组和台词如何选择钩子
+
+同一事件优先使用当前作用域里的 DSL 回调，其次查脚本返回的模块，最后查全局函数。以卡组的 `OnNewTurn` 为例，`on_new_turn("prepare")` 会先在模块里查找 `prepare`，找不到再查全局函数。两处都缺失时，脚本加载失败。
+
+- 用 `on_new_turn()` 或 `on_new_turn(nil)` 撤销 DSL 覆盖，恢复查找 `OnNewTurn`。这个用法适用于生命周期和决策钩子。`on_summon()` 等动作简写仍然是添加规则。
+- 钩子执行出错时默认记录错误并回退。宿主可设置 `WindBotRuntimeOptions.ThrowOnLuaScriptError`，脚本可用 `set_throw_on_error(true)` 让调用方收到异常。
+
+## 选择台词与语言
+
+可用 `Dialog=ExampleBlueEyes Locale=zh-TW` 试用[繁体中文台词](Dialogs/Lua/ExampleBlueEyes.zh-TW.lua)。默认先找同名 JSON，设置 `PreferLuaDialogs=true` 或为单个 `LuaDialogDescriptor` 设置 `allowOverride: true` 可让脚本优先。`.json` 指定具体 JSON 文件，`.lua` 限定使用 Lua。没有对应资源时普通角色保持静默，显式注册的脚本缺失会报错。
+
+- 语言依次取客户端、服务、脚本描述符的配置。都未指定时，可从文件名识别内置区域后缀。以 `zh-TW` 为例，先查 `角色.zh-TW`，再查 `角色.zh`，最后查 `角色`。Lua 还支持 `角色/zh-TW.lua`。脚本里的 `locale("zh")` 同时匹配简体和繁体。
+- 角色 JSON 缺少的事件继承同语言的通用台词。Lua 用 `set_fallback("auto")` 继承通用 JSON，也可以指定其他角色。`clear_lines("welcome")` 或 JSON 空数组会清除继承的欢迎语。
+- 脚本声明了 `dialog(...)` 时必须匹配目标角色。只有主脚本运行初始化、事件和清理钩子，回退脚本只提供静态定义。重复引用会终止回退，超过 32 层时报错。
+
 ## 用 Lua 或 EraScript 组合卡组规则
 
-把脚本放入 `Decks/Lua/` 或通过 `LuaDeckDir` 指定目录。命令行的 `Deck` 应和脚本文件名、`deck(...)` 名称相同。省略后缀时，同一目录先查 `.lua` 再查 `.ers`。指定后缀时只加载该文件。用 `set_deckfile` 指定实际的 `.ydk`。
+把脚本放入 `Decks/Lua/` 或通过 `LuaDeckDir` 指定目录。命令行传 `Deck=MyAttackers` 时，同一目录先查 `MyAttackers.lua` 再查 `MyAttackers.ers`。显式指定后缀时只加载对应文件，找不到就报错。脚本使用 `deck(...)` 时必须声明目标卡组，如下例的 `MyAttackers`。仅返回模块或定义全局钩子的脚本仍可省略作用域。
+
+C# 宿主可通过 `WindBotRuntimeOptions.LuaDecks` 注册 `new LuaDeckDescriptor("MyAttackers", "AttackList", "bundle.ers")`。用注册名或文件别名启动时，脚本都选中 `deck("MyAttackers")`。默认文件在 `OnInit` 前可读，`set_deckfile` 可以覆盖它。与内置 C# 执行器重名时默认使用 C#，单项 `allowOverride: true` 或全局 `PreferLuaDecks = true` 可让脚本优先。
+
+- `random` 按注册名去重并优先抽取 `Normal`。没有 EraScript 编译器时跳过显式注册的 `.ers`。
+- `EnableLuaDecks` 控制 Lua 和 EraScript 卡组，`EnableLuaDialogs` 控制 Lua 台词。CLI 省略台词开关时沿用卡组开关。只想使用脚本台词时可传 `EnableLuaDecks=false EnableLuaDialogs=true`。
 
 ```lua
 component("attacker", function(id)
@@ -412,6 +463,8 @@ deck("MyAttackers")
     on_goto_end()
 deck_end()
 ```
+
+同一条规则适用多张卡时，可以写 `add_executors("Summon", {43096270, 69247929}, "can_summon")`。两个卡号共用一次绑定的回调，`can_summon` 可以在脚本末尾定义。请使用从 1 开始的连续数组，CLI 的 NLua 适配器最多读取 1,024 项。每个卡号都必须能表示为 32 位整数。读取到无效卡号时，整条声明报错，前面的卡号也不会注册。
 
 **内置规则组**按书写位置展开。C# 的 `AddRuleGroup(DeckRuleGroup.SolemnTraps)` 与脚本里的 `add_rule_group("SolemnTraps")` 使用同一批回调。带状态的卡组规则可以穿插在规则组之间，见 [OldSchool 的 C# 实现](Game/AI/Decks/OldSchoolExecutor.cs)和 [Lua 实现](Decks/Lua/ExampleOldSchool.lua)。
 

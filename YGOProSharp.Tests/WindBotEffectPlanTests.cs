@@ -21,10 +21,11 @@ public sealed class WindBotEffectPlanTests
     private static byte Discard(WindBotTestMatch match) =>
         Select(match, CardLocation.Hand, HintMsg.Discard, Other, Cost);
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ActivationStepsStaySeparateFromResolutionAcrossAnotherChainLink(bool costBeforeChain)
+    [Fact]
+    public void ActivationStepsStaySeparateFromResolutionAcrossAnotherChainLink() =>
+        Assert.All(new[] { true, false }, CheckActivation);
+
+    private static void CheckActivation(bool costBeforeChain)
     {
         var player = new WindBotPlayer().WithEffectPlans(new BotEffectPlan(Source, CardLocation.Hand, 123, 200,
             BotEffectStep.Discard(Cost), BotEffectStep.TargetInGrave(Cost), BotEffectStep.Search(Target)));
@@ -42,6 +43,20 @@ public sealed class WindBotEffectPlanTests
         match.Feed([(byte)GameMessage.Chained, 1]);
         Activate(match, Other, side: 1, link: 2);
         match.Feed([(byte)GameMessage.Chained, 2]);
+
+        // 发动后控制权和当前卡号改变，第二环仍应归属于原来的对手。
+        var util = match.Legacy.AI.Executor.Util;
+        var source = util.GetLastChainCard();
+        source.Controller = 0;
+        source.SetId(0);
+        Assert.True(util.ChainContainsCard(Other));
+        Assert.True(util.ChainContainsCard(Other, 1));
+        Assert.False(util.ChainContainsCard(Other, 0));
+        Assert.False(util.ChainContainsCard(0));
+        Assert.True(util.ChainContainPlayer(1));
+        Assert.Equal(1, util.ChainCountPlayer(0));
+        Assert.Same(source, util.GetLastChainCard());
+
         match.Feed([(byte)GameMessage.ChainSolving, 2]);
         Assert.Equal(0, Search(match));
         match.Feed([(byte)GameMessage.ChainSolved, 2]);

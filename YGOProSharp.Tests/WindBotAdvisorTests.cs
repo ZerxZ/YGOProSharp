@@ -141,5 +141,13 @@ public sealed class WindBotAdvisorTests
         Assert.DoesNotContain("9876543", json);
         Assert.DoesNotContain("RemainingDeck", json);
         Assert.DoesNotContain("CardCode", json);
+
+        // 洗切后即使卡片对象仍被执行器引用，也不能携带原卡的战斗数据。
+        var hidden = match.Legacy.Duel.Fields[1].MonsterZone[0];
+        match.Feed([(byte)GameMessage.ShuffleSetCard, zone, 1, 1, zone, 0, 0, 0, 0, 0, 0]);
+        Assert.Equal(0, hidden.Id);
+        Assert.Equal(0, hidden.Attack);
+        Assert.Equal(0, hidden.Defense);
+        Assert.True(hidden.IsFacedown());
     }
 }

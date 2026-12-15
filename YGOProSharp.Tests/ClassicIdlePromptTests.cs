@@ -55,6 +55,8 @@ public sealed class ClassicIdlePromptTests
         Assert.False(options.Allows(7));
         Assert.True(options.Allows(8));
         Assert.False(options.Allows(9));
+        Assert.False(options.Allows((1 << 16) | 6));
+        Assert.False(options.Allows((1 << 16) | 8));
         Assert.False(options.Allows(-1));
     }
 

@@ -186,16 +186,8 @@ public partial class LabrynthExecutor
         return resultList;
     }
 
-    public int GetMaterialAttack(List<ClientCard> materials)
-    {
-        if (Util.IsTurn1OrMain2()) return 0;
-        int result = 0;
-        foreach (ClientCard material in materials)
-        {
-            if (material.IsAttack() || !summonThisTurn.Contains(material)) result += material.Attack;
-        }
-        return result;
-    }
+    public int GetMaterialAttack(List<ClientCard> materials) =>
+        MaterialAttackCost(materials, summonThisTurn);
 
     public int GetBotCurrentTotalAttack(List<ClientCard> exceptList = null)
     {

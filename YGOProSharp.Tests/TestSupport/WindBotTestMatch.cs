@@ -39,10 +39,10 @@ internal sealed class WindBotTestMatch : IDisposable
 
     public WindBotTestMatch(WindBotPlayer? strategy, Action<BotSuggestion>? preview = null, bool tag = false,
         YdkDeckData? deck = null, string executor = "probe", string? script = null,
-        BotAdvisor? advisor = null, byte? seat = null)
+        BotAdvisor? advisor = null, byte? seat = null, INamedCardRepository? cards = null)
     {
         deck ??= new("probe", [1001, 1002], [], [], []);
-        var repository = TestNamedRepository(deck.Main.Concat(deck.Extra).Concat(deck.Side).Distinct()
+        var repository = cards ?? TestNamedRepository(deck.Main.Concat(deck.Extra).Concat(deck.Side).Distinct()
             .Select(code => TestNamedCard(code, attack: code == 1001 ? 1300 : 2100)).ToArray());
         _service = new(new WindBotRuntimeOptions
         {

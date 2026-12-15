@@ -38,7 +38,14 @@ public sealed class CliAndSandboxTests
 
         try
         {
-            WindBot.Game.AI.DecksManager.ResetLua();
+            // 同一宿主连续切换配置时，另一类脚本不能因共享 NLua 而重新启用。
+            foreach (var (decks, dialogs) in new[] { (true, false), (false, true), (false, false), (true, true) })
+            {
+                var config = CliConfiguration.Load([$"EnableLuaDecks={decks}", $"EnableLuaDialogs={dialogs}"]);
+                WindBot.WindBotRuntime.Configure(CliOptionsFactory.CreateWindBotRuntimeOptions(config, cardRepo));
+                Assert.Equal(decks, WindBot.Game.AI.DecksManager.HasLuaRuntime);
+                Assert.Equal(dialogs, WindBot.Game.AI.DialogsManager.HasLuaRuntime);
+            }
             WindBot.WindBotRuntime.Configure(cliRuntimeOptions);
 
             using WindBot.Game.AI.Lua.LuaDeckExecutor exec =
@@ -116,6 +123,7 @@ public sealed class CliAndSandboxTests
         finally
         {
             WindBot.Game.AI.DecksManager.ResetLua();
+            WindBot.Game.AI.DialogsManager.ResetLua();
         }
     }
 

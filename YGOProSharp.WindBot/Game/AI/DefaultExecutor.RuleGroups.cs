@@ -95,7 +95,7 @@ public abstract partial class DefaultExecutor
         return cost;
     }
 
-    protected partial class _CardId
+    protected internal partial class _CardId
     {
         // 共享规则组与原卡组的公开常量沿用同一组卡号。
         public const int DoubleSummon = 43422537;

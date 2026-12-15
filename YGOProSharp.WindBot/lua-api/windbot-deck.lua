@@ -294,6 +294,7 @@ DuelPhase = {
 ---@field RealPower integer 评估战力。
 ---@field Overlays WindBotIntList 超量素材卡号列表。
 ---@field Owner integer 原本持有者（`0` 己方，`1` 对方）。
+---@field IsTeammateCard boolean 双打中根据执牌座位和可见移动推断的队友来源。
 ---@field Controller integer 当前控制者（`0` 己方，`1` 对方）。
 ---@field Disabled integer 是否被无效（非 0 表示被无效）。
 ---@field CanDirectAttack boolean
@@ -460,6 +461,7 @@ function WindBotGameClient:Chat(message) end
 function WindBotGameClient:Surrender() end
 
 ---@class WindBotGameAI
+---@field IsTag boolean 当前是否为双打。
 ---@field Game WindBotGameClient
 ---@field Duel WindBotDuel
 ---@field Executor LuaDeckExecutor
@@ -556,9 +558,20 @@ function WindBotAIUtil:GetBestEnemySpell(onlyFaceup) end
 ---@param card WindBotClientCard
 ---@return boolean
 function WindBotAIUtil:IsChainTarget(card) end
+---按发动时的卡号和发动方查询，卡片离场或转移控制权不改变结果。
 ---@param cardId integer
+---@param player? integer 我方为 0，对手为 1，省略时查询双方
 ---@return boolean
-function WindBotAIUtil:ChainContainsCard(cardId) end
+function WindBotAIUtil:ChainContainsCard(cardId, player) end
+---融合、同调、超量等从额外卡组出场时可用的区域掩码。
+---@overload fun(self: WindBotAIUtil, remove: WindBotClientCard): integer
+---@param remove? WindBotCardList
+---@return integer
+function WindBotAIUtil:GetBotAvailZonesFromExtraDeck(remove) end
+---连接召唤和从额外卡组灵摆召唤时可用的区域掩码。
+---@param remove? WindBotCardList
+---@return integer
+function WindBotAIUtil:GetBotAvailZonesForLink(remove) end
 ---@return boolean
 function WindBotAIUtil:IsTurn1OrMain2() end
 

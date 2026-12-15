@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using YGOProSharp.Abstractions.Scripting;
@@ -110,11 +109,12 @@ namespace WindBot.Game.AI.Lua
         /// </summary>
         public string Pick(object lines)
         {
-            IList<string> resolved = ResolveStringList(lines);
-            if (resolved == null || resolved.Count == 0)
+            List<string> resolved = [];
+            LuaValueConverter.AppendStrings(_luaContext, lines, resolved);
+            if (resolved.Count == 0)
                 return string.Empty;
 
-            return resolved[WindBotRuntime.Random.Next(resolved.Count)] ?? string.Empty;
+            return resolved[Game.Runtime.Random.Next(resolved.Count)] ?? string.Empty;
         }
 
         /// <summary>
@@ -126,7 +126,7 @@ namespace WindBot.Game.AI.Lua
             if (lines == null || lines.Count == 0)
                 return string.Empty;
 
-            string template = lines[WindBotRuntime.Random.Next(lines.Count)];
+            string template = lines[Game.Runtime.Random.Next(lines.Count)];
             return Format(template, arg0, arg1);
         }
 
@@ -174,45 +174,6 @@ namespace WindBot.Game.AI.Lua
         public void LogWarning(string message)
         {
             Logger.WriteErrorLine($"[LuaDialog:{ScriptChunkName}] {message}");
-        }
-
-        private IList<string> ResolveStringList(object value)
-        {
-            if (value == null)
-                return null;
-
-            if (value is string single)
-                return [single];
-
-            if (value is IList<string> stringList)
-                return stringList;
-
-            if (_luaContext != null && _luaContext.TryConvertList(value, out IList<string> converted) && converted != null)
-                return converted;
-
-            if (_luaContext != null && _luaContext.TryConvertList(value, out IList<object> objectList) && objectList != null)
-            {
-                List<string> results = new List<string>(objectList.Count);
-                foreach (object item in objectList)
-                {
-                    if (item != null)
-                        results.Add(item.ToString());
-                }
-                return results;
-            }
-
-            if (value is IEnumerable enumerable)
-            {
-                List<string> results = new List<string>();
-                foreach (object item in enumerable)
-                {
-                    if (item != null)
-                        results.Add(item.ToString());
-                }
-                return results;
-            }
-
-            return [value.ToString()];
         }
     }
 }

@@ -13,11 +13,12 @@ namespace YGOProSharp.Tests;
 public sealed partial class WindBotRealDeckTests
 {
     [Theory]
-    [InlineData(true, "OldSchool")]
-    [InlineData(false, "OldSchool")]
     [InlineData(false, "ExampleOldSchool.lua")]
     [InlineData(true, "ExampleOldSchool.ers")]
-    public void OldSchoolUsesDoubleSummonToTributeForLethal(bool managed, string executor)
+    public void OldSchoolUsesDoubleSummonToTributeForLethal(bool managed, string script) =>
+        Assert.All(new[] { "OldSchool", script }, executor => CheckDoubleSummon(managed, executor));
+
+    private static void CheckDoubleSummon(bool managed, string executor)
     {
         var result = Play(managed, executor, 2500, false, OldSchool.AlexandriteDragon, OldSchool.Frostosaurus,
             OldSchool.DoubleSummon, OldSchool.Fissure, OldSchool.Fissure, OldSchool.SwordsOfRevealingLight);

@@ -88,11 +88,8 @@ public partial class SkyStrikerExecutor
             if (unicorn != null && bulb != null)
             {
                 List<ClientCard> comboMaterials = new List<ClientCard> { unicorn, bulb };
-                if (Util.GetBotAvailZonesFromExtraDeck(comboMaterials) != 0)
-                {
-                    AI.SelectMaterials(comboMaterials);
+                if (TrySelectLinkMaterials(comboMaterials))
                     return true;
-                }
             }
         }
 

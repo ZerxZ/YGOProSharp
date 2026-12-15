@@ -64,11 +64,8 @@ internal partial class OrcustExecutor
             if (next == null || selected.Contains(next)) continue;
             selected.Add(next);
             if (selected.Count < 2) continue;
-            if (Util.GetBotAvailZonesFromExtraDeck(selected) != 0)
-            {
-                AI.SelectMaterials(selected);
+            if (TrySelectLinkMaterials(selected))
                 return true;
-            }
             selected.Remove(next);
         }
         return false;

@@ -19,6 +19,12 @@ public sealed class WindBotRuntimeOptions
     public WindBotInfo DefaultBot { get; init; } = new WindBotInfo();
     public Random Random { get; init; }
 
+    /// <summary>启用 Lua 和 EraScript 卡组。关闭时清除本运行时的脚本卡组注册。</summary>
+    public bool EnableLuaDecks { get; init; } = true;
+
+    /// <summary>启用 Lua 台词。关闭时仅使用内置或自定义 JSON 台词。</summary>
+    public bool EnableLuaDialogs { get; init; } = true;
+
     /// <summary>
     /// 卡组和对话共用的 Lua 运行时。加载 .ers 卡组时还需实现 <see cref="IEraDeckCompiler"/>。
     /// </summary>

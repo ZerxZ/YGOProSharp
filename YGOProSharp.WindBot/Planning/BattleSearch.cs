@@ -20,11 +20,14 @@ internal readonly ref struct BattleSearch
                 return priority > previous;
             if (Defeated != other.Defeated)
                 return Defeated > other.Defeated;
-            return Total != other.Total ? Total > other.Total : Damage > other.Damage;
+            if (Total != other.Total)
+                return Total > other.Total;
+            return Damage != other.Damage ? Damage > other.Damage : Index < other.Index;
         }
     }
 
-    private readonly record struct Attacker(int Index, int Attack, bool Direct, int Targets);
+    internal readonly record struct Choice(int Index, int DirectIndex);
+    private readonly record struct Attacker(Choice Choice, int Attack, int Targets);
     private readonly ReadOnlySpan<Attacker> _attackers;
     private readonly ReadOnlySpan<int> _damage;
     private readonly int _defenderCount;
@@ -43,18 +46,18 @@ internal readonly ref struct BattleSearch
         _visited = visited;
     }
 
-    internal static Line Find(ReadOnlySpan<BotAction> actions, ReadOnlySpan<int> indices,
+    internal static Line Find(ReadOnlySpan<BotAction> actions, ReadOnlySpan<Choice> choices,
         ReadOnlySpan<BotMonster> defenders, int life)
     {
-        if (indices.IsEmpty)
+        if (choices.IsEmpty)
             return Line.Empty;
 
         // 同一对怪兽的战斗数值在本次快照中固定，未公开或无法击破的目标不进入掩码。
-        Span<Attacker> attackers = stackalloc Attacker[indices.Length];
-        Span<int> damage = stackalloc int[indices.Length * defenders.Length];
-        for (int a = 0; a < indices.Length; a++)
+        Span<Attacker> attackers = stackalloc Attacker[choices.Length];
+        Span<int> damage = stackalloc int[choices.Length * defenders.Length];
+        for (int a = 0; a < choices.Length; a++)
         {
-            ref readonly var action = ref actions[indices[a]];
+            ref readonly var action = ref actions[choices[a].Index];
             int attack = action.Attack.Value;
             int targets = 0;
             for (int d = 0; d < defenders.Length; d++)
@@ -64,11 +67,11 @@ internal readonly ref struct BattleSearch
                 damage[a * defenders.Length + d] = value;
                 targets |= 1 << d;
             }
-            attackers[a] = new(indices[a], attack, action.CanDirectAttack, targets);
+            attackers[a] = new(choices[a], attack, targets);
         }
 
         // 小场面直接用栈。大场面租用纯数值表，只读取本次已写入的项，最多 2^14 个状态。
-        int size = 1 << (indices.Length + defenders.Length);
+        int size = 1 << (choices.Length + defenders.Length);
         Span<uint> visited = stackalloc uint[(size + 31) / 32];
         visited.Clear();
         Line[] rented = null;
@@ -76,7 +79,7 @@ internal readonly ref struct BattleSearch
         try
         {
             var search = new BattleSearch(attackers, damage, defenders.Length, life, memo, visited);
-            return search.Solve((1 << indices.Length) - 1, (1 << defenders.Length) - 1);
+            return search.Solve((1 << choices.Length) - 1, (1 << defenders.Length) - 1);
         }
         finally
         {
@@ -103,10 +106,11 @@ internal readonly ref struct BattleSearch
             var attacker = _attackers[a];
             int rest = ready ^ (1 << a);
             // 清场后仅估算后续直攻。当前宣言仍须由引擎菜单授权。
-            if (attacker.Direct || remaining == 0 && _defenderCount != 0)
+            if (attacker.Choice.DirectIndex >= 0 || remaining == 0 && _defenderCount != 0)
             {
                 var tail = Solve(rest, remaining);
-                var line = new Line(attacker.Index, null, attacker.Attack, attacker.Attack + tail.Total, tail.Defeated);
+                int index = attacker.Choice.DirectIndex >= 0 ? attacker.Choice.DirectIndex : attacker.Choice.Index;
+                var line = new Line(index, null, attacker.Attack, attacker.Attack + tail.Total, tail.Defeated);
                 if (line.Beats(best, _life))
                     best = line;
             }
@@ -115,7 +119,7 @@ internal readonly ref struct BattleSearch
                 int d = BitOperations.TrailingZeroCount((uint)targets);
                 int damage = _damage[a * _defenderCount + d];
                 var tail = Solve(rest, remaining ^ (1 << d));
-                var line = new Line(attacker.Index, d, damage, damage + tail.Total, tail.Defeated + 1);
+                var line = new Line(attacker.Choice.Index, d, damage, damage + tail.Total, tail.Defeated + 1);
                 if (line.Beats(best, _life))
                     best = line;
             }

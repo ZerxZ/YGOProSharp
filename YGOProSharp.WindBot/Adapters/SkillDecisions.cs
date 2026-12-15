@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using YGOProSharp.Abstractions.Ocg.Enums;
 using YGOProSharp.Core;
+using MainAction = WindBot.Game.MainPhaseAction.MainAction;
 
 namespace WindBot.Game;
 
@@ -28,34 +29,28 @@ internal sealed class SkillDecisions
         var menu = new Menu<MainPhaseAction>(main.SummonableCards.Count + main.SpecialSummonableCards.Count
             + main.ReposableCards.Count + main.MonsterSetableCards.Count + main.SpellSetableCards.Count
             + main.ActivableCards.Count + 2);
-        for (int i = 0; i < main.SummonableCards.Count; i++)
-        {
-            var card = main.SummonableCards[i];
-            menu.Add(BotPerspective.Describe(card, BotActionKind.Summon), main.SummonAction(i), card);
-        }
-        for (int i = 0; i < main.SpecialSummonableCards.Count; i++)
-        {
-            var card = main.SpecialSummonableCards[i];
-            menu.Add(BotPerspective.Describe(card, BotActionKind.SpecialSummon), main.SpecialSummonAction(i), card);
-        }
-        Add(main.ReposableCards, BotActionKind.Reposition, MainPhaseAction.MainAction.Repos);
-        Add(main.MonsterSetableCards, BotActionKind.SetMonster, MainPhaseAction.MainAction.SetMonster);
-        Add(main.SpellSetableCards, BotActionKind.SetSpell, MainPhaseAction.MainAction.SetSpell);
-        for (int i = 0; i < main.ActivableCards.Count; i++)
-            menu.Add(BotPerspective.Describe(main.ActivableCards[i], BotActionKind.Activate, main.ActivableDescs[i]),
-                new(MainPhaseAction.MainAction.Activate, main.ActivationIndex(i)));
+        Add(BotActionKind.Summon, MainAction.Summon);
+        Add(BotActionKind.SpecialSummon, MainAction.SpSummon);
+        Add(BotActionKind.Reposition, MainAction.Repos);
+        Add(BotActionKind.SetMonster, MainAction.SetMonster);
+        Add(BotActionKind.SetSpell, MainAction.SetSpell);
+        Add(BotActionKind.Activate, MainAction.Activate);
         if (main.CanBattlePhase)
-            menu.Add(new(BotActionKind.BattlePhase), new(MainPhaseAction.MainAction.ToBattlePhase));
+            menu.Add(new(BotActionKind.BattlePhase), new(MainAction.ToBattlePhase));
         if (main.CanEndPhase)
-            menu.Add(new(BotActionKind.EndPhase), new(MainPhaseAction.MainAction.ToEndPhase));
+            menu.Add(new(BotActionKind.EndPhase), new(MainAction.ToEndPhase));
         Summons.Reset();
         Battles.Reset();
         return menu.Choose(_evaluator, _view.Observe(), EffectPlans.BeginIdle(), Summons, advice: advice);
 
-        void Add(IList<ClientCard> cards, BotActionKind kind, MainPhaseAction.MainAction command)
+        void Add(BotActionKind kind, MainAction command)
         {
-            foreach (var card in cards)
-                menu.Add(BotPerspective.Describe(card, kind), new(command, card.ActionIndex));
+            var cards = main.Candidates(command);
+            for (int i = 0; i < cards.Count; i++)
+            {
+                int? description = command == MainAction.Activate ? main.ActivableDescs[i] : null;
+                menu.Add(BotPerspective.Describe(cards[i], kind, description), main.Command(command, i), cards[i]);
+            }
         }
     }
 
@@ -65,15 +60,15 @@ internal sealed class SkillDecisions
         var menu = new Menu<BattlePhaseAction>(battle.ActivableCards.Count + battle.AttackableCards.Count + 2);
         for (int i = 0; i < battle.ActivableCards.Count; i++)
         {
-            int index = i < battle.ActivableIndexes.Count ? battle.ActivableIndexes[i] : i;
             menu.Add(BotPerspective.Describe(battle.ActivableCards[i], BotActionKind.Activate, battle.ActivableDescs[i]),
-                new(BattlePhaseAction.BattleAction.Activate, index));
+                battle.Activation(i));
         }
         for (int i = 0; i < battle.AttackableCards.Count; i++)
         {
             var card = battle.AttackableCards[i];
             if (!rejected.Contains(card))
-                menu.Add(BotPerspective.Describe(card, BotActionKind.Attack), new(BattlePhaseAction.BattleAction.Attack, i), card);
+                menu.Add(BotPerspective.Describe(card, BotActionKind.Attack, direct: battle.CanAttackDirectly(i)),
+                    battle.Attack(i), card);
         }
         if (battle.CanMainPhaseTwo)
             menu.Add(new(BotActionKind.MainPhaseTwo), new(BattlePhaseAction.BattleAction.ToMainPhaseTwo));

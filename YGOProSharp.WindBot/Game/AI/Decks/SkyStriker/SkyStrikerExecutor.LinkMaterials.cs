@@ -24,9 +24,9 @@ public partial class SkyStrikerExecutor
             .OrderBy(GetLinkMaterialValue)
             .ToList();
 
-        return Util.GetLinkMaterials(candidates, linkRating, minCount, maxCount)
+        return LinkMaterialSearch.Enumerate(candidates, linkRating, minCount, maxCount)
             .Where(group => !uniqueNames || group.Select(c => c.Id).Distinct().Count() == group.Count)
-            .Where(group => Util.GetBotAvailZonesFromExtraDeck(group) != 0)
+            .Where(group => Util.GetBotAvailZonesForLink(group) != 0)
             .MinBy(group => group.Sum(GetLinkMaterialValue));
     }
 

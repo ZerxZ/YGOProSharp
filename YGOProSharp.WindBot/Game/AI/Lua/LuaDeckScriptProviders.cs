@@ -12,6 +12,12 @@ namespace WindBot.Game.AI.Lua
             name.EndsWith(".lua", StringComparison.OrdinalIgnoreCase) ||
             name.EndsWith(".ers", StringComparison.OrdinalIgnoreCase);
 
+        internal static string LogicalName(string name)
+        {
+            string file = Path.GetFileName(name.Replace('\\', '/'));
+            return HasExtension(file) ? Path.GetFileNameWithoutExtension(file) : file;
+        }
+
         // 显式指定后缀时必须精确匹配。同目录有同名脚本时保留旧 Lua 的优先级。
         internal static IEnumerable<string> Candidates(string name)
         {
@@ -54,7 +60,8 @@ namespace WindBot.Game.AI.Lua
             ArgumentNullException.ThrowIfNull(source);
 
             string normalized = NormalizeKey(scriptName);
-            _scripts[normalized] = source;
+            lock (_scripts)
+                _scripts[normalized] = source;
             return this;
         }
 
@@ -63,7 +70,8 @@ namespace WindBot.Game.AI.Lua
             if (string.IsNullOrWhiteSpace(scriptName))
                 return false;
 
-            return DeckScriptNames.Candidates(scriptName.Trim().Replace('\\', '/')).Any(_scripts.Remove);
+            lock (_scripts)
+                return DeckScriptNames.Candidates(scriptName.Trim().Replace('\\', '/')).Any(_scripts.Remove);
         }
 
         public bool TryGetScriptSource(string scriptName, out string source, out string chunkName)
@@ -74,14 +82,15 @@ namespace WindBot.Game.AI.Lua
                 return false;
 
             string key = scriptName.Trim().Replace('\\', '/');
-            foreach (string candidate in DeckScriptNames.Candidates(key))
+            lock (_scripts)
             {
-                string path = _scripts.ContainsKey(candidate) ? candidate : Path.GetFileName(candidate);
-                if (!_scripts.TryGetValue(path, out string found))
-                    continue;
-                source = found;
-                chunkName = path;
-                return true;
+                foreach (string candidate in DeckScriptNames.Candidates(key))
+                {
+                    if (!_scripts.TryGetValue(candidate, out source))
+                        continue;
+                    chunkName = candidate;
+                    return true;
+                }
             }
             return false;
         }

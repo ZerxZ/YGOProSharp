@@ -59,9 +59,20 @@ internal sealed class BotRuntime
             }
         }
 
-        Decks.Init();
+        ConfigureDecks(options);
+        ConfigureDialogs(options);
+    }
 
-        if (options.LuaRuntime != null || options.LuaScriptProvider != null || options.PreferLuaDecks || options.ThrowOnLuaScriptError)
+    private void ConfigureDecks(WindBotRuntimeOptions options)
+    {
+        if (!options.EnableLuaDecks)
+        {
+            Decks.ResetLua();
+            return;
+        }
+
+        if (options.LuaRuntime != null || options.LuaScriptProvider != null ||
+            options.PreferLuaDecks || options.ThrowOnLuaScriptError)
         {
             Decks.ConfigureLua(
                 options.LuaRuntime,
@@ -70,10 +81,20 @@ internal sealed class BotRuntime
                 options.ThrowOnLuaScriptError);
         }
 
-        if (options.LuaDecks != null && options.LuaDecks.Count > 0)
+        if (options.LuaDecks is { Count: > 0 })
             Decks.RegisterLuaDecks(options.LuaDecks);
+    }
 
-        if (options.LuaRuntime != null || options.LuaDialogScriptProvider != null || options.PreferLuaDialogs || options.ThrowOnLuaScriptError)
+    private void ConfigureDialogs(WindBotRuntimeOptions options)
+    {
+        if (!options.EnableLuaDialogs)
+        {
+            Dialogs.ResetLua();
+            return;
+        }
+
+        if (options.LuaRuntime != null || options.LuaDialogScriptProvider != null ||
+            options.PreferLuaDialogs || options.ThrowOnLuaScriptError)
         {
             Dialogs.ConfigureLua(
                 options.LuaRuntime,
@@ -82,7 +103,7 @@ internal sealed class BotRuntime
                 options.ThrowOnLuaScriptError);
         }
 
-        if (options.LuaDialogs != null && options.LuaDialogs.Count > 0)
+        if (options.LuaDialogs is { Count: > 0 })
             Dialogs.RegisterLuaDialogs(options.LuaDialogs);
     }
 }

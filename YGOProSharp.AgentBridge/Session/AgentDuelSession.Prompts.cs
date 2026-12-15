@@ -347,36 +347,24 @@ public sealed partial class AgentDuelSession
 
     private void ParseSelectPositionLocked(BinaryReader packet, INamedCardRepository repo)
     {
-        packet.ReadByte();
-        int code = packet.ReadInt32();
-        int mask = packet.ReadByte();
-        string name = LookupCardName(repo, code);
-
-        List<AgentLegalActionChoice> choices = new();
-        List<(int PosVal, string Label)> options = new();
-        (CardPosition Pos, string Label)[] all =
-        [
-            (CardPosition.FaceUpAttack, "表侧攻击表示 (FaceUpAttack)"),
-            (CardPosition.FaceDownAttack, "里侧攻击表示 (FaceDownAttack)"),
-            (CardPosition.FaceUpDefence, "表侧守备表示 (FaceUpDefence)"),
-            (CardPosition.FaceDownDefence, "里侧守备表示 (FaceDownDefence)")
-        ];
-        foreach ((CardPosition pos, string label) in all)
+        if (!ClassicPositionPrompt.TryRead(packet, out var prompt))
         {
-            if ((mask & (int)pos) != 0)
-            {
-                choices.Add(new AgentLegalActionChoice(choices.Count, "position", $"{name} -> {label}", code, name));
-                options.Add(((int)pos, label));
-            }
-        }
-
-        if (options.Count == 1)
-        {
-            SendResponseInt32Locked(options[0].PosVal);
-            AddEventLocked($"[fast] 唯一表示形式自动选择：{name} -> {options[0].Label}");
+            RejectPromptLocked("表示形式询问不完整或没有合法选项。");
             return;
         }
 
+        string name = LookupCardName(repo, prompt.Code);
+        var positions = prompt.Choices();
+        if (positions.Count == 1)
+        {
+            ClearPromptLocked();
+            SendResponseInt32Locked((int)positions[0]);
+            AddEventLocked($"[fast] 唯一表示形式自动选择：{name} -> {Label(positions[0])}");
+            return;
+        }
+
+        var choices = positions.Select((pos, index) =>
+            new AgentLegalActionChoice(index, "position", $"{name} -> {Label(pos)}", prompt.Code, name)).ToList();
         SetPendingPromptLocked(
             "select_position",
             $"请选择「{name}」的表示形式",
@@ -387,11 +375,21 @@ public sealed partial class AgentDuelSession
             choices,
             (idx, _) =>
             {
-                if (idx is null || idx.Value < 0 || idx.Value >= options.Count)
-                    return (false, $"请选择 0 ~ {options.Count - 1}。");
-                SendResponseInt32Locked(options[idx.Value].PosVal);
-                return (true, $"{name}: {options[idx.Value].Label}");
+                if (idx is null || idx.Value < 0 || idx.Value >= positions.Count)
+                    return (false, $"请选择 0 ~ {positions.Count - 1}。");
+                var selected = positions[idx.Value];
+                SendResponseInt32Locked((int)selected);
+                return (true, $"{name}: {Label(selected)}");
             });
+
+        static string Label(CardPosition position) => position switch
+        {
+            CardPosition.FaceUpAttack => "表侧攻击表示 (FaceUpAttack)",
+            CardPosition.FaceDownAttack => "里侧攻击表示 (FaceDownAttack)",
+            CardPosition.FaceUpDefence => "表侧守备表示 (FaceUpDefence)",
+            CardPosition.FaceDownDefence => "里侧守备表示 (FaceDownDefence)",
+            _ => throw new ArgumentOutOfRangeException(nameof(position))
+        };
     }
 
     private void ParseSelectOptionLocked(BinaryReader packet, INamedCardRepository repo)
@@ -647,71 +645,62 @@ public sealed partial class AgentDuelSession
 
     private void ParseSelectPlaceLocked(BinaryReader packet, string promptType)
     {
-        int rawRequester = packet.ReadByte();
-        int rawCount = packet.ReadByte();
-        bool optionalCancel = rawCount == 0;
-        int count = Math.Max(1, rawCount);
-        uint selectableMask = ~packet.ReadUInt32();
-
-        List<AgentLegalActionChoice> choices = new();
-        List<(byte RawPlayer, byte Loc, byte Seq, bool IsCancel, string Label)> slots = new();
-
-        for (int zone = 0; zone < 32; zone++)
-        {
-            if ((selectableMask & (1u << zone)) == 0)
-                continue;
-            int seq = zone & 0xf;
-            if (seq == 7)
-                continue;
-
-            int sideOffset = zone >> 4;
-            byte rawPlayer = (byte)GetLocalPlayer(sideOffset);
-            byte loc = seq < 7 ? (byte)CardLocation.MonsterZone : (byte)CardLocation.SpellZone;
-            byte realSeq = (byte)(seq < 7 ? seq : seq - 8);
-            string zoneText = $"{(sideOffset == 0 ? "我方" : "对方")}.{(CardLocation)loc}[{realSeq}]";
-            choices.Add(new AgentLegalActionChoice(choices.Count, "zone", zoneText, Zone: zoneText));
-            slots.Add((rawPlayer, loc, realSeq, false, zoneText));
-        }
-
-        if (optionalCancel)
-        {
-            const string cancelText = "放弃选择区域 (Cancel)";
-            choices.Add(new AgentLegalActionChoice(choices.Count, "cancel", cancelText));
-            slots.Add(((byte)rawRequester, 0, 0xFF, true, cancelText));
-        }
-
         _selectHint = 0;
+        if (!ClassicPlacePrompt.TryRead(packet, out var prompt))
+        {
+            RejectPromptLocked("选格询问不完整或可用区域不足。");
+            return;
+        }
 
+        var choices = new List<AgentLegalActionChoice>();
+        var slots = new List<int>();
+        uint first = prompt.Pick();
+        var defaults = new List<int>(prompt.Required);
+        for (int bit = 0; bit < 32; bit++)
+        {
+            if ((prompt.Available & (1u << bit)) == 0)
+                continue;
+            var zone = prompt.GetZone(bit);
+            string side = zone.Controller == prompt.Player ? "我方" : "对方";
+            string text = $"{side}.{zone.Location}[{zone.Sequence}]";
+            if ((first & (1u << bit)) != 0)
+                defaults.Add(slots.Count);
+            choices.Add(new AgentLegalActionChoice(choices.Count, "zone", text, Zone: text));
+            slots.Add(bit);
+        }
+
+        if (prompt.Cancelable)
+            choices.Add(new AgentLegalActionChoice(choices.Count, "cancel", "放弃选择区域 (Cancel)"));
+
+        int count = prompt.Required;
         SetPendingPromptLocked(
             promptType,
-            optionalCancel ? $"请选择最多 {count} 个可用格子位置（可选取消）" : $"请选择 {count} 个可用格子位置",
-            canCancel: optionalCancel,
-            minSelect: optionalCancel ? 0 : count,
+            prompt.Cancelable ? $"请选择最多 {count} 个可用格子位置（可选取消）" : $"请选择 {count} 个可用格子位置",
+            canCancel: prompt.Cancelable,
+            minSelect: prompt.Count,
             maxSelect: count,
             supportsMulti: count > 1,
             choices,
             (idx, multi) =>
             {
                 List<int> picked = ResolveSelectedIndices(idx, multi);
-                if (optionalCancel && picked.Count == 1 && picked[0] >= 0 && picked[0] < slots.Count && slots[picked[0]].IsCancel)
+                if (prompt.Cancelable && picked.Count == 1 && picked[0] == slots.Count)
                 {
-                    SendResponseBytesLocked([(byte)rawRequester, 0, 0xFF]);
+                    SendResponseBytesLocked(prompt.EncodeResponse(0));
                     return (true, "放弃区域选择");
                 }
-                if (picked.Count != count || picked.Any(x => x < 0 || x >= slots.Count || slots[x].IsCancel) || picked.Distinct().Count() != picked.Count)
+                if (picked.Count != count || picked.Any(i => (uint)i >= slots.Count))
                     return (false, $"请选择恰好 {count} 个有效格子下标（0 ~ {slots.Count - 1}）。");
 
-                byte[] resp = new byte[count * 3];
+                Span<int> indices = stackalloc int[count];
                 for (int i = 0; i < count; i++)
-                {
-                    var s = slots[picked[i]];
-                    resp[i * 3] = s.RawPlayer;
-                    resp[i * 3 + 1] = s.Loc;
-                    resp[i * 3 + 2] = s.Seq;
-                }
-                SendResponseBytesLocked(resp);
-                return (true, $"选择区域：{string.Join(", ", picked.Select(i => slots[i].Label))}");
-            });
+                    indices[i] = slots[picked[i]];
+                if (!prompt.TryEncodeOrdered(indices, out var response))
+                    return (false, "格子不能重复，共享的额外怪兽区只能选择一侧。");
+                SendResponseBytesLocked(response);
+                return (true, $"选择区域：{string.Join(", ", picked.Select(i => choices[i].Label))}");
+            },
+            defaultIndices: defaults.ToArray());
     }
 
     private void ParseSelectCounterLocked(BinaryReader packet, INamedCardRepository repo)

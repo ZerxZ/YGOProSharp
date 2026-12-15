@@ -84,12 +84,12 @@ public sealed class LuaDialogBindingGenerator : IIncrementalGenerator
             string key = prop.Name.ToLowerInvariant();
             if (KnownMeta.TryGetValue(key, out var meta))
             {
-                builder.Add(new DialogEventModel(key, meta.PascalName, meta.HookConstName, meta.HookFuncName, meta.SnakeAlias));
+                builder.Add(new DialogEventModel(prop.Name, key, meta.PascalName, meta.HookConstName, meta.HookFuncName, meta.SnakeAlias));
             }
             else
             {
                 string pascal = char.ToUpperInvariant(prop.Name[0]) + prop.Name.Substring(1);
-                builder.Add(new DialogEventModel(key, pascal, "On" + pascal, "On" + pascal, key));
+                builder.Add(new DialogEventModel(prop.Name, key, pascal, "On" + pascal, "On" + pascal, key));
             }
         }
 
@@ -185,10 +185,24 @@ public sealed class LuaDialogBindingGenerator : IIncrementalGenerator
         sb.AppendLine("        }");
         sb.AppendLine("    }");
         sb.AppendLine("}");
+        // JSON 和 Lua 共用同一组事件键，新增台词字段时不再维护多套 switch。
+        sb.AppendLine("namespace WindBot.Game.AI");
+        sb.AppendLine("{");
+        sb.AppendLine("    internal sealed partial class DialogLines");
+        sb.AppendLine("    {");
+        sb.AppendLine("        private void ApplyJsonEvents(DialogsData data)");
+        sb.AppendLine("        {");
+        foreach (DialogEventModel ev in events)
+            sb.Append("            Set(Lua.LuaDialogHookNames.").Append(ev.PascalName)
+                .Append(", data.@").Append(ev.PropertyName).AppendLine(");");
+        sb.AppendLine("        }");
+        sb.AppendLine("    }");
+        sb.AppendLine("}");
         return sb.ToString();
     }
 
     private sealed record DialogEventModel(
+        string PropertyName,
         string RawKey,
         string PascalName,
         string HookConstName,

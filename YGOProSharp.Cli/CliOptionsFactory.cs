@@ -250,6 +250,8 @@ public static class CliOptionsFactory
             MaxQueuedChatMessages = configuration.GetInt("MaxQueuedChatMessages", 6),
             UsePreErrataEffects = configuration.GetBool("UsePreErrataEffects", false),
             ServerMode = configuration.GetBool("ServerMode", false),
+            EnableLuaDecks = enableLuaDecks,
+            EnableLuaDialogs = enableLuaDialogs,
             LuaRuntime = luaRuntime,
             LuaScriptProvider = luaScriptProvider,
             PreferLuaDecks = configuration.GetBool("PreferLuaDecks", false),
