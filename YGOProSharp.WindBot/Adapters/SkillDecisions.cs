@@ -77,12 +77,12 @@ internal sealed class SkillDecisions
         return menu.Choose(_evaluator, _view.Observe(), battles: Battles, advice: advice);
     }
 
-    internal int? SelectChain(ClassicChainPrompt prompt)
+    internal int? SelectChain(ClassicChainPrompt prompt, List<int> indices)
     {
         bool canPass = !prompt.Effects.Any(effect => effect.Forced);
-        var actions = new BotAction[prompt.Effects.Length + (canPass ? 1 : 0)];
-        for (int i = 0; i < prompt.Effects.Length; i++)
-            actions[i] = _view.Chain(prompt.Effects[i]);
+        var actions = new BotAction[indices.Count + (canPass ? 1 : 0)];
+        for (int i = 0; i < indices.Count; i++)
+            actions[i] = _view.Chain(prompt.Effects[indices[i]]);
         if (canPass)
             actions[^1] = new(BotActionKind.PassChain);
 
@@ -90,7 +90,9 @@ internal sealed class SkillDecisions
             _duel.CurrentChain.Count == 0 ? null : _duel.LastChainPlayer == 1);
         int? index = _evaluator.Decide(_view.Observe(chain: window), actions,
             trigger: Summons.TakeForChain(actions))?.ActionIndex;
-        return index == prompt.Effects.Length ? -1 : index;
+        if (index == null)
+            return null;
+        return index == indices.Count ? -1 : indices[index.Value];
     }
 
     internal bool? SelectTrigger(ClientCard card, int code, int description)

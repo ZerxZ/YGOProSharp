@@ -40,12 +40,17 @@ public partial class GameAI
     }
 
     public IList<ClientCard> OnSelectCard(IList<ClientCard> cards, int min, int max, int hint, bool cancelable)
+        => SelectCards(cards, min, max, hint, cancelable, EffectIntent.Targets(this, hint, cards.All(c => c.IsOnField())));
+
+    internal IList<ClientCard> SelectCards(IList<ClientCard> cards, int min, int max, int hint, bool cancelable,
+        FieldTargets targets)
     {
-        var targets = FieldTargets.For(this, hint);
         bool protect = ShouldProtectCards(hint);
         var selected = ChooseCards(cards, min, max, hint, cancelable);
         if (targets.Active)
-            return targets.Choose(cards, selected, min, cancelable);
+            return targets.Choose(cards, selected, min, cancelable,
+                optionalDestroy: min == 0 && max > 0 && hint == HintMsg.Destroy);
+        selected ??= cards.Count >= min ? cards.Take(min).ToList() : [];
         return protect ? TagCardSelection.Protect(cards, selected, min, cancelable, hint) : selected;
     }
 
@@ -83,11 +88,7 @@ public partial class GameAI
                 return materials;
         }
 
-        if (GetSelectedCards() is { } selector)
-            return selector.Select(cards, min, max);
-        if (min == 0 && max > 0 && hint == HintMsg.Destroy && cards.FirstOrDefault(c => c.Controller == 1) is { } enemy)
-            return [enemy];
-        return cards.Count >= min ? cards.Take(min).ToList() : [];
+        return GetSelectedCards()?.Select(cards, min, max);
 
         IList<ClientCard> Accept(IList<ClientCard> selection)
         {

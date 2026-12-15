@@ -11,6 +11,8 @@ internal sealed class PromptResponses
 
     // 首答可能恰好也是一个备选，所以多留一个位置。整数响应无需为每条命令分配数组。
     private readonly Response[] _choices = new Response[MaxRetries + 1];
+    // 发动可能来自卡组、战术、强制连锁或重试。以实际回包识别本次效果，直到入链确认。
+    private readonly Dictionary<int, int> _activations = [];
     private int _count;
     private int _next;
     private int _firstCard;
@@ -22,10 +24,15 @@ internal sealed class PromptResponses
 
     internal void Reset()
     {
+        _activations.Clear();
         Array.Clear(_choices, 0, _count);
         _count = _next = _firstCard = Retries = 0;
         _first = null;
     }
+
+    internal void RegisterActivation(int value, int code) => _activations[value] = code;
+
+    internal int ActivationCode(int value) => _activations.GetValueOrDefault(value);
 
     internal void Add(int value) => Add(new Response(value));
 
@@ -98,6 +105,10 @@ internal sealed class PromptResponses
 
     internal void AddIdle(ClassicIdleOptions options, ReadOnlySpan<ClassicIdleCard> cards, IEnumerable<MainPhaseAction> preferred = null)
     {
+        foreach (var card in cards)
+            if (card.Command == ClassicIdleCommand.Activate)
+                RegisterActivation(card.Response, card.Code);
+
         // 由原包登记，保留旧版各组首项的优先级，剩余位置再填同组的其他候选。
         if (options.CanEnd)
             Add((int)ClassicIdleCommand.EndPhase);
@@ -126,6 +137,9 @@ internal sealed class PromptResponses
 
     internal void AddBattle(ClassicBattlePrompt prompt, IEnumerable<int> preferred = null)
     {
+        for (int i = 0; i < prompt.Effects.Length; i++)
+            RegisterActivation(BattlePhaseAction.Encode(BattlePhaseAction.BattleAction.Activate, i), prompt.Effects[i].Code);
+
         if (prompt.CanMainPhaseTwo)
             Add((int)BattlePhaseAction.BattleAction.ToMainPhaseTwo);
         if (prompt.CanEnd)

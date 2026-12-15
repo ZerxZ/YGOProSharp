@@ -15,8 +15,19 @@ public partial class GameAI
             _skills?.BindAutomatic(side, code, location, slot, description);
     }
 
-    internal int? SelectChainWithSkills(ClassicChainPrompt prompt) =>
-        IsTag ? null : _skills?.SelectChain(prompt);
+    internal bool AvoidAction(ExecutorType type, ClientCard card, int description) =>
+        type == ExecutorType.Activate && ChainInterruptions.Redundant(this, card)
+        || IsTag && TagTeamPolicy.RisksField(Duel, type, card, description);
+
+    internal IEnumerable<int> SafeEffects(IList<ClientCard> cards, IList<int> descriptions)
+    {
+        for (int i = 0; i < cards.Count; i++)
+            if (!AvoidAction(ExecutorType.Activate, cards[i], descriptions[i]))
+                yield return i;
+    }
+
+    internal int? SelectChainWithSkills(ClassicChainPrompt prompt, List<int> indices) =>
+        IsTag ? null : _skills?.SelectChain(prompt, indices);
 
     public int OnSelectChain(IList<ClientCard> cards, IList<int> descs, IList<bool> forces, int timing = -1)
     {
@@ -24,16 +35,22 @@ public partial class GameAI
         int index = _rules.Chain(Executor, cards, descs, timing);
         if (index < 0)
             index = forces.IndexOf(true);
+        PendingEffectCode = index >= 0 ? cards[index]?.Id ?? 0 : 0;
         if (index >= 0)
             _dialogs.SendChaining(ResolveDialogCardName(cards[index]));
         return index;
     }
 
-    public bool OnSelectEffectYn(ClientCard card, int desc) => _rules.Effect(Executor, card, desc);
+    public bool OnSelectEffectYn(ClientCard card, int desc)
+    {
+        PendingEffectCode = 0;
+        return _rules.Effect(Executor, card, desc);
+    }
 
     public MainPhaseAction OnSelectIdleCmd(MainPhase main)
     {
         Duel.MainPhase = main;
+        PendingEffectCode = 0;
         _selectingPendulumSummon = false;
         var advice = Game.Advisor?.Capture(Game.InstanceId);
         CheckSurrender();
@@ -105,7 +122,7 @@ public partial class GameAI
             for (int i = 0; i < candidates.Count; i++)
             {
                 if (protect && action == MainAction.Activate &&
-                    TagTeamPolicy.RisksField(Duel, ExecutorType.Activate, candidates[i], main.ActivableDescs[i]))
+                    AvoidAction(ExecutorType.Activate, candidates[i], main.ActivableDescs[i]))
                     continue;
                 if (protect && action == MainAction.SetSpell &&
                     TagTeamPolicy.RisksField(Duel, ExecutorType.SpellSet, candidates[i], -1))
@@ -125,6 +142,7 @@ public partial class GameAI
     public BattlePhaseAction OnSelectBattleCmd(BattlePhase battle)
     {
         Duel.BattlePhase = battle;
+        PendingEffectCode = 0;
         _attacks.ClearPending();
         var advice = Game.Advisor?.Capture(Game.InstanceId);
         if (!IsTag && _skills?.Select(battle, _attacks.Rejected, advice) is { } choice)

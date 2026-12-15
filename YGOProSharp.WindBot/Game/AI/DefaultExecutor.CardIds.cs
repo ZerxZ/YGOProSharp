@@ -91,6 +91,7 @@ public abstract partial class DefaultExecutor
         public const int SantaClaws = 46565218;
 
         public const int CastelTheSkyblasterMusketeer = 82633039;
+        public const int KnightmareUnicorn = 38342335;
         public const int CrystalWingSynchroDragon = 50954680;
         public const int NumberS39UtopiaTheLightning = 56832966;
         public const int Number39Utopia = 84013237;

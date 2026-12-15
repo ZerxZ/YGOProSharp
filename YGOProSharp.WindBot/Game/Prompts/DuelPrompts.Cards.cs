@@ -16,9 +16,12 @@ internal sealed partial class DuelPrompts
         var window = new CardSelectionWindow(prompt, message);
         int hint = TakeHint();
         int[] safe = null;
-        var targets = window.Tribute ? default : FieldTargets.For(_ai, hint);
+        var targets = window.Tribute ? default : EffectIntent.Targets(_ai, hint,
+            prompt.Cards.All(c => c.Location is CardLocation.MonsterZone or CardLocation.SpellZone));
+        using var candidates = new SelectionCandidates(_duel);
+        var cards = targets.Active ? candidates.Resolve(prompt, tribute: false) : null;
         if (targets.Active)
-            RegisterTargetChoices(window, targets);
+            RegisterTargetChoices(window, targets, cards);
         else if (_ai.IsTag && (window.Tribute || _ai.ShouldProtectCards(hint)))
             safe = SafeIndices(prompt.Cards.Select(c => (c.Controller, c.Location, c.Sequence)), hint);
         window.RegisterChoices(_responses, safe);
@@ -45,21 +48,18 @@ internal sealed partial class DuelPrompts
         {
             if (targets.Active && !planned.IsEmpty)
             {
-                using var view = new SelectionCandidates(_duel);
-                var offered = view.Resolve(prompt, tribute: false);
-                var adjusted = targets.Choose(offered, planned.Select(i => offered[i]).ToList(), window.Min, window.CanStop);
-                if (SelectionCandidates.Indices(offered, adjusted) is { } mapped && window.Encode(mapped) is { } replacement)
+                var adjusted = targets.Choose(cards, planned.Select(i => cards[i]).ToList(), window.Min, window.CanStop);
+                if (SelectionCandidates.Indices(cards, adjusted) is { } mapped && window.Encode(mapped) is { } replacement)
                     response = replacement;
             }
             SendResponse(response);
             return;
         }
 
-        using var candidates = new SelectionCandidates(_duel);
-        var cards = candidates.Resolve(prompt, window.Tribute);
+        cards ??= candidates.Resolve(prompt, window.Tribute);
         var selected = window.Tribute
             ? _ai.OnSelectTribute(cards, window.Min, window.Max, hint, window.CanStop)
-            : _ai.OnSelectCard(cards, window.Min, window.Max, hint, window.CanStop);
+            : _ai.SelectCards(cards, window.Min, window.Max, hint, window.CanStop, targets);
         if (SelectionCandidates.Indices(cards, selected) is { } indices && window.Encode(indices) is { } answer)
             SendResponse(answer);
         else
@@ -67,18 +67,9 @@ internal sealed partial class DuelPrompts
     }
 
     // 回调抛错或重试时也应先用对方目标。映射只改变尝试顺序，回包仍用原始下标。
-    private void RegisterTargetChoices(CardSelectionWindow window, FieldTargets targets)
+    private void RegisterTargetChoices(CardSelectionWindow window, FieldTargets targets, ClientCard[] cards)
     {
-        var entries = window.Prompt.Cards;
-        int Rank(int i)
-        {
-            var c = entries[i];
-            int side = _duel.GetLocalPlayer(c.Controller);
-            return targets.Priority(side, _duel.GetCard(side, c.Location, c.Sequence));
-        }
-
-        int[] order = Enumerable.Range(0, entries.Length).OrderBy(Rank).ToArray();
-        int safe = order.TakeWhile(i => Rank(i) == 0).Count();
+        int[] order = targets.Order(cards, out int safe);
         int min = Math.Max(1, window.Min);
         if (safe >= min)
             _responses.AddCardGroups(safe, min, window.Max, order);

@@ -74,7 +74,7 @@ public abstract partial class DefaultExecutor
     private protected List<ClientCard> FindNegateTargets(List<ClientCard> pending, Func<ClientCard, bool> eligible)
     {
         bool Available(ClientCard card) => !pending.Contains(card) && eligible(card)
-            && (!AI.IsTag || !TagInterruptions.Covered(Duel, card));
+            && !ChainInterruptions.Covered(Duel, card);
 
         List<ClientCard> result = [];
         var first = Enemy.MonsterZone.FirstOrDefault(c => c?.Data != null && c.IsFaceup() && !c.IsDisabled()

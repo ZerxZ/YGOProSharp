@@ -9,7 +9,7 @@ internal readonly struct FieldTargets
 
     private readonly Duel _negation;
 
-    private FieldTargets(bool active, Duel negation = null)
+    internal FieldTargets(bool active, Duel negation = null)
     {
         Active = active;
         _negation = negation;
@@ -25,47 +25,58 @@ internal readonly struct FieldTargets
             _ => false
         };
 
-    internal static FieldTargets For(GameAI ai, int hint)
+    private int Rank(ClientCard card)
     {
-        if (ai.IsTag && hint == HintMsg.Disable)
-            return new(true, ai.Duel);
-        if (hint == HintMsg.Destroy)
-            return new(true);
-
-        // 通用取对象提示也可能是装备、强化或代价，不明用途时保留卡组决定。
-        if (hint is not (0 or HintMsg.Select or HintMsg.Target or HintMsg.Faceup or HintMsg.Facedown))
-            return default;
-        int code = ai.Duel.GetCurrentSolvingChainInfo()?.ActivateId ?? ai.PendingEffectCode;
-        if (ai.IsTag && TagInterruptions.TargetsMonster(code))
-            return new(true, ai.Duel);
-        return new(code is Id.MysticalSpaceTyphoon or Id.TwinTwisters or Id.GalaxyCyclone
-            or Id.RaigekiBreak or Id.RingOfDestruction or Id.DogmatikaPunishment
-            || ai.IsTag && code is Id.CosmicCyclone or Id.BookOfMoon);
-    }
-
-    internal int Priority(int controller, ClientCard card)
-    {
-        if (controller == 1)
-            return _negation != null && TagInterruptions.Covered(_negation, card) ? 1 : 0;
+        if (card.Controller == 1)
+            return _negation != null && ChainInterruptions.Covered(_negation, card) ? 1 : 0;
         return TagCardSelection.Protected(card) ? 3 : 2;
     }
 
-    internal IList<ClientCard> Choose(IList<ClientCard> cards, IList<ClientCard> selected, int min, bool cancelable)
+    // 仅为未指定的目标排优先级。匿名、里侧或已无效的卡不享受封锁卡加权。
+    private static (int Importance, int Attack) Threat(ClientCard card)
     {
-        if (selected.Count == 0 || selected.All(Preferred))
-            return selected;
+        if (card.Controller != 1 || !card.IsOnField() || !card.IsFaceup() || card.Id <= 0)
+            return default;
 
-        // 同一优先级保留卡组的目标顺序，替换时只从本次合法候选中取，绝不补选额外的己方卡。
-        var ordered = CardSelectionRules.Prefer(cards, selected);
-        var ranked = ordered.OrderBy(Rank).ToList();
-        int safe = ranked.TakeWhile(Preferred).Count();
+        bool monster = card.Location == CardLocation.MonsterZone;
+        int attack = monster ? Math.Max(0, card.Attack) : 0;
+        if (!card.IsDisabled() && card.IsFloodgate())
+            return (3, attack);
+        if (monster && card.IsMonsterShouldBeDisabledBeforeItUseEffect())
+            return (2, attack);
+        if (!monster && !card.IsDisabled() && card.HasType(CardType.Continuous | CardType.Field))
+            return (1, 0);
+        return (0, attack);
+    }
+
+    internal int[] Order(IList<ClientCard> cards, out int safe, IList<ClientCard> selected = null)
+    {
+        int Preference(int i) => selected?.IndexOf(cards[i]) is int index && index >= 0 ? index : int.MaxValue;
+        var policy = this;
+        var active = _negation == null ? null : ChainInterruptions.ActiveMonster(_negation);
+        var order = Enumerable.Range(0, cards.Count)
+            .OrderBy(i => policy.Rank(cards[i]))
+            .ThenBy(Preference)
+            .ThenByDescending(i => cards[i] == active)
+            .ThenByDescending(i => Threat(cards[i]))
+            .ToArray();
+        safe = order.TakeWhile(i => policy.Rank(cards[i]) == 0).Count();
+        return order;
+    }
+
+    internal IList<ClientCard> Choose(IList<ClientCard> cards, IList<ClientCard> selected, int min, bool cancelable,
+        bool optionalDestroy = false)
+    {
+        // null 表示卡组没给意见，空列表表示主动放弃。
+        if (selected != null && selected.All(Preferred))
+            return selected;
+        var order = Order(cards, out int safe, selected);
         if (safe < min && cancelable)
             return [];
-        int count = Math.Max(min, Math.Min(selected.Count, safe));
-        return ranked.Take(count).ToList();
+        int wanted = selected?.Count ?? (optionalDestroy ? 1 : 0);
+        int count = Math.Max(min, Math.Min(wanted, safe));
+        return order.Take(count).Select(i => cards[i]).ToList();
     }
 
     private bool Preferred(ClientCard card) => Rank(card) == 0;
-
-    private int Rank(ClientCard card) => Priority(card.Controller, card);
 }

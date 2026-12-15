@@ -93,7 +93,7 @@ AgentBridge 在允许洗手牌时追加 `shuffle_hand`，已有选项顺序保�
 
 双打由 [DuelEvents](../YGOProSharp.WindBot/Game/Events/DuelEvents.Movement.cs) 根据本地执牌状态和可见移动为卡片实例标记队友来源。该标记用于共享场区和共享墓地的资源选择，不恢复暗牌身份或牌堆顺序。[TagTeamPolicy](../YGOProSharp.WindBot/Game/AI/TagTeamPolicy.cs) 判断已知效果的影响范围，[TagCardSelection](../YGOProSharp.WindBot/Game/AI/TagCardSelection.cs) 在决策后检查目标和素材，选卡重试仍保留原始下标与合法性约束。参见[双打时保护队友的卡](../YGOProSharp.WindBot/README.md#双打时保护队友的卡)。
 
-[FieldTargets](../YGOProSharp.WindBot/Game/AI/FieldTargets.cs) 对明确的破坏询问和已识别的取对象效果统一排序。卡组规则、脚本、本地战术和重试沿用协议下标。[TagInterruptions](../YGOProSharp.WindBot/Game/AI/TagInterruptions.cs) 按连锁环的发动方、发动时卡号、取对象实体和无效记录排除重复响应。[PlacementPolicy](../YGOProSharp.WindBot/Game/AI/PlacementPolicy.cs) 向内核给出的可用格位应用双打偏好，最终由 `ClassicPlacePrompt` 校验数量与共享格镜像。
+[EffectIntent](../YGOProSharp.WindBot/Game/AI/EffectIntent.cs) 根据实际发出的发动指令、当前结算环、提示与候选区域区分代价和场上目标。[FieldTargets](../YGOProSharp.WindBot/Game/AI/FieldTargets.cs) 按控制方、卡组偏好和公开威胁排序，重试沿用协议下标。1v1 和双打共用 [ChainInterruptions](../YGOProSharp.WindBot/Game/AI/ChainInterruptions.cs)，按结算顺序、发动方、取对象实体和无效记录排除重复响应，保留强制选项。[PlacementPolicy](../YGOProSharp.WindBot/Game/AI/PlacementPolicy.cs) 向内核给出的可用格位应用双打偏好，最终由 `ClassicPlacePrompt` 校验数量与共享格镜像。
 
 [DeckRuleDispatcher](../YGOProSharp.WindBot/Game/AI/DeckRuleDispatcher.cs) 按执行器注册顺序匹配动作和原始卡号，匹配后才设置当前卡并调用发动前检查。每个客户端独立记录回合限次。主阶段、战斗阶段、连锁与效果确认共用该逻辑，回包仍采用原候选下标。OldSchool、Burn、Graydle 和 Evilswarm 将重复注册提取成[共享规则组](../YGOProSharp.WindBot/Game/AI/DefaultExecutor.RuleGroups.cs)。见[内置卡组回放](../YGOProSharp.Tests/WindBotDeckRuleTests.cs)。
 

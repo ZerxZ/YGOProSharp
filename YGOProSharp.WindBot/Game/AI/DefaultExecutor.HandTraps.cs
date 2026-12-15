@@ -2,12 +2,23 @@ namespace WindBot.Game.AI;
 
 public abstract partial class DefaultExecutor
 {
+    // 复用本回合已结算的锁鸟和指名者记录，避免自定义规则在确定无收益时仍丢手牌。
+    internal bool HandTrapBlocked(int code) => code switch
+    {
+        _CardId.MaxxC or _CardId.MulcharmyPurulia or _CardId.MulcharmyFuwalos or _CardId.MulcharmyNyalus
+            or _CardId.LockBird => !DefaultCheckWhetherBotCanDraw() || DefaultCheckWhetherCardIdIsNegated(code),
+        _CardId.AshBlossom or _CardId.GhostBelle or _CardId.GhostOgreAndSnowRabbit
+            or _CardId.EffectVeiler or _CardId.GhostMournerMoonlitChill or _CardId.InfiniteImpermanence
+            => DefaultCheckWhetherCardIdIsNegated(code),
+        _ => false
+    };
+
     /// <summary>
-    /// Always active in opponent's turn.
+    /// 对方回合仍能抽卡时才发动增殖的 G。
     /// </summary>
     protected bool DefaultMaxxC()
     {
-        if (DefaultCheckWhetherCardIsNegated(Card)) return false;
+        if (DefaultCheckWhetherCardIsNegated(Card) || !DefaultCheckWhetherBotCanDraw()) return false;
         return Duel.Player == 1;
     }
     /// <summary>
@@ -15,18 +26,17 @@ public abstract partial class DefaultExecutor
     /// </summary>
     protected bool DefaultAshBlossomAndJoyousSpring()
     {
-        if (DefaultCheckWhetherCardIsNegated(Card)) return false;
+        var last = Util.GetLastChainCard();
+        if (last == null || Duel.LastChainPlayer != 1 || DefaultCheckWhetherCardIsNegated(Card)) return false;
         int[] ignoreList = {
             _CardId.MacroCosmos,
             _CardId.UpstartGoblin,
             _CardId.CyberEmergency,
             _CardId.TheAgentOfCreationVenus
         };
-        if (Util.GetLastChainCard().IsCode(ignoreList))
+        if (last.IsCode(ignoreList))
             return false;
-        if (Util.GetLastChainCard().HasSetcode(_Setcode.Danger) && Util.GetLastChainCard().Location == CardLocation.Hand) // Danger! archtype hand effect
-            return false;
-        return Duel.LastChainPlayer == 1;
+        return !last.HasSetcode(_Setcode.Danger) || last.Location != CardLocation.Hand;
     }
     /// <summary>
     /// Always activate unless the activating card is disabled
@@ -126,21 +136,19 @@ public abstract partial class DefaultExecutor
     /// </summary>
     protected ClientCard DefaultGetDisableMonsterTarget()
     {
-        bool Available(ClientCard card) => !AI.IsTag || !TagInterruptions.Covered(Duel, card);
+        bool Available(ClientCard card) => !ChainInterruptions.Covered(Duel, card);
+
+        // 先处理正在发动的效果，再考虑提前无效尚未发动的怪兽。
+        var last = Duel.CurrentChainInfo.Count == 0 ? Util.GetLastChainCard() : ChainInterruptions.ActiveMonster(Duel);
+        if (last is { Controller: 1, Location: CardLocation.MonsterZone } && last.IsFaceup() && Available(last)
+            && !last.IsShouldNotBeTarget() && !last.IsShouldNotBeSpellTrapTarget())
+            return last;
 
         if (Duel.Player == 1)
         {
             ClientCard target = Enemy.MonsterZone.Where(Available).GetShouldBeDisabledBeforeItUseEffectMonster();
             if (target != null)
                 return target;
-        }
-
-        ClientCard LastChainCard = Util.GetLastChainCard();
-
-        if (LastChainCard != null && LastChainCard.Controller == 1 && LastChainCard.Location == CardLocation.MonsterZone && Available(LastChainCard) &&
-            !LastChainCard.IsDisabled() && !LastChainCard.IsShouldNotBeTarget() && !LastChainCard.IsShouldNotBeSpellTrapTarget())
-        {
-            return LastChainCard;
         }
 
         if (Bot.BattlingMonster != null && Enemy.BattlingMonster != null)

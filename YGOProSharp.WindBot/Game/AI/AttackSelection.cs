@@ -67,7 +67,7 @@ internal sealed class AttackSelection
         if (battle.ActivableCards.Count > 0)
         {
             int index = ai.IsTag
-                ? TagTeamPolicy.SafeEffects(ai.Duel, battle.ActivableCards, battle.ActivableDescs).FirstOrDefault()
+                ? ai.SafeEffects(battle.ActivableCards, battle.ActivableDescs).FirstOrDefault()
                 : 0;
             return battle.Activation(index);
         }

@@ -38,7 +38,7 @@ internal sealed partial class DuelPrompts
         }
         var battle = BattlePhase.FromPrompt(_actionCards, prompt);
 
-        _responses.AddBattle(prompt, _ai.IsTag ? TagTeamPolicy.SafeEffects(_duel, battle.ActivableCards, battle.ActivableDescs) : null);
+        _responses.AddBattle(prompt, _ai.IsTag ? _ai.SafeEffects(battle.ActivableCards, battle.ActivableDescs) : null);
         BattlePhaseAction chosen = _ai.OnSelectBattleCmd(battle);
         int value = chosen?.ToValue() ?? -1;
         if (chosen == null || !prompt.Allows(value))
@@ -66,6 +66,7 @@ internal sealed partial class DuelPrompts
         var forces = new List<bool>(count);
         foreach (var effect in prompt.Effects)
         {
+            _responses.RegisterActivation(cards.Count, effect.Code);
             cards.Add(_actionCards.Resolve(effect.Code, effect.Controller, effect.Location,
                 effect.Sequence, effect.SubSequence));
             descs.Add(effect.Description == 221 ? 0 : effect.Description);
@@ -74,9 +75,15 @@ internal sealed partial class DuelPrompts
 
         int firstForced = forces.IndexOf(true);
         _responses.Add(firstForced);
-        if (_ai.IsTag)
-            foreach (int i in TagTeamPolicy.SafeEffects(_duel, cards, descs).Take(PromptResponses.MaxRetries + 1))
-                _responses.Add(i);
+        // 强制项永远可选。战术和重试先尝试有意义的响应，保留原包下标。
+        var choices = new List<int>(count);
+        for (int i = 0; i < count; i++)
+        {
+            if (!forces[i] && _ai.AvoidAction(ExecutorType.Activate, cards[i], descs[i]))
+                continue;
+            choices.Add(i);
+            _responses.Add(i);
+        }
         _responses.AddIndices(count);
         if (count == 0 || count == 1 && firstForced == 0)
         {
@@ -84,7 +91,7 @@ internal sealed partial class DuelPrompts
             return;
         }
 
-        int selected = _ai.SelectChainWithSkills(prompt)
+        int selected = _ai.SelectChainWithSkills(prompt, choices)
             ?? _ai.OnSelectChain(cards, descs, forces, prompt.Hint1 | prompt.Hint2);
         SendResponseInt(selected >= 0 && selected < count ? selected : firstForced);
     }
@@ -100,6 +107,7 @@ internal sealed partial class DuelPrompts
         int subSequence = packet.ReadByte();
         int desc = packet.ReadInt32();
 
+        _responses.RegisterActivation(1, cardId);
         _responses.Add(0);
         _responses.Add(1);
 
@@ -109,7 +117,7 @@ internal sealed partial class DuelPrompts
             desc = -1;
 
         var card = _actionCards.Resolve(cardId, controller, loc, seq, subSequence, allowMissing: false);
-        if (card == null)
+        if (card == null || _ai.AvoidAction(ExecutorType.Activate, card, desc))
         {
             SendResponseInt(0);
             return;

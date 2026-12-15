@@ -137,11 +137,15 @@ public sealed partial class WindBotFieldTests
 
         VerifyDestructionTargets();
         VerifyDestructionOverrides();
+        VerifyEffectIntent();
+        VerifyThreatPriority();
         VerifySafeWipes();
         VerifyTagTargets();
         VerifyTagMaterials();
         VerifyTagActivations();
-        VerifyTagInterruptions();
+        VerifyInterruptions(tag: true);
+        VerifyInterruptions(tag: false);
+        VerifyHandTrapWindows();
         VerifyTagPlacement();
     }
 }

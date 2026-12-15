@@ -143,6 +143,8 @@ internal sealed partial class DuelPrompts(GameAI ai, INamedCardRepository reposi
 
     private void SendResponse(PromptResponses.Response response)
     {
+        if (IsActionPrompt)
+            _ai.PendingEffectCode = _responses.ActivationCode(response.Value);
         // 完成或取消后不把素材提示带进下一次询问。若 RETRY 改为加选或撤回，恢复原提示。
         if (_lastPromptMessage == GameMessage.SelectUnselect)
             SelectionHint = response.Payload == null && response.Value == -1 ? 0 : _stepHint;
@@ -158,11 +160,13 @@ internal sealed partial class DuelPrompts(GameAI ai, INamedCardRepository reposi
         _connection.Send(reply);
     }
 
+    private bool IsActionPrompt => _lastPromptMessage is GameMessage.SelectIdleCmd or GameMessage.SelectBattleCmd
+        or GameMessage.SelectChain or GameMessage.SelectEffectYn;
+
     private bool TrySendNextFallbackResponse()
     {
         // 换动作时原规则的后续预选已经失效。只重选当前一组卡时仍属同一动作。
-        if (_lastPromptMessage is GameMessage.SelectIdleCmd or GameMessage.SelectBattleCmd
-            or GameMessage.SelectChain or GameMessage.SelectEffectYn)
+        if (IsActionPrompt)
             _ai.ClearCommandSelections();
 
         if (!_responses.TryTake(out var response))

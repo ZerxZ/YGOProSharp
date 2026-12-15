@@ -158,11 +158,30 @@ public sealed partial class WindBotFieldTests
         ai.Executor.AddExecutor(ExecutorType.Activate, typhoon, () => true);
         var removal = new ClientCard(typhoon, CardLocation.Hand, 0);
         Assert.False(ai.OnSelectEffectYn(removal, 0));
+        const int raigekiBreak = 4178474;
+        var discardTrap = new ClientCard(raigekiBreak, CardLocation.SpellZone, 0);
+        ai.Executor.AddExecutor(ExecutorType.Activate, raigekiBreak, () => true);
+        Assert.False(ai.OnSelectEffectYn(discardTrap, 0));
+        Assert.Equal(0, ai.OnSelectChain([discardTrap], [0], [true]));
         Put(match, Target, 1, 0, Spell);
+        Assert.True(ai.OnSelectEffectYn(discardTrap, 0));
         Assert.True(ai.OnSelectEffectYn(removal, 0));
         Hint(match, HintMsg.Target);
         Assert.Equal([1, 1], match.Ask([(byte)GameMessage.SelectCard, 0, 0, 1, 1, 2,
             .. Code(Source), 0, Spell, 5, Up, .. Code(Target), 1, Spell, 0, Up]));
+
+        // 银河旋风从手牌只能破坏盖卡，从墓地则只能破坏表侧卡。不能仅凭对方有后场就发动。
+        const int galaxy = 5133471;
+        ai.Executor.AddExecutor(ExecutorType.Activate, galaxy, () => true);
+        match.Feed([(byte)GameMessage.Move, .. Code(Source), 0, 0, 0, 0,
+            0, Spell, 2, (byte)CardPosition.FaceDownDefence, .. Code(0)]);
+        var cyclone = new ClientCard(galaxy, CardLocation.Hand, 0);
+        var grave = new ClientCard(galaxy, CardLocation.Grave, 0);
+        Assert.False(ai.OnSelectEffectYn(cyclone, 0));
+        Assert.True(ai.OnSelectEffectYn(grave, 0));
+        match.Feed([(byte)GameMessage.PosChange, .. Code(Target), 1, Spell, 0, Up, (byte)CardPosition.FaceDownDefence]);
+        Assert.True(ai.OnSelectEffectYn(cyclone, 0));
+        Assert.False(ai.OnSelectEffectYn(grave, 0));
 
         using var single = new WindBotTestMatch(null);
         Put(single, Source, 0, 0);

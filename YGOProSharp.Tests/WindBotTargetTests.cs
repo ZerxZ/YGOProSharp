@@ -123,4 +123,106 @@ public sealed partial class WindBotFieldTests
             Assert.Equal([1, 0], match.Ask([(byte)GameMessage.SelectCard, 0, 0, 1, 1, 1, .. prompt[6..14]]));
         }
     }
+
+    private static void VerifyThreatPriority()
+    {
+        const int drain = 82732705;
+        using var match = new WindBotTestMatch(null, tag: true, seat: 0);
+        Put(match, Source, 1, 0);
+        Put(match, Target, 1, 1);
+        Put(match, drain, 1, 0, Spell);
+        Put(match, Other, 0, 0);
+        match.Feed([(byte)GameMessage.UpdateCard, 1, Monster, 1, .. Code(12), .. Code((int)Query.Attack), .. Code(3000)]);
+        byte[] Pick(byte count = 1, byte position = Up)
+        {
+            Hint(match, HintMsg.Destroy);
+            return match.Ask([(byte)GameMessage.SelectCard, 0, 0, count, count, 4,
+                .. Code(Source), 1, Monster, 0, Up, .. Code(Target), 1, Monster, 1, Up,
+                .. Code(drain), 1, Spell, 0, position, .. Code(Other), 0, Monster, 0, Up]);
+        }
+
+        Assert.Equal([1, 2], Pick());
+        Assert.Equal([1, 1], match.Ask([(byte)GameMessage.Retry]));
+        Assert.Equal([2, 2, 1], Pick(2));
+        // 明确的卡组选择优先。只替换会误伤的那部分。
+        match.Legacy.AI.SelectCard(new[] { Source, Other });
+        Assert.Equal([2, 0, 2], Pick(2));
+        match.Legacy.AI.SelectCard(Source);
+        Assert.Equal([1, 0], Pick());
+        // 盖卡即使带着旧卡号，也不能按表侧封锁卡排序。已被无效的封锁同样降级。
+        Assert.Equal([1, 1], Pick(position: (byte)CardPosition.FaceDownDefence));
+        match.Feed([(byte)GameMessage.UpdateCard, 1, Spell, 0, .. Code(12), .. Code((int)Query.Status), .. Code(1)]);
+        Assert.Equal([1, 1], Pick());
+    }
+
+    private static void VerifyEffectIntent()
+    {
+        const int twins = 43898403, cosmic = 8267140, escape = 94192409, unicorn = 38342335;
+        foreach (bool tag in new[] { false, true })
+        {
+            using var match = new WindBotTestMatch(null, tag: tag, seat: 0);
+            Put(match, Source, 0, 1, Spell);
+            Put(match, Target, 1, 1, Spell);
+            Put(match, Source, 0, 1);
+            Put(match, Target, 1, 1);
+            var ai = match.Legacy.AI;
+            foreach (int id in new[] { Other, twins, cosmic, escape, unicorn })
+                ai.Executor.AddExecutor(ExecutorType.Activate, id, () => true);
+
+            void Begin(int id) => Assert.True(ai.OnSelectEffectYn(new WindBot.Game.ClientCard(id, CardLocation.Hand, 0), 0));
+            byte[] Pick(int hint, byte zone)
+            {
+                if (hint != 0)
+                    Hint(match, hint);
+                return match.Ask([(byte)GameMessage.SelectCard, 0, 0, 1, 1, 2,
+                    .. Code(Source), 0, zone, 1, Up, .. Code(Target), 1, zone, 1, Up]);
+            }
+
+            // 通用提示也可能是可取消的手牌代价。代价与后续破坏分别消费一次预选。
+            Begin(twins);
+            ai.SelectCard(Target);
+            ai.SelectNextCard(Source);
+            byte hand = (byte)CardLocation.Hand;
+            Assert.Equal([1, 1], match.Ask([(byte)GameMessage.SelectCard, 0, 1, 1, 1, 2,
+                .. Code(Source), 0, hand, 0, 0, .. Code(Target), 0, hand, 1, 0]));
+            Assert.Equal([1, 1], Pick(HintMsg.Target, Spell));
+            Assert.False(ai.HaveSelectedCards());
+
+            Begin(cosmic);
+            Assert.Equal([1, 1], Pick(HintMsg.Remove, Spell));
+            Begin(escape);
+            Assert.Equal([1, 1], Pick(HintMsg.ReturnToHand, Monster));
+            Begin(unicorn);
+            Assert.Equal([1, 1], Pick(HintMsg.ToDeck, Monster));
+            Assert.Equal([1, 0], Pick(HintMsg.Equip, Monster));
+            Begin(Other);
+            Assert.Equal([1, 0], Pick(HintMsg.ReturnToHand, Monster));
+            Assert.Equal([1, 0], Pick(HintMsg.Target, Spell));
+
+            // 强制连锁跳过卡组规则。重试换到另一张卡时也应跟随实际发出的指令。
+            byte[] forced = [(byte)GameMessage.SelectChain, 0, 1, 0, .. Code(0), .. Code(0),
+                0, 1, .. Code(escape), 0, Spell, 0, 0, .. Code(0)];
+            Assert.Equal(Code(0), match.Ask(forced));
+            Assert.Equal([1, 1], Pick(HintMsg.ReturnToHand, Monster));
+            match.Feed([(byte)GameMessage.Draw, 0, 2, .. Code(Other), .. Code(cosmic)]);
+            Assert.Equal(Code((int)ClassicIdleCommand.Activate), match.Ask([(byte)GameMessage.SelectIdleCmd,
+                0, 0, 0, 0, 0, 0, 2, .. Code(Other), 0, hand, 0, .. Code(0),
+                .. Code(cosmic), 0, hand, 1, .. Code(0), 0, 0, 0]));
+            Assert.Equal(Code((int)ClassicIdleCommand.Activate | 1 << 16), match.Ask([(byte)GameMessage.Retry]));
+            Assert.Equal([1, 1], Pick(HintMsg.Remove, Spell));
+            match.Feed([(byte)GameMessage.ChainEnd]);
+            Assert.Equal([1, 0], Pick(HintMsg.Remove, Spell));
+
+            // 结算时只采用当前有效的本方连锁环，不能沿用上一环或对方的卡号。
+            Activate(match, cosmic, 0, 1);
+            Activate(match, cosmic, 1, 2);
+            match.Feed([(byte)GameMessage.ChainSolving, 2]);
+            Assert.Equal([1, 0], Pick(HintMsg.Target, Spell));
+            match.Feed([(byte)GameMessage.ChainSolved, 2]);
+            match.Feed([(byte)GameMessage.ChainSolving, 1]);
+            Assert.Equal([1, 1], Pick(HintMsg.Target, Spell));
+            match.Feed([(byte)GameMessage.ChainNegated, 1]);
+            Assert.Equal([1, 0], Pick(HintMsg.Target, Spell));
+        }
+    }
 }

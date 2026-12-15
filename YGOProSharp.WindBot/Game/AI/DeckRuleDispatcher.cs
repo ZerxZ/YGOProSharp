@@ -160,7 +160,7 @@ internal sealed class DeckRuleDispatcher
         if (card == null || (rule.CardId != -1 && !card.IsOriginalCode(rule.CardId)))
             return false;
 
-        if (executor.AI.IsTag && TagTeamPolicy.RisksField(executor.Duel, rule.Type, card, desc))
+        if (executor.AI.AvoidAction(rule.Type, card, desc))
             return false;
 
         bool activate = rule.Type == ExecutorType.Activate && card.Id != 0;

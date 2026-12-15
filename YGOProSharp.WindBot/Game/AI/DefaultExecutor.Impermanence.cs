@@ -36,9 +36,9 @@ public abstract partial class DefaultExecutor
             || Duel.Player == 0 && opposite.IsFaceup() && opposite.IsFloodgate() && !opposite.IsDisabled();
     }
 
-    private static bool CanImpermanenceTarget(ClientCard monster) =>
+    private bool CanImpermanenceTarget(ClientCard monster) =>
         monster is { Controller: 1, Location: CardLocation.MonsterZone }
-        && monster.IsFaceup() && !monster.IsDisabled()
+        && monster.IsFaceup() && !ChainInterruptions.Covered(Duel, monster)
         && !monster.IsShouldNotBeTarget() && !monster.IsShouldNotBeSpellTrapTarget();
 
     private protected bool TryCounterWithImpermanence(Func<bool> skipNegation = null,
