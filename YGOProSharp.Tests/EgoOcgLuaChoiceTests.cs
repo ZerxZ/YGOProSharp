@@ -86,6 +86,81 @@ public sealed class EgoOcgLuaChoiceTests
         Finished(duel);
     }
 
+    [Fact]
+    public void DestructionSkipsImmuneCardsAndReportsOnlyActuallyDestroyedCards()
+    {
+        using var duel = Setup("""
+            local protected=Duel.GetFieldCard(tp,LOCATION_MZONE,1)
+            local vulnerable=Duel.GetFieldCard(tp,LOCATION_MZONE,2)
+            local immune=Effect.CreateEffect(protected)
+            immune:SetType(EFFECT_TYPE_SINGLE)
+            immune:SetCode(EFFECT_IMMUNE_EFFECT)
+            immune:SetValue(function(_,source) return source==e end)
+            protected:RegisterEffect(immune)
+            local both=Group.FromCards(protected,vulnerable)
+            assert(Duel.Destroy(both,REASON_EFFECT)==1)
+            local moved=Duel.GetOperatedGroup()
+            assert(#moved==1 and moved:IsContains(vulnerable))
+            assert(Duel.Destroy(protected,REASON_EFFECT)==0)
+            assert(#Duel.GetOperatedGroup()==0)
+            assert(Duel.Destroy(protected,REASON_COST)==1)
+            """);
+        var protectedCard = duel.AddCard(155, 0, 0, CardLocation.MonsterZone, 1, CardPosition.FaceUpAttack);
+        var vulnerable = duel.AddCard(156, 0, 0, CardLocation.MonsterZone, 2, CardPosition.FaceUpAttack);
+        Activate<EgoIdlePrompt>(duel);
+        Assert.Equal(7777, duel.Players[0].LifePoints);
+        Assert.Equal(CardLocation.Grave, protectedCard.Location);
+        Assert.Equal(CardLocation.Grave, vulnerable.Location);
+    }
+
+    [Fact]
+    public void IgnoreImmuneStillAllowsDestruction()
+    {
+        using var duel = Setup("""
+            local target=Duel.GetFieldCard(tp,LOCATION_MZONE,1)
+            local immune=Effect.CreateEffect(target)
+            immune:SetType(EFFECT_TYPE_SINGLE)
+            immune:SetCode(EFFECT_IMMUNE_EFFECT)
+            immune:SetValue(1)
+            target:RegisterEffect(immune)
+            assert(target:IsImmuneToEffect(e))
+            e:SetProperty(EFFECT_FLAG_IGNORE_IMMUNE)
+            assert(Duel.Destroy(target,REASON_EFFECT)==1)
+            """);
+        var protectedCard = duel.AddCard(155, 0, 0, CardLocation.MonsterZone, 1, CardPosition.FaceUpAttack);
+        Activate<EgoIdlePrompt>(duel);
+        Assert.Equal(7777, duel.Players[0].LifePoints);
+        Assert.Equal(CardLocation.Grave, protectedCard.Location);
+    }
+
+    [Fact]
+    public void XyzCheckAndPromptUseTheSameSuppliedGroupAndRestrictions()
+    {
+        using var duel = Setup("""
+            local xyz=e:GetHandler()
+            local g=Duel.GetFieldGroup(tp,LOCATION_HAND,0)
+            local blocked=g:Filter(Card.IsCode,nil,157):GetFirst()
+            local lock=Effect.CreateEffect(blocked)
+            lock:SetType(EFFECT_TYPE_SINGLE)
+            lock:SetCode(EFFECT_CANNOT_BE_XYZ_MATERIAL)
+            lock:SetValue(function(e,sc) return sc==xyz end)
+            blocked:RegisterEffect(lock)
+            assert(not blocked:IsCanBeXyzMaterial(xyz))
+            local f=function(c) return not c:IsCode(158) end
+            assert(Duel.CheckXyzMaterial(xyz,f,4,2,2,g))
+            assert(not Duel.CheckXyzMaterial(xyz,f,4,3,3,g))
+            local picked=Duel.SelectXyzMaterial(tp,xyz,f,4,2,2,g)
+            assert(#picked==2 and picked:FilterCount(Card.IsCode,nil,155,156)==2)
+            """, EgoApiProfile.Classic);
+        for (uint id = 155; id <= 158; id++)
+            duel.AddCard(id, 0, 0, CardLocation.Hand);
+        duel.AddCard(159, 0, 0, CardLocation.MonsterZone, 1, CardPosition.FaceUpAttack);
+        var prompt = Activate<EgoCardSelectPrompt>(duel);
+        Assert.Equal([155U, 156U], prompt.Candidates.Select(c => c.Data.Code).Order());
+        duel.SetResponse(new byte[] { 2, 0, 1 });
+        Finished(duel);
+    }
+
     private static EgoCard Scale(EgoDuel duel, int slot, uint value)
     {
         var card = duel.AddCard((uint)(2250 + slot), 0, 0, CardLocation.SpellZone, slot, CardPosition.FaceUpAttack);

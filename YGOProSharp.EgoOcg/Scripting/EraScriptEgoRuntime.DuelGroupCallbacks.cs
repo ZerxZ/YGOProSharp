@@ -117,7 +117,7 @@ public sealed partial class EraScriptEgoRuntime
 
     private void InstallDuelAndGroupCallbacks()
     {
-        if (_duel is null)
+        if (_duel is null || _bridge is null)
             return;
 
         // ==================== Duel 过滤、多返回与协程挂起原语 ====================
@@ -437,30 +437,24 @@ public sealed partial class EraScriptEgoRuntime
             {
                 if (ctx.Get(0) is not EgoCard xyzc)
                     return HostReturn.Single(false);
-                uint lv = ctx.GetUInt32(2, xyzc.GetRank());
-                int minc = Math.Max(1, ctx.GetInt32(3, 2));
-                List<EgoCard> pool = ctx.Get(5) is EgoGroup og
-                    ? [.. og]
-                    : [.. _duel.Players[xyzc.Controller].EnumerateMonsters().Where(static m => m.IsFaceUp && !m.IsType(CardType.Token) && !m.HasActiveEffect(EgoEffectCode.CannotBeXyzMaterial))];
-                int matched = pool.Count(m => m.GetXyzLevel(xyzc, lv) != 0 && EvalFilter(ctx.Get(1), m, []));
-                return HostReturn.Single(matched >= minc);
+                return HostReturn.Single(_bridge.DuelCheckXyzMaterial(xyzc, ctx.Get(1), ctx.GetUInt32(2),
+                    ctx.GetInt32(3, 2), ctx.GetInt32(4, 99), ctx.Get(5) as EgoGroup));
             });
-
 
             duelTbl["SelectXyzMaterial"] = CreateLuaCallback(ctx =>
             {
                 int player = ctx.GetInt32(0);
                 if (ctx.Get(1) is not EgoCard xyzc)
                     return HostReturn.Single(new EgoGroup());
-                uint lv = ctx.GetUInt32(3, xyzc.GetRank());
-                int minc = Math.Max(1, ctx.GetInt32(4, 2));
-                int maxc = Math.Max(minc, ctx.GetInt32(5, minc));
-                List<EgoCard> pool = [.. _duel.Players[player].EnumerateMonsters().Where(m => m.IsFaceUp && !m.IsType(CardType.Token) && !m.HasActiveEffect(EgoEffectCode.CannotBeXyzMaterial) && m.GetXyzLevel(xyzc, lv) != 0 && EvalFilter(ctx.Get(2), m, []))];
+                int minc = ctx.GetInt32(4, 2);
+                int maxc = ctx.GetInt32(5, minc);
+                var pool = _bridge.XyzMaterialCandidates(player, xyzc, ctx.Get(2), ctx.GetUInt32(3),
+                    minc, maxc, ctx.Get(6) as EgoGroup);
+                if (pool.Count == 0) return HostReturn.Single(new EgoGroup());
                 return ScheduleOrRunImmediate(ctx.IsYieldable, async ct =>
                 {
-                    if (pool.Count > 0)
-                        _duel.Hint((byte)EgoScriptHint.SelectMsg, player, (ulong)EgoSelectHint.XMaterial);
-                    IReadOnlyList<EgoCard> chosen = await _duel.SelectCardsAsync(player, pool, minc, maxc, cancelable: true, null, ct);
+                    _duel.Hint((byte)EgoScriptHint.SelectMsg, player, (ulong)EgoSelectHint.XMaterial);
+                    var chosen = await _duel.SelectCardsAsync(player, pool, minc, Math.Min(maxc, pool.Count), cancelable: true, null, ct);
                     return HostReturn.Single(new EgoGroup(chosen));
                 });
             });

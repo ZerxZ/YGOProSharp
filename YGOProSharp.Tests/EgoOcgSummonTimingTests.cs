@@ -48,6 +48,103 @@ public sealed class EgoOcgSummonTimingTests
         Assert.Empty(duel.CurrentChain);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FirstTurnWithoutDrawStillOffersQuickEffectsBeforeMainPhase(bool emptyChains)
+    {
+        using var duel = CreateDuel(emptyChains);
+        var card = duel.AddCard(2, 1, 1, CardLocation.Hand);
+        var quick = Register(duel, card, EgoEffectType.QuickOptional, EgoEffectCode.FreeChain, CardLocation.Hand);
+        var draw = Next<EgoChainPrompt>(duel);
+        Assert.Equal(DuelPhase.Draw, duel.CurrentPhase);
+        Assert.Equal(1, draw.Player);
+        Assert.Equal((uint)EgoTiming.DrawPhase, draw.HintTimingOpponent);
+        Assert.Same(quick, Assert.Single(draw.Candidates));
+        var standby = Next<EgoChainPrompt>(duel, -1);
+        Assert.Equal(DuelPhase.Standby, duel.CurrentPhase);
+        Assert.Equal(1, standby.Player);
+        Assert.Equal((uint)EgoTiming.StandbyPhase, standby.HintTimingOpponent);
+        Assert.Same(quick, Assert.Single(standby.Candidates));
+        Next<EgoIdlePrompt>(duel, -1);
+        Assert.Equal(DuelPhase.Main1, duel.CurrentPhase);
+    }
+
+    [Fact]
+    public void DrawingAndEndingDrawPhaseOfferSeparateQuickEffectWindows()
+    {
+        using var duel = new EgoDuel(new EgoDuelOptions
+        {
+            Flags = EgoDuelFlags.ModeMr5 | EgoDuelFlags.FirstTurnDraw,
+            Team0StartHand = 0, Team1StartHand = 0, Team0DrawCount = 1,
+            CardReader = id => EgoCardData.CreateSimpleMonster(id, 1500, 1000, isEffect: true)
+        });
+        var card = duel.AddCard(1, 0, 0, CardLocation.Deck);
+        Register(duel, card, EgoEffectType.QuickOptional, EgoEffectCode.FreeChain, CardLocation.Hand);
+        var draw = Next<EgoChainPrompt>(duel);
+        Assert.Equal(EgoChainContinuation.AfterDraw, draw.Continuation);
+        Assert.Equal((uint)(EgoTiming.Draw | EgoTiming.ToHand), draw.HintTimingSelf);
+        var phase = Next<EgoChainPrompt>(duel, -1);
+        Assert.Equal(EgoChainContinuation.PhaseEvent, phase.Continuation);
+        Assert.Equal((uint)EgoTiming.DrawPhase, phase.HintTimingSelf);
+        Assert.Equal((uint)EgoTiming.StandbyPhase, Next<EgoChainPrompt>(duel, -1).HintTimingSelf);
+        Next<EgoIdlePrompt>(duel, -1);
+        Assert.Single(duel.Players[0].Hand);
+    }
+
+    [Fact]
+    public void SuppressingEmptyWindowsStillOffersOpponentAResponseToASpecialSummon()
+    {
+        using var duel = CreateDuel();
+        var card = duel.AddCard(1, 0, 0, CardLocation.Hand);
+        var other = duel.AddCard(2, 1, 1, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
+        Register(duel, card, EgoEffectType.Field, EgoEffectCode.SpSummonProc, CardLocation.Hand);
+        Next<EgoIdlePrompt>(duel);
+        var quick = Register(duel, other, EgoEffectType.QuickOptional, EgoEffectCode.FreeChain, CardLocation.MonsterZone);
+        var response = Next<EgoChainPrompt>(duel, EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.SpecialSummon));
+        Assert.Equal(EgoChainContinuation.AfterSummon, response.Continuation);
+        Assert.Equal(1, response.Player);
+        Assert.Same(quick, Assert.Single(response.Candidates));
+        Next<EgoIdlePrompt>(duel, -1);
+    }
+
+    [Fact]
+    public void IgnoringConditionsDoesNotBypassAProhibition()
+    {
+        using var duel = CreateDuel();
+        var card = duel.AddCard(1, 0, 0, CardLocation.Hand);
+        Register(duel, card, EgoEffectType.Single, EgoEffectCode.CannotSpecialSummon, CardLocation.Hand);
+        Assert.False(duel.LuaBridge.CardIsCanBeSpecialSummoned(card, null, 0, 0, true, true));
+    }
+
+    [Fact]
+    public void OwnProcedureCanSummonWhenOtherEffectsAreBlocked()
+    {
+        using var duel = CreateDuel();
+        var card = duel.AddCard(1, 0, 0, CardLocation.Hand);
+        Register(duel, card, EgoEffectType.Field, EgoEffectCode.SpSummonProc, CardLocation.Hand);
+        Register(duel, card, EgoEffectType.Single, EgoEffectCode.SpSummonCondition, CardLocation.Hand);
+        Next<EgoIdlePrompt>(duel);
+        Assert.False(duel.LuaBridge.CardIsCanBeSpecialSummoned(card, null, 0, 0, false, false));
+        Assert.True(duel.SpecialSummonRule(0, card));
+        Assert.Equal(CardLocation.MonsterZone, card.Location);
+    }
+
+    [Theory]
+    [InlineData(CardLocation.Hand, true)]
+    [InlineData(CardLocation.Deck, true)]
+    [InlineData(CardLocation.Grave, false)]
+    [InlineData(CardLocation.Removed, false)]
+    public void IgnoringConditionsDoesNotRemoveTheRevivalLimit(CardLocation location, bool canIgnore)
+    {
+        using var duel = CreateDuel();
+        var card = duel.AddCard(1, 0, 0, location);
+        card.ReviveLimitEnabled = true;
+        Assert.False(duel.LuaBridge.CardIsCanBeSpecialSummoned(card, null, 0, 0, false, false));
+        Assert.Equal(canIgnore, duel.LuaBridge.CardIsCanBeSpecialSummoned(card, null, 0, 0, true, false));
+        Assert.True(duel.LuaBridge.CardIsCanBeSpecialSummoned(card, null, 0, 0, true, true));
+    }
+
     [Fact]
     public void DirectRuleSummonsCompleteBothProceduresWithoutOverwritingTheFirst()
     {
@@ -76,8 +173,8 @@ public sealed class EgoOcgSummonTimingTests
         var other = duel.AddCard(2, 1, 1, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
         var trigger = Register(duel, card, EgoEffectType.Single | EgoEffectType.TriggerOptional,
             EgoEffectCode.EventSummonSuccess, CardLocation.MonsterZone);
-        var quick = Register(duel, other, EgoEffectType.QuickOptional, EgoEffectCode.FreeChain, CardLocation.MonsterZone);
         Next<EgoIdlePrompt>(duel);
+        var quick = Register(duel, other, EgoEffectType.QuickOptional, EgoEffectCode.FreeChain, CardLocation.MonsterZone);
         var before = Next<EgoChainPrompt>(duel, EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.Summon));
         Assert.Equal(EgoChainContinuation.NormalSummoning, before.Continuation);
         Assert.Empty(before.Candidates);

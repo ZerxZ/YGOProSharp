@@ -277,7 +277,7 @@ namespace WindBot.Game.AI.Decks
         {
             foreach (ClientCard monster in Bot.GetMonsters())
             {
-                if (monster.Level==2)
+                if (monster.Level == 2)
                 {
                     return true;
                 }
@@ -300,116 +300,66 @@ namespace WindBot.Game.AI.Decks
             if (Duel.CurrentChain.Count > 0)
             {
                 if (DefaultCheckWhetherCardIsNegated(Card)) return false;
-                // negate effect, select a cost for it
-                List<ClientCard> monsters = Bot.GetMonsters();
-                IList<int> suitableCost = new[] {
+                var cost = ChooseNegationCost();
+                if (cost != null) AI.SelectCard(cost);
+                return true;
+            }
+            if (Card.Location == CardLocation.Grave)
+            {
+                if (!Bot.HasInExtra(CardId.ToadallyAwesome)) AI.SelectCard(CardId.ToadallyAwesome);
+                else AI.SelectCard(CardId.SwapFrog, CardId.PriorOfTheIceBarrier, CardId.GraydleSlimeJr);
+                return true;
+            }
+            return Duel.Phase != DuelPhase.Standby || SummonFrogOnStandby();
+        }
+
+        private ClientCard ChooseNegationCost()
+        {
+            var monsters = Bot.GetMonsters();
+            var fieldCost = monsters.FirstOrDefault(c => c.IsCode(CardId.SwapFrog, CardId.Ronintoadin,
+                CardId.GraydleSlimeJr, CardId.CryomancerOfTheIceBarrier, CardId.DewdarkOfTheIceBarrier));
+            if (fieldCost != null) return fieldCost;
+            if (!Bot.HasInSpellZone(CardId.AquariumStage, true))
+            {
+                var dupe = monsters.FirstOrDefault(c => c.IsCode(CardId.DupeFrog));
+                if (dupe != null) return dupe;
+            }
+
+            var hand = Bot.Hand.GetMonsters();
+            if (Bot.Hand.GetCardCount(CardId.GraydleSlimeJr) >= 2
+                && hand.FirstOrDefault(c => c.IsCode(CardId.GraydleSlimeJr)) is { } spare) return spare;
+            if (Bot.HasInGraveyard(CardId.Ronintoadin) && !Bot.HasInGraveyard(CardId.DupeFrog)
+                && !Bot.HasInGraveyard(CardId.SwapFrog)
+                && hand.FirstOrDefault(c => c.IsCode(CardId.DupeFrog)) is { } fuel) return fuel;
+            return hand.FirstOrDefault(c => c.IsCode(CardId.Ronintoadin, CardId.DupeFrog)) ?? hand.FirstOrDefault();
+        }
+
+        private bool SummonFrogOnStandby()
+        {
+            if (DefaultCheckWhetherCardIsNegated(Card)) return false;
+            SelectXYZDetach(Card.Overlays);
+            if (Duel.Player == 0)
+            {
+                AI.SelectNextCard(
+                    CardId.SwapFrog,
+                    CardId.CryomancerOfTheIceBarrier,
+                    CardId.DewdarkOfTheIceBarrier,
+                    CardId.Ronintoadin,
+                    CardId.DupeFrog,
+                    CardId.GraydleSlimeJr
+                    );
+            }
+            else
+            {
+                AI.SelectNextCard(
+                    CardId.DupeFrog,
                     CardId.SwapFrog,
                     CardId.Ronintoadin,
                     CardId.GraydleSlimeJr,
                     CardId.CryomancerOfTheIceBarrier,
                     CardId.DewdarkOfTheIceBarrier
-                };
-                foreach (ClientCard monster in monsters)
-                {
-                    if (monster.IsCode(suitableCost))
-                    {
-                        AI.SelectCard(monster);
-                        return true;
-                    }
-                }
-                if (!Bot.HasInSpellZone(CardId.AquariumStage, true))
-                {
-                    foreach (ClientCard monster in monsters)
-                    {
-                        if (monster.IsCode(CardId.DupeFrog))
-                        {
-                            AI.SelectCard(monster);
-                            return true;
-                        }
-                    }
-                }
-                List<ClientCard> hands = Bot.Hand.GetMonsters();
-                if (Bot.Hand.GetCardCount(CardId.GraydleSlimeJr) >= 2)
-                {
-                    foreach (ClientCard monster in hands)
-                    {
-                        if (monster.IsCode(CardId.GraydleSlimeJr))
-                        {
-                            AI.SelectCard(monster);
-                            return true;
-                        }
-                    }
-                }
-                if (Bot.HasInGraveyard(CardId.Ronintoadin) && !Bot.HasInGraveyard(CardId.DupeFrog) && !Bot.HasInGraveyard(CardId.SwapFrog))
-                {
-                    foreach (ClientCard monster in hands)
-                    {
-                        if (monster.IsCode(CardId.DupeFrog))
-                        {
-                            AI.SelectCard(monster);
-                            return true;
-                        }
-                    }
-                }
-                foreach (ClientCard monster in hands)
-                {
-                    if (monster.IsCode(CardId.Ronintoadin, CardId.DupeFrog))
-                    {
-                        AI.SelectCard(monster);
-                        return true;
-                    }
-                }
-                foreach (ClientCard monster in hands)
-                {
-                    AI.SelectCard(monster);
-                    return true;
-                }
-                return true;
-            }
-            else if (Card.Location == CardLocation.Grave)
-            {
-                if (!Bot.HasInExtra(CardId.ToadallyAwesome))
-                {
-                    AI.SelectCard(CardId.ToadallyAwesome);
-                }
-                else
-                {
-                    AI.SelectCard(
-                        CardId.SwapFrog,
-                        CardId.PriorOfTheIceBarrier,
-                        CardId.GraydleSlimeJr
-                        );
-                }
-                return true;
-            }
-            else if (Duel.Phase == DuelPhase.Standby)
-            {
-                if (DefaultCheckWhetherCardIsNegated(Card)) return false;
-                SelectXYZDetach(Card.Overlays);
-                if (Duel.Player == 0)
-                {
-                    AI.SelectNextCard(
-                        CardId.SwapFrog,
-                        CardId.CryomancerOfTheIceBarrier,
-                        CardId.DewdarkOfTheIceBarrier,
-                        CardId.Ronintoadin,
-                        CardId.DupeFrog,
-                        CardId.GraydleSlimeJr
-                        );
-                }
-                else
-                {
-                    AI.SelectNextCard(
-                        CardId.DupeFrog,
-                        CardId.SwapFrog,
-                        CardId.Ronintoadin,
-                        CardId.GraydleSlimeJr,
-                        CardId.CryomancerOfTheIceBarrier,
-                        CardId.DewdarkOfTheIceBarrier
-                        );
-                    AI.SelectPosition(CardPosition.FaceUpDefence);
-                }
-                return true;
+                    );
+                AI.SelectPosition(CardPosition.FaceUpDefence);
             }
             return true;
         }
@@ -469,7 +419,7 @@ namespace WindBot.Game.AI.Decks
             int num = 0;
             foreach (ClientCard monster in Bot.GetMonsters())
             {
-                if (monster.Level ==2)
+                if (monster.Level == 2)
                 {
                     num++;
                 }

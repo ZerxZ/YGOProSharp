@@ -829,7 +829,8 @@ internal sealed class EgoChainResolver(EgoDuel duel)
 
     private void ConfirmLink(EgoChainLink link)
     {
-        if (_pendingSpellTrapToGrave.Contains(link.Handler))
+        // 发动代价可以登记留场效果。结算脚本会在装备前读取此状态，不能推迟到送墓阶段再判断。
+        if (_pendingSpellTrapToGrave.Contains(link.Handler) && !link.Handler.HasActiveEffect(EgoEffectCode.RemainField))
             link.Handler.Status |= EgoCardStatus.LeaveConfirmed;
         duel.EmitEvent(new EgoChainStepEvent(GameMessage.Chained, link.ChainNumber));
         duel.EventBus.Raise(
@@ -955,7 +956,8 @@ internal sealed class EgoChainResolver(EgoDuel duel)
                 if (duel.PromptEmptyChains && !duel.IsEnded && _continuation is
                     EgoChainContinuation.IdleMainPhase or EgoChainContinuation.MainEnd or
                     EgoChainContinuation.BattlePhase or EgoChainContinuation.BattleStepEnd or
-                    EgoChainContinuation.AfterChain or EgoChainContinuation.AfterSummon or EgoChainContinuation.AfterDraw)
+                    EgoChainContinuation.AfterChain or EgoChainContinuation.AfterSummon or EgoChainContinuation.AfterDraw or
+                    EgoChainContinuation.PhaseEvent)
                     duel.OfferChainEndResponse();
                 else
                     ResumeContinuation();

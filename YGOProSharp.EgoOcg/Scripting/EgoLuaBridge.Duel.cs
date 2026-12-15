@@ -865,17 +865,18 @@ public sealed partial class EgoLuaBridge
         return res;
     }
 
-    [EgoLuaMethod("Duel", "CheckMustMaterial", Summary = "检查素材集合是否包含全部必须使用的素材", Compat = EgoLuaApiCompat.All)]
-    public bool DuelCheckMustMaterial(EgoGroup? g, int player, EgoEffectCode code)
+    // 保留旧 C# 调用顺序。Classic 的 procedure.lua 以玩家为首参，候选可以是单卡、素材组或 nil。
+    public bool DuelCheckMustMaterial(EgoGroup? g, int player, EgoEffectCode code) =>
+        DuelCheckMustMaterial(player, g, code);
+
+    [EgoLuaMethod("Duel", "CheckMustMaterial", Summary = "检查单卡或素材集合是否包含全部必须使用的素材", Compat = EgoLuaApiCompat.All)]
+    public bool DuelCheckMustMaterial(int player, object? materials, EgoEffectCode code)
     {
-        EgoGroup must = DuelGetMustMaterial(player, code);
-        if (must.Count == 0)
-            return true;
-        if (g is null)
+        if ((uint)player > 1)
             return false;
-        foreach (EgoCard c in must)
+        foreach (EgoCard card in DuelGetMustMaterial(player, code))
         {
-            if (!g.Contains(c))
+            if (materials is EgoGroup group ? !group.Contains(card) : !ReferenceEquals(materials, card))
                 return false;
         }
         return true;
@@ -1397,32 +1398,45 @@ public sealed partial class EgoLuaBridge
     [EgoLuaMethod("Duel", "GetOperationCount", Summary = "获取指定连锁项已声明的操作信息条数", Compat = EgoLuaApiCompat.All)]
     public int DuelGetOperationCount(int chainc) => _duel.Chains.GetChainLink(chainc)?.OperationInfos.Count ?? 0;
 
-    [EgoLuaMethod("Duel", "CheckXyzMaterial", Summary = "检查当前是否存在满足超量召唤条件的素材怪兽", Compat = EgoLuaApiCompat.All)]
-    public bool DuelCheckXyzMaterial(EgoCard xyzc, object? filter = null, uint lv = 0, int minc = 2, int maxc = 99, EgoGroup? og = null)
+    // 通常超量召唤的检查、自动选择和 Lua 交互选择必须使用同一份候选规则。
+    internal List<EgoCard> XyzMaterialCandidates(int player, EgoCard xyzc, object? filter, uint level,
+        int min, int max, EgoGroup? supplied)
     {
-        _ = (filter, maxc);
-        uint targetLv = lv != 0 ? lv : xyzc.GetRank();
-        EgoGroup pool = og ?? _duel.GetMatchingGroup(xyzc.Controller, CardLocation.MonsterZone, 0);
-        return pool.Count(c => c.IsFaceUp && !c.IsType(CardType.Token) && c.GetLevel() == targetLv) >= Math.Max(1, minc);
+        if ((uint)player > 1 || min < 1 || max < min) return [];
+        uint requiredLevel = level == 0 ? xyzc.GetRank() : level;
+        bool Matches(EgoCard card) => filter switch
+        {
+            null => true,
+            Func<EgoCard, bool> predicate => predicate(card),
+            _ => EvaluateScriptPredicate(filter, [card])
+        };
+
+        // 显式素材组由脚本限定来源。默认只扫描场上已完成召唤的表侧怪兽。
+        IEnumerable<EgoCard> pool = supplied is not null ? supplied : FieldXyzMaterials(player);
+        var candidates = pool.Where(c => CardIsCanBeXyzMaterial(c, xyzc)
+            && c.GetXyzLevel(xyzc, requiredLevel) != 0 && Matches(c)).ToList();
+        return candidates.Count < min ? [] : candidates;
     }
 
-    [EgoLuaMethod("Duel", "SelectXyzMaterial", Summary = "令玩家为超量召唤选择超量素材集合", Compat = EgoLuaApiCompat.All)]
-    public EgoGroup DuelSelectXyzMaterial(int player, EgoCard xyzc, object? filter = null, uint lv = 0, int minc = 2, int maxc = 2, EgoGroup? og = null)
+    private IEnumerable<EgoCard> FieldXyzMaterials(int player)
     {
-        _ = (filter, maxc);
-        uint targetLv = lv != 0 ? lv : xyzc.GetRank();
-        EgoGroup pool = og ?? _duel.GetMatchingGroup(player, CardLocation.MonsterZone, 0);
-        EgoGroup res = new();
-        foreach (EgoCard c in pool)
-        {
-            if (c.IsFaceUp && !c.IsType(CardType.Token) && c.GetLevel() == targetLv)
-            {
-                res.AddCard(c);
-                if (res.Count >= minc) break;
-            }
-        }
-        return res;
+        const EgoCardStatus unavailable = EgoCardStatus.Summoning | EgoCardStatus.SummonDisabled
+            | EgoCardStatus.ActivateDisabled | EgoCardStatus.SpSummonStep;
+        foreach (var card in _duel.Players[player].EnumerateMonsters())
+            if (card.IsFaceUp && !card.IsStatus(unavailable))
+                yield return card;
+        foreach (var card in _duel.Players[1 - player].EnumerateMonsters())
+            if (card.IsFaceUp && !card.IsStatus(unavailable) && card.HasActiveEffect(EgoEffectCode.XyzMaterial))
+                yield return card;
     }
+
+    [EgoLuaMethod("Duel", "CheckXyzMaterial", Summary = "检查当前是否存在满足超量召唤条件的素材怪兽", Compat = EgoLuaApiCompat.All)]
+    public bool DuelCheckXyzMaterial(EgoCard xyzc, object? filter = null, uint lv = 0, int minc = 2, int maxc = 99, EgoGroup? og = null) =>
+        XyzMaterialCandidates(xyzc.Controller, xyzc, filter, lv, minc, maxc, og).Count > 0;
+
+    [EgoLuaMethod("Duel", "SelectXyzMaterial", Summary = "令玩家为超量召唤选择超量素材集合", Compat = EgoLuaApiCompat.All)]
+    public EgoGroup DuelSelectXyzMaterial(int player, EgoCard xyzc, object? filter = null, uint lv = 0, int minc = 2, int maxc = 2, EgoGroup? og = null) =>
+        new(XyzMaterialCandidates(player, xyzc, filter, lv, minc, maxc, og).Take(minc));
 
     [EgoLuaMethod("Duel", "GetOverlayGroup", Summary = "获取指定区域内全部超量怪兽下方的超量素材集合", Compat = EgoLuaApiCompat.All)]
     public EgoGroup DuelGetOverlayGroup(int player, CardLocation selfLoc, CardLocation oppLoc) =>

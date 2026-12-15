@@ -7,7 +7,7 @@ public sealed partial class EgoDuel
 {
     // ==================== 回合、阶段流转与协程挂起交互 ====================
 
-    private enum DrawStage { Begin, PreDraw, Draw, AfterDraw, Done }
+    private enum DrawStage { Begin, PreDraw, Draw, AfterDraw, PhaseEvent, Done }
     private DrawStage _drawStage;
     private bool _drewThisPhase;
     private EgoChainContinuation? _phasePass;
@@ -267,11 +267,13 @@ public sealed partial class EgoDuel
                             _drewThisPhase = Draw(TurnPlayer, GetEffectiveTurnDrawCount(TurnPlayer), EgoReason.Rule) > 0;
                             return;
                         case DrawStage.AfterDraw:
-                            _drawStage = DrawStage.Done;
-                            EventBus.Raise((EgoEffectCode)((uint)EgoEffectCode.EventPhase | (uint)DuelPhase.Draw), TurnPlayer, null, EgoReason.Rule);
-                            if (IsEnded || EventBus.TryProcessPendingTriggers(EgoChainContinuation.IdleMainPhase))
-                                return;
+                            _drawStage = DrawStage.PhaseEvent;
                             if (_drewThisPhase && OfferPhaseResponse(TurnPlayer, EgoChainContinuation.AfterDraw))
+                                return;
+                            goto case DrawStage.PhaseEvent;
+                        case DrawStage.PhaseEvent:
+                            _drawStage = DrawStage.Done;
+                            if (ProcessOpeningPhaseEvent(EgoTiming.DrawPhase))
                                 return;
                             break;
                     }
@@ -288,9 +290,7 @@ public sealed partial class EgoDuel
                     if (!_phaseEventRaised)
                     {
                         _phaseEventRaised = true;
-                        EventBus.BeginActionStep();
-                        EventBus.Raise((EgoEffectCode)((uint)EgoEffectCode.EventPhase | (uint)DuelPhase.Standby), TurnPlayer, null, EgoReason.Rule);
-                        if (!IsEnded && EventBus.TryProcessPendingTriggers(EgoChainContinuation.IdleMainPhase))
+                        if (ProcessOpeningPhaseEvent(EgoTiming.StandbyPhase))
                             return;
                     }
                     EnterPhase(DuelPhase.Main1);

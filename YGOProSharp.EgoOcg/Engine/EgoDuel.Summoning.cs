@@ -73,27 +73,25 @@ public sealed partial class EgoDuel
         if (!CanPlayerSpecialSummon(sumPlayer, card, sumType, pos, targetPlayer, sumEffect))
             return false;
 
-        if (!noCheck && card.HasActiveEffect(EgoEffectCode.CannotSpecialSummon))
+        if (card.HasActiveEffect(EgoEffectCode.CannotSpecialSummon))
             return false;
 
         bool hasReviveLimit = card.ReviveLimitEnabled || card.HasActiveEffect(EgoEffectCode.ReviveLimit);
         bool isProperProc = IsProperProcedureSummon(card, sumType, sumEffect);
 
-        // 苏生限制（EnableReviveLimit）：未正规出场过的额外/仪式/特殊召唤怪兽不可从墓地/除外（以及非正规途径）特殊召唤
+        // 忽略召唤条件可以从手牌或卡组登场，但不能代替解除苏生限制。
         if (!noLimit && hasReviveLimit && !card.IsStatus(EgoCardStatus.ProcComplete) && !isProperProc)
         {
-            if (card.Location is CardLocation.Grave or CardLocation.Removed ||
+            if (card.Location is CardLocation.Grave or CardLocation.Removed or CardLocation.SpellZone ||
                 (card.Location == CardLocation.Extra && card.IsFaceUp) ||
-                card.IsExtraDeckMonster ||
-                card.IsType(CardType.Ritual) ||
-                card.IsType(CardType.SpSummon))
-            {
+                (!noCheck && card.Location is CardLocation.Hand or CardLocation.Deck) ||
+                (card.Location == CardLocation.Extra && card.IsExtraDeckMonster))
                 return false;
-            }
         }
 
-        // EFFECT_SPSUMMON_CONDITION（如“只能以融合召唤特殊召唤” / aux.FALSE）
-        if (!noCheck)
+        // 自身的规则特召已检查过手续条件。接触融合常用无值的 SPSUMMON_CONDITION 阻止其他效果特召。
+        bool ownProcedure = sumEffect?.Code == EgoEffectCode.SpSummonProc && ReferenceEquals(sumEffect.Handler, card);
+        if (!noCheck && !ownProcedure)
         {
             foreach (EgoEffect condEff in card.EnumerateAppliedEffects(exactCode: EgoEffectCode.SpSummonCondition))
             {
@@ -861,8 +859,7 @@ public sealed partial class EgoDuel
                 if (await Interactions.SuspendAsync(prompt, ct) is not EgoCardsSelectedAnswer { Canceled: false } answer)
                     return;
 
-                card.SummonMaterials.Clear();
-                card.SummonMaterials.AddRange(answer.Cards);
+                card.SetSummonMaterials(answer.Cards);
                 Release(new EgoGroup(answer.Cards), EgoReason.Summon | EgoReason.Material);
                 summonType = EgoSummonType.Advance;
             }
@@ -979,7 +976,7 @@ public sealed partial class EgoDuel
         if (_summonStage == SummonStage.Response)
         {
             _summonStage = SummonStage.Finish;
-            if (!EventBus.TryProcessPendingTriggers(EgoChainContinuation.AfterSummon) && PromptEmptyChains)
+            if (!EventBus.TryProcessPendingTriggers(EgoChainContinuation.AfterSummon))
                 OfferPhaseResponse(TurnPlayer, EgoChainContinuation.AfterSummon);
             return;
         }

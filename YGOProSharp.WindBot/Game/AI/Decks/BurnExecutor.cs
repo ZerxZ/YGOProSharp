@@ -100,28 +100,11 @@ namespace WindBot.Game.AI.Decks
             return Enemy.GetMonsterCount() >= 3;
         }
 
-        private bool SetInvincibleMonster()
-        {
-            foreach (ClientCard card in Bot.GetMonsters())
-            {
-                if (card.IsCode(CardId.Marshmallon, CardId.SpiritReaper))
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
+        private bool SetInvincibleMonster() =>
+            !Bot.HasInMonstersZone(CardId.Marshmallon) && !Bot.HasInMonstersZone(CardId.SpiritReaper);
 
-        private bool LavaGolem()
-        {
-            bool found = false;
-            foreach (ClientCard card in Enemy.GetMonsters())
-            {
-                if (card.Attack > 2000)
-                    found = true;
-            }
-            return found;
-        }
+        private bool LavaGolem() =>
+            Enemy.GetMonsterCount() >= 2 && Enemy.GetMonsters().Any(c => c.Attack > 2000);
 
         private bool Ceasefire()
         {

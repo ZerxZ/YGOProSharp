@@ -41,8 +41,8 @@ public abstract partial class DefaultExecutor
                 break;
             case DeckRuleGroup.OldSchoolSummonPlan:
                 var plan = new Decks.OldSchoolSummonPlan(Duel);
-                AddExecutor(ExecutorType.GoToBattlePhase, () => plan.CanFinishDirectly(0));
-                AddExecutor(ExecutorType.Summon, () => Card.Level is >= 1 and <= 4 && plan.CanFinishDirectly(Card.Attack));
+                AddExecutor(ExecutorType.GoToBattlePhase, () => CanFinishDirectly());
+                AddExecutor(ExecutorType.Summon, () => Card.Level is >= 1 and <= 4 && CanFinishDirectly(Card.Attack));
                 AddExecutor(ExecutorType.Activate, _CardId.DoubleSummon, plan.DoubleSummon);
                 break;
             case DeckRuleGroup.OldSchoolMonsters:
@@ -107,6 +107,7 @@ public abstract partial class DefaultExecutor
         public const int GeneWarpedWarwolf = 69247929;
         public const int GearGolemTheMovingFortress = 30190809;
         public const int EvilswarmHeliotrope = 77542832;
+        public const int SwordsOfRevealingLight = 72302403;
         public const int LusterDragon = 11091375;
         public const int InsectKnight = 35052053;
         public const int ArchfiendSoldier = 49881766;

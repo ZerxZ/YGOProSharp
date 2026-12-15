@@ -56,7 +56,7 @@ namespace WindBot.Game
         public IDictionary<int, int> ActionActivateIndex { get; private set; }
 
         public ClientCard(int id, CardLocation loc, int sequence)
-            : this(id, loc, -1 , 0)
+            : this(id, loc, sequence, 0)
         {
         }
 

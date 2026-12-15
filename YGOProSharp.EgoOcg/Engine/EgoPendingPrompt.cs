@@ -20,7 +20,8 @@ public enum EgoChainContinuation
     NormalSummoning,
     AfterSummon,
     BattleStepEnd,
-    AfterChain
+    AfterChain,
+    PhaseEvent
 }
 
 public readonly record struct EgoAttackCandidate(EgoCard Card, bool CanDirectAttack);

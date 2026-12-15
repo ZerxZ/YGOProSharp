@@ -135,20 +135,15 @@ namespace WindBot.Game.AI.Decks
 
         public override IList<ClientCard> OnSelectPendulumSummon(IList<ClientCard> cards, int min, int max)
         {
-            Logger.DebugWriteLine("OnSelectPendulumSummon");
-            // select the last cards
-
-            IList<ClientCard> selected = new List<ClientCard>();
-            for (int i = 1; i <= max; ++i)
-            {
-                ClientCard card = cards[cards.Count - i];
-                if (!card.IsCode(CardId.Scout) || (card.Location == CardLocation.Extra && !Duel.IsNewRule))
-                    selected.Add(card);
-            }
-            if (selected.Count == 0)
-                selected.Add(cards[cards.Count - 1]);
-
-            return selected;
+            if (cards.Count < min || max < min) return null;
+            if (max == 0) return [];
+            // 保留侦察机作为刻度。只有数量不足时才从预留卡中补齐。
+            var reversed = cards.Reverse().ToList();
+            var preferred = reversed.Where(c => !c.IsCode(CardId.Scout)
+                || c.Location == CardLocation.Extra && !Duel.IsNewRule).Take(max).ToList();
+            if (preferred.Count == 0 && reversed.Count > 0) preferred.Add(reversed[0]);
+            if (preferred.Count < min) preferred.AddRange(reversed.Except(preferred).Take(min - preferred.Count));
+            return preferred;
         }
 
         private bool NormalSummon()
@@ -192,15 +187,8 @@ namespace WindBot.Game.AI.Decks
             return false;
         }
 
-        private bool TrapSetUnique()
-        {
-            foreach (ClientCard card in Bot.GetSpells())
-            {
-                if (card.IsCode(Card.Id))
-                    return false;
-            }
-            return TrapSetWhenZoneFree();
-        }
+        private bool TrapSetUnique() =>
+            !Bot.HasInSpellZone(Card.Id) && TrapSetWhenZoneFree();
 
         private bool TrapSetWhenZoneFree()
         {
@@ -241,136 +229,54 @@ namespace WindBot.Game.AI.Decks
 
         private bool ScaleActivate()
         {
-            if (!Card.HasType(CardType.Pendulum) || Card.Location != CardLocation.Hand)
-                return false;
-            int count = 0;
-            foreach (ClientCard card in Bot.Hand.GetMonsters())
-            {
-                if (!Card.Equals(card))
-                    count++;
-            }
-            foreach (ClientCard card in Bot.ExtraDeck.GetFaceupPendulumMonsters())
-            {
-                count++;
-            }
-            ClientCard l = Util.GetPZone(0, 0);
-            ClientCard r = Util.GetPZone(0, 1);
-            if (l == null && r == null)
-            {
-                if (CardOfDemiseUsed)
-                    return true;
-                bool pair = false;
-                foreach (ClientCard card in Bot.Hand.GetMonsters())
-                {
-                    if (card.RScale != Card.LScale)
-                    {
-                        pair = true;
-                        count--;
-                        break;
-                    }
-                }
-                return pair && count>1;
-            }
-            if (l == null && r.RScale != Card.LScale)
-                return count > 1 || CardOfDemiseUsed;
-            if (r == null && l.LScale != Card.RScale)
-                return count > 1 || CardOfDemiseUsed;
-            return false;
+            if (!Card.HasType(CardType.Pendulum) || Card.Location != CardLocation.Hand) return false;
+            var left = Util.GetPZone(0, 0);
+            var right = Util.GetPZone(0, 1);
+            var others = Bot.Hand.GetMonsters().Where(c => c != Card).ToList();
+            int count = others.Count + Bot.ExtraDeck.GetFaceupPendulumMonsters().Count;
+            if (left == null && right == null)
+                return CardOfDemiseUsed || count > 2 && others.Any(c => c.RScale != Card.LScale);
+            if (left != null && right != null) return false;
+            bool fits = left == null ? right.RScale != Card.LScale : left.LScale != Card.RScale;
+            return fits && (count > 1 || CardOfDemiseUsed);
         }
 
         private bool ScoutEffect()
         {
-            if (Card.Location == CardLocation.Hand)
+            if (Bot.LifePoints <= 800 || Card.Location == CardLocation.Hand || DefaultCheckWhetherCardIsNegated(Card))
                 return false;
-            if (DefaultCheckWhetherCardIsNegated(Card)) return false;
-            int count = 0;
-            int handcount = 0;
-            int fieldcount = 0;
-            foreach (ClientCard card in Bot.Hand.GetMonsters())
-            {
-                count++;
-                handcount++;
-            }
-            foreach (ClientCard card in Bot.MonsterZone.GetMonsters())
-            {
-                fieldcount++;
-            }
-            foreach (ClientCard card in Bot.ExtraDeck.GetFaceupPendulumMonsters())
-            {
-                count++;
-            }
-            if (count>0 && !Bot.HasInHand(LowScaleCards))
-            {
+            bool handMonster = Bot.Hand.GetMonsters().Count > 0;
+            if ((handMonster || Bot.ExtraDeck.GetFaceupPendulumMonsters().Count > 0) && !Bot.HasInHand(LowScaleCards))
                 AI.SelectCard(LowScaleCards);
-            }
-            else if (handcount>0 || fieldcount>0)
-            {
+            else if (handMonster || Bot.MonsterZone.GetMonsters().Count > 0)
                 AI.SelectCard(CardId.Saqlifice, CardId.Shell, CardId.Helix);
-            }
             else
-            {
                 AI.SelectCard(HighScaleCards);
-            }
-            return Bot.LifePoints > 800;
+            return true;
         }
 
-        private bool StealthEffect()
+        private bool SelectRemovalTarget(ClientCard target)
         {
-            if (Card.Location == CardLocation.Hand)
-                return false;
-            ClientCard target = Util.GetBestEnemyCard();
-            if (target != null)
-            {
-                AI.SelectCard(target);
-                return true;
-            }
-            return false;
+            if (target == null) return false;
+            AI.SelectCard(target);
+            return true;
         }
 
-        private bool CarrierEffect()
-        {
-            if (Card.Location == CardLocation.Hand)
-                return false;
-            ClientCard target = Util.GetBestEnemyMonster();
-            if (target != null)
-            {
-                AI.SelectCard(target);
-                return true;
-            }
-            return false;
-        }
+        private bool StealthEffect() =>
+            Card.Location != CardLocation.Hand && SelectRemovalTarget(Util.GetBestEnemyCard());
 
-        private bool HelixEffect()
-        {
-            if (Card.Location == CardLocation.Hand)
-                return false;
-            ClientCard target = Util.GetBestEnemySpell();
-            if (target != null)
-            {
-                AI.SelectCard(target);
-                return true;
-            }
-            return false;
-        }
+        private bool CarrierEffect() =>
+            Card.Location != CardLocation.Hand && SelectRemovalTarget(Util.GetBestEnemyMonster());
+
+        private bool HelixEffect() =>
+            Card.Location != CardLocation.Hand && SelectRemovalTarget(Util.GetBestEnemySpell());
 
         private bool ShouldPendulum()
         {
-            ClientCard l = Util.GetPZone(0, 0);
-            ClientCard r = Util.GetPZone(0, 1);
-            if (l != null && r != null && l.LScale != r.RScale)
-            {
-                int count = 0;
-                foreach (ClientCard card in Bot.Hand.GetMonsters())
-                {
-                    count++;
-                }
-                foreach (ClientCard card in Bot.ExtraDeck.GetFaceupPendulumMonsters())
-                {
-                    count++;
-                }
-                return count > 1;
-            }
-            return false;
+            var left = Util.GetPZone(0, 0);
+            var right = Util.GetPZone(0, 1);
+            return left != null && right != null && left.LScale != right.RScale
+                && Bot.Hand.GetMonsters().Count + Bot.ExtraDeck.GetFaceupPendulumMonsters().Count > 1;
         }
 
     }

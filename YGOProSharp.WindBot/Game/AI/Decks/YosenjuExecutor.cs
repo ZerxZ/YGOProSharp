@@ -216,33 +216,16 @@ namespace WindBot.Game.AI.Decks
 
         private bool CardOfDemiseEffect()
         {
-            if (Util.IsTurn1OrMain2())
-            {
-                CardOfDemiseUsed = true;
-                return true;
-            }
-            return false;
+            if (!Util.IsTurn1OrMain2()) return false;
+            CardOfDemiseUsed = true;
+            return true;
         }
 
-        private bool HaveAnotherYosenjuWithSameNameInHand()
-        {
-            foreach (ClientCard card in Bot.Hand.GetMonsters())
-            {
-                if (!card.Equals(Card) && card.IsCode(Card.Id))
-                    return true;
-            }
-            return false;
-        }
+        private bool HaveAnotherYosenjuWithSameNameInHand() =>
+            Bot.Hand.Any(c => c != Card && c.IsMonster() && c.IsCode(Card.Id));
 
-        private bool TrapSetUnique()
-        {
-            foreach (ClientCard card in Bot.GetSpells())
-            {
-                if (card.IsCode(Card.Id))
-                    return false;
-            }
-            return TrapSetWhenZoneFree();
-        }
+        private bool TrapSetUnique() =>
+            !Bot.HasInSpellZone(Card.Id) && TrapSetWhenZoneFree();
 
         private bool TrapSetWhenZoneFree()
         {
@@ -269,15 +252,8 @@ namespace WindBot.Game.AI.Decks
             return Duel.Phase == DuelPhase.End;
         }
 
-        private bool GagagaCowboySummon()
-        {
-            if (Enemy.LifePoints <= 800 || (Bot.GetMonsterCount()>=4 && Enemy.LifePoints <= 1600))
-            {
-                AI.SelectPosition(CardPosition.FaceUpDefence);
-                return true;
-            }
-            return false;
-        }
+        private bool GagagaCowboySummon() =>
+            FinishWithGagagaCowboy();
 
         private bool DarkRebellionXyzDragonSummon()
         {

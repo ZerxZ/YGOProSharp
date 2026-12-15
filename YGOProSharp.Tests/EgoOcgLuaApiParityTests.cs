@@ -124,6 +124,41 @@ public sealed class EgoOcgLuaApiParityTests
     }
 
     [Fact]
+    public void MustMaterialChecksAcceptPlayerThenSingleCardGroupOrNil()
+    {
+        RunLua("""
+            local c = Duel.GetFieldCard(0, LOCATION_MZONE, 0)
+            local other = Duel.GetFieldCard(1, LOCATION_MZONE, 2)
+            local code = EFFECT_MUST_BE_FMATERIAL
+            assert(Duel.CheckMustMaterial(0, nil, code))
+            local e = Effect.CreateEffect(c)
+            e:SetType(EFFECT_TYPE_SINGLE)
+            e:SetCode(code)
+            c:RegisterEffect(e)
+            assert(not Duel.CheckMustMaterial(0, nil, code))
+            assert(not Duel.CheckMustMaterial(0, other, code))
+            assert(Duel.CheckMustMaterial(0, c, code))
+            assert(Duel.CheckMustMaterial(1, nil, code))
+            local materials = Group.FromCards(c, other)
+            assert(Duel.CheckMustMaterial(0, materials, code))
+            materials:RemoveCard(c)
+            assert(not Duel.CheckMustMaterial(0, materials, code))
+            """);
+    }
+
+    [Fact]
+    public void FaceupExIncludesFaceDownDeckButNotFaceDownBanishedCards()
+    {
+        RunLua("""
+            local c = Duel.GetFieldCard(0, LOCATION_MZONE, 0)
+            assert(Duel.SendtoDeck(c, nil, 0, REASON_EFFECT) == 1)
+            assert(not c:IsFaceup() and c:IsFaceupEx())
+            assert(Duel.Remove(c, POS_FACEDOWN, REASON_EFFECT) == 1)
+            assert(not c:IsFaceupEx())
+            """);
+    }
+
+    [Fact]
     public void FilterQueries_StopAtRequestedCountAndKeepExcludedArgumentsAligned()
     {
         RunLua("""

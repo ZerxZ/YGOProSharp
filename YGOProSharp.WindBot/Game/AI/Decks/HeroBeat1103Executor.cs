@@ -188,139 +188,80 @@ namespace WindBot.Game.AI.Decks
         {
             fusionId = 0;
             fusionMaterials = null;
-
-            List<ClientCard> available = materials
-                .Where(card => card != null && card.IsMonster())
-                .ToList();
-            if (requireEnemyMaterial && Bot.HasInExtra(CardId.DragonKnightDracoEquiste))
+            var available = materials.Where(c => c != null && c.IsMonster()).Distinct().ToList();
+            if (requireEnemyMaterial)
             {
-                foreach (ClientCard dragonSynchro in available
-                    .Where(card => card.HasType(CardType.Synchro) && card.HasRace(CardRace.Dragon))
-                    .OrderByDescending(card => card.Controller))
+                if (Bot.HasInExtra(CardId.DragonKnightDracoEquiste))
                 {
-                    ClientCard warrior = available
-                        .Where(card =>
-                            !card.Equals(dragonSynchro) &&
-                            card.HasRace(CardRace.Warrior) &&
-                            (dragonSynchro.Controller == 1 || card.Controller == 1) &&
-                            (requiredMaterial == null ||
-                                dragonSynchro.Equals(requiredMaterial) ||
-                                card.Equals(requiredMaterial)))
-                        .OrderByDescending(card => card.Controller)
-                        .FirstOrDefault();
-                    if (warrior == null)
-                        continue;
-
-                    fusionId = CardId.DragonKnightDracoEquiste;
-                    fusionMaterials = new List<ClientCard> { dragonSynchro, warrior };
-                    return true;
-                }
-            }
-
-            // 嵌合超载龙会在融合召唤后把自己的其他场上卡送墓，只在不会亏掉己方场面时使用。
-            if (requireEnemyMaterial &&
-                Bot.HasInExtra(CardId.ChimeratechOverdragon) &&
-                Bot.GetMonsters().Count == 0 &&
-                Bot.GetSpells().All(card => card.Equals(Card)))
-            {
-                ClientCard cyberDragon = available
-                    .Where(card => card.Controller == 1 && card.IsCode(CardId.CyberDragon))
-                    .FirstOrDefault();
-                if (cyberDragon != null)
-                {
-                    List<ClientCard> machineMaterials = available
-                        .Where(card =>
-                            card.Controller == 1 &&
-                            !card.Equals(cyberDragon) &&
-                            card.HasRace(CardRace.Machine))
-                        .ToList();
-                    if (machineMaterials.Count > 0)
+                    fusionMaterials = FindFusionPair(available, c => c.HasType(CardType.Synchro) && c.HasRace(CardRace.Dragon),
+                        c => c.HasRace(CardRace.Warrior), true, requiredMaterial);
+                    if (fusionMaterials != null)
                     {
-                        List<ClientCard> selectedMaterials = new List<ClientCard> { cyberDragon };
-                        selectedMaterials.AddRange(machineMaterials);
-                        if (requiredMaterial == null || selectedMaterials.Contains(requiredMaterial))
-                        {
-                            fusionId = CardId.ChimeratechOverdragon;
-                            fusionMaterials = selectedMaterials;
-                            return true;
-                        }
+                        fusionId = CardId.DragonKnightDracoEquiste;
+                        return true;
                     }
                 }
-            }
-
-            int[] fusionPriority;
-            CardAttribute[] requiredAttributes;
-            if (Enemy.GetMonsters().Count(card => card.IsFaceup()) >= 2)
-            {
-                fusionPriority = new[]
+                fusionMaterials = OverdragonMaterials(available, requiredMaterial);
+                if (fusionMaterials != null)
                 {
-                    CardId.ElementalHEROGreatTornado,
-                    CardId.ElementalHEROGaia,
-                    CardId.ElementalHEROTheShining,
-                    CardId.ElementalHEROAbsoluteZero,
-                    CardId.ElementalHERONovaMaster,
-                    CardId.ElementalHEROEscuridao
-                };
-                requiredAttributes = new[]
-                {
-                    CardAttribute.Wind,
-                    CardAttribute.Earth,
-                    CardAttribute.Light,
-                    CardAttribute.Water,
-                    CardAttribute.Fire,
-                    CardAttribute.Dark
-                };
-            }
-            else
-            {
-                fusionPriority = new[]
-                {
-                    CardId.ElementalHEROTheShining,
-                    CardId.ElementalHEROAbsoluteZero,
-                    CardId.ElementalHEROGreatTornado,
-                    CardId.ElementalHEROGaia,
-                    CardId.ElementalHERONovaMaster,
-                    CardId.ElementalHEROEscuridao
-                };
-                requiredAttributes = new[]
-                {
-                    CardAttribute.Light,
-                    CardAttribute.Water,
-                    CardAttribute.Wind,
-                    CardAttribute.Earth,
-                    CardAttribute.Fire,
-                    CardAttribute.Dark
-                };
-            }
-
-            for (int i = 0; i < fusionPriority.Length; ++i)
-            {
-                if (!Bot.HasInExtra(fusionPriority[i]))
-                    continue;
-
-                foreach (ClientCard hero in available
-                    .Where(IsElementalHero)
-                    .OrderByDescending(card => requireEnemyMaterial && card.Controller == 1))
-                {
-                    ClientCard attributeMaterial = available
-                        .Where(card =>
-                            !card.Equals(hero) &&
-                            card.HasAttribute(requiredAttributes[i]) &&
-                            (!requireEnemyMaterial || hero.Controller == 1 || card.Controller == 1) &&
-                            (requiredMaterial == null ||
-                                hero.Equals(requiredMaterial) ||
-                                card.Equals(requiredMaterial)))
-                        .OrderByDescending(card => requireEnemyMaterial && card.Controller == 1)
-                        .FirstOrDefault();
-                    if (attributeMaterial == null)
-                        continue;
-
-                    fusionId = fusionPriority[i];
-                    fusionMaterials = new List<ClientCard> { hero, attributeMaterial };
+                    fusionId = CardId.ChimeratechOverdragon;
                     return true;
                 }
             }
+
+            foreach (var (id, attribute) in HeroFusionPriority())
+            {
+                if (!Bot.HasInExtra(id)) continue;
+                fusionMaterials = FindFusionPair(available, IsElementalHero, c => c.HasAttribute(attribute),
+                    requireEnemyMaterial, requiredMaterial);
+                if (fusionMaterials == null) continue;
+                fusionId = id;
+                return true;
+            }
             return false;
+        }
+
+        // 超融合优先使用对方素材，同时必须包含本次打算处理的怪兽。
+        private static IList<ClientCard> FindFusionPair(List<ClientCard> available,
+            Func<ClientCard, bool> first, Func<ClientCard, bool> second, bool requireEnemy, ClientCard required)
+        {
+            var ordered = requireEnemy ? available.OrderByDescending(c => c.Controller).ToList() : available;
+            foreach (var a in ordered.Where(first))
+            {
+                var b = ordered.FirstOrDefault(c => !c.Equals(a) && second(c)
+                    && (!requireEnemy || a.Controller == 1 || c.Controller == 1)
+                    && (required == null || a.Equals(required) || c.Equals(required)));
+                if (b != null) return [a, b];
+            }
+            return null;
+        }
+
+        private IList<ClientCard> OverdragonMaterials(List<ClientCard> available, ClientCard required)
+        {
+            // 嵌合超载龙会把己方其他场上卡送墓。
+            if (!Bot.HasInExtra(CardId.ChimeratechOverdragon) || Bot.GetMonsters().Count != 0
+                || Bot.GetSpells().Any(c => !c.Equals(Card))) return null;
+
+            var dragon = available.FirstOrDefault(c => c.Controller == 1 && c.IsCode(CardId.CyberDragon));
+            if (dragon == null) return null;
+            List<ClientCard> selected = [dragon];
+            selected.AddRange(available.Where(c => c.Controller == 1 && !c.Equals(dragon) && c.HasRace(CardRace.Machine)));
+            return selected.Count > 1 && (required == null || selected.Contains(required)) ? selected : null;
+        }
+
+        private IEnumerable<(int Id, CardAttribute Attribute)> HeroFusionPriority()
+        {
+            var tornado = (CardId.ElementalHEROGreatTornado, CardAttribute.Wind);
+            var gaia = (CardId.ElementalHEROGaia, CardAttribute.Earth);
+            var shining = (CardId.ElementalHEROTheShining, CardAttribute.Light);
+            var zero = (CardId.ElementalHEROAbsoluteZero, CardAttribute.Water);
+            bool crowded = Enemy.GetMonsters().Count(c => c.IsFaceup()) >= 2;
+            yield return crowded ? tornado : shining;
+            yield return crowded ? gaia : zero;
+            yield return crowded ? shining : tornado;
+            yield return crowded ? zero : gaia;
+            yield return (CardId.ElementalHERONovaMaster, CardAttribute.Fire);
+            yield return (CardId.ElementalHEROEscuridao, CardAttribute.Dark);
         }
 
         private bool ThunderKingRaiOhActivate()

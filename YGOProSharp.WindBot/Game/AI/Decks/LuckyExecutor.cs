@@ -83,119 +83,63 @@ namespace WindBot.Game.AI.Decks
             AddExecutor(ExecutorType.Summon, _CardId.ExodiaTheForbiddenOne, JustDontIt);
         }
 
-        private List<int> HintMsgForEnemy = new List<int>
+        private static readonly List<int> HintMsgForEnemy = new List<int>
         {
             HintMsg.Release, HintMsg.Destroy, HintMsg.Remove, HintMsg.ToGrave, HintMsg.ReturnToHand, HintMsg.ToDeck,
             HintMsg.FusionMaterial, HintMsg.SynchroMaterial, HintMsg.XyzMaterial, HintMsg.LinkMaterial, HintMsg.Disable
         };
 
-        private List<int> HintMsgForDeck = new List<int>
+        private static readonly List<int> HintMsgForDeck = new List<int>
         {
             HintMsg.SpSummon, HintMsg.ToGrave, HintMsg.Remove, HintMsg.AddToHand, HintMsg.FusionMaterial
         };
 
-        private List<int> HintMsgForSelf = new List<int>
+        private static readonly List<int> HintMsgForSelf = new List<int>
         {
             HintMsg.Equip
         };
 
-        private List<int> HintMsgForMaterial = new List<int>
+        private static readonly List<int> HintMsgForMaterial = new List<int>
         {
             HintMsg.FusionMaterial, HintMsg.SynchroMaterial, HintMsg.XyzMaterial, HintMsg.LinkMaterial, HintMsg.Release
         };
 
-        private List<int> HintMsgForMaxSelect = new List<int>
+        private static readonly List<int> HintMsgForMaxSelect = new List<int>
         {
             HintMsg.SpSummon, HintMsg.ToGrave, HintMsg.AddToHand, HintMsg.FusionMaterial, HintMsg.Destroy
         };
 
         public override IList<ClientCard> OnSelectCard(IList<ClientCard> _cards, int min, int max, int hint, bool cancelable)
         {
-            if (Duel.Phase == DuelPhase.BattleStart)
-                return null;
-            if (AI.HaveSelectedCards())
-                return null;
+            if (Duel.Phase == DuelPhase.BattleStart || AI.HaveSelectedCards()) return null;
+            if (min > _cards.Count || min > max) return null;
+            max = Math.Min(max, _cards.Count);
+            var remaining = _cards.ToList();
+            List<ClientCard> selected = [];
 
-            IList<ClientCard> selected = new List<ClientCard>();
-            IList<ClientCard> cards = new List<ClientCard>(_cards);
-            if (max > cards.Count)
-                max = cards.Count;
-
-            if (HintMsgForEnemy.Contains(hint))
+            void PickRandom(IEnumerable<ClientCard> candidates, int limit)
             {
-                IList<ClientCard> enemyCards = cards.Where(card => card.Controller == 1).ToList();
-
-                // select enemy's card first
-                while (enemyCards.Count > 0 && selected.Count < max)
+                var pool = candidates.ToList();
+                while (pool.Count > 0 && selected.Count < limit)
                 {
-                    ClientCard card = enemyCards[WindBotRuntime.Random.Next(enemyCards.Count)];
+                    int index = WindBotRuntime.Random.Next(pool.Count);
+                    var card = pool[index];
                     selected.Add(card);
-                    enemyCards.Remove(card);
-                    cards.Remove(card);
+                    pool.RemoveAt(index);
+                    remaining.Remove(card);
                 }
             }
 
-            if (HintMsgForDeck.Contains(hint))
-            {
-                IList<ClientCard> deckCards = cards.Where(card => card.Location == CardLocation.Deck).ToList();
-
-                // select deck's card first
-                while (deckCards.Count > 0 && selected.Count < max)
-                {
-                    ClientCard card = deckCards[WindBotRuntime.Random.Next(deckCards.Count)];
-                    selected.Add(card);
-                    deckCards.Remove(card);
-                    cards.Remove(card);
-                }
-            }
-
-            if (HintMsgForSelf.Contains(hint))
-            {
-                IList<ClientCard> botCards = cards.Where(card => card.Controller == 0).ToList();
-
-                // select bot's card first
-                while (botCards.Count > 0 && selected.Count < max)
-                {
-                    ClientCard card = botCards[WindBotRuntime.Random.Next(botCards.Count)];
-                    selected.Add(card);
-                    botCards.Remove(card);
-                    cards.Remove(card);
-                }
-            }
-
+            if (HintMsgForEnemy.Contains(hint)) PickRandom(remaining.Where(c => c.Controller == 1), max);
+            if (HintMsgForDeck.Contains(hint)) PickRandom(remaining.Where(c => c.Location == CardLocation.Deck), max);
+            if (HintMsgForSelf.Contains(hint)) PickRandom(remaining.Where(c => c.Controller == 0), max);
             if (HintMsgForMaterial.Contains(hint))
             {
-                IList<ClientCard> materials = cards.OrderBy(card => card.Attack).ToList();
-
-                // select low attack first
-                while (materials.Count > 0 && selected.Count < min)
-                {
-                    ClientCard card = materials[0];
-                    selected.Add(card);
-                    materials.Remove(card);
-                    cards.Remove(card);
-                }
+                var materials = remaining.OrderBy(c => c.Attack).Take(min - selected.Count).ToList();
+                selected.AddRange(materials);
+                foreach (var card in materials) remaining.Remove(card);
             }
-
-            // select random cards
-            while (selected.Count < min)
-            {
-                ClientCard card = cards[WindBotRuntime.Random.Next(cards.Count)];
-                selected.Add(card);
-                cards.Remove(card);
-            }
-
-            if (HintMsgForMaxSelect.Contains(hint))
-            {
-                // select max cards
-                while (selected.Count < max)
-                {
-                    ClientCard card = cards[WindBotRuntime.Random.Next(cards.Count)];
-                    selected.Add(card);
-                    cards.Remove(card);
-                }
-            }
-
+            PickRandom(remaining, HintMsgForMaxSelect.Contains(hint) ? max : min);
             return selected;
         }
 
@@ -206,15 +150,10 @@ namespace WindBot.Game.AI.Decks
 
         public override CardPosition OnSelectPosition(int cardId, IList<CardPosition> positions)
         {
-            YGOProSharp.Core.Cards.NamedCard cardData = CardDatabase.Get(cardId);
-            if (cardData != null)
-            {
-                if (cardData.Attack < 0)
-                    return CardPosition.FaceUpAttack;
-                if (cardData.Attack <= 1000)
-                    return CardPosition.FaceUpDefence;
-            }
-            return 0;
+            var data = CardDatabase.Get(cardId);
+            if (data == null || data.Attack > 1000) return 0;
+            var preferred = data.Attack < 0 ? CardPosition.FaceUpAttack : CardPosition.FaceUpDefence;
+            return positions.Contains(preferred) ? preferred : 0;
         }
 
         private bool ImFeelingLucky()

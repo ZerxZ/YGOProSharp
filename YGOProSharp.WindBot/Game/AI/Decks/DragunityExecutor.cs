@@ -113,109 +113,40 @@ namespace WindBot.Game.AI.Decks
 
         private bool DragonRavineEffect()
         {
-            if (Card.Location != CardLocation.SpellZone)
-                return false;
+            if (Card.Location != CardLocation.SpellZone) return false;
+            int cost = DragonRavineDiscard();
+            if (cost == -1) return false;
 
-            int tributeId = -1;
-            if (Bot.HasInHand(CardId.DragunityPhalanx))
-                tributeId = CardId.DragunityPhalanx;
-            else if (Bot.HasInHand(CardId.FireFormationTenki))
-                tributeId = CardId.FireFormationTenki;
-            else if (Bot.HasInHand(CardId.Terraforming))
-                tributeId = CardId.Terraforming;
-            else if (Bot.HasInHand(CardId.DragonRavine))
-                tributeId = CardId.DragonRavine;
-            else if (Bot.HasInHand(CardId.AssaultTeleport))
-                tributeId = CardId.AssaultTeleport;
-            else if (Bot.HasInHand(CardId.AssaultBeast))
-                tributeId = CardId.AssaultBeast;
-            else if (Bot.HasInHand((int) CardId.DragunityArmaMysletainn))
-                tributeId = CardId.DragunityArmaMysletainn;
-            else
-            {
-                int count = 0;
-                foreach (ClientCard card in Bot.Hand)
-                {
-                    if (card.IsCode(CardId.DragunityDux))
-                        ++count;
-                }
-                if (count >= 2)
-                    tributeId = CardId.DragunityDux;
-            }
-            if (tributeId == -1 && Bot.HasInHand(CardId.StardustDragonAssaultMode))
-                tributeId = CardId.StardustDragonAssaultMode;
-            if (tributeId == -1 && Bot.HasInHand(CardId.DragunitySpearOfDestiny))
-                tributeId = CardId.DragunitySpearOfDestiny;
-            if (tributeId == -1 && Bot.HasInHand(CardId.DragonsMirror)
-                && Bot.GetMonsterCount() == 0)
-                tributeId = CardId.DragonsMirror;
+            // 若弃掉方阵龙，墓地已经有目标，直接检索指挥官。
+            bool sendPhalanx = cost != CardId.DragunityPhalanx
+                && !Bot.HasInMonstersZone(CardId.DragunityPhalanx)
+                && !Bot.HasInGraveyard(CardId.DragunityPhalanx);
+            int target = sendPhalanx ? CardId.DragunityPhalanx : CardId.DragunityDux;
+            int option = sendPhalanx ? 2 : 1;
+            if (ActivateDescription != Util.GetStringId(CardId.DragonRavine, option)) return false;
 
-            if (tributeId == -1)
-            {
-                foreach (ClientCard card in Bot.Hand)
-                {
-                    tributeId = card.Id;
-                    break;
-                }
-            }
-
-            if (tributeId == -1)
-                return false;
-
-            int needId = -1;
-            if (!Bot.HasInMonstersZone(CardId.DragunityPhalanx) &&
-                !Bot.HasInGraveyard(CardId.DragunityPhalanx))
-                needId = CardId.DragunityPhalanx;
-            else if (Bot.GetMonsterCount() == 0)
-                needId = CardId.DragunityDux;
-            else
-            {
-                /*bool hasRealMonster = false;
-                foreach (ClientCard card in Bot.GetMonsters())
-                {
-                    if (!card.IsCode(CardId.AssaultBeast))
-                    {
-                        hasRealMonster = true;
-                        break;
-                    }
-                }
-                if (!hasRealMonster || Util.GetProblematicCard() != null)*/
-                needId = CardId.DragunityDux;
-            }
-
-            if (needId == -1)
-                return false;
-
-            int option;
-
-            if (tributeId == CardId.DragunityPhalanx)
-                needId = CardId.DragunityDux;
-
-            int remaining = 3;
-            foreach (ClientCard card in Bot.Hand)
-                if (card.IsCode(needId))
-                    remaining--;
-            foreach (ClientCard card in Bot.Graveyard)
-                if (card.IsCode(needId))
-                    remaining--;
-            foreach (ClientCard card in Bot.Banished)
-                if (card.IsCode(needId))
-                    remaining--;
-            if (remaining <= 0)
-                return false;
-
-            if (needId == CardId.DragunityPhalanx)
-                option = 2;
-            else
-                option = 1;
-
-            if (ActivateDescription != Util.GetStringId(CardId.DragonRavine, option))
-                return false;
-
-            AI.SelectCard(tributeId);
-            AI.SelectNextCard(needId);
-
+            int known = Bot.Hand.Concat(Bot.Graveyard).Concat(Bot.Banished).Count(c => c.IsCode(target));
+            if (known >= 3) return false;
+            AI.SelectCard(cost);
+            AI.SelectNextCard(target);
             return true;
+        }
+
+        private int DragonRavineDiscard()
+        {
+            ReadOnlySpan<int> preferred =
+            [
+                CardId.DragunityPhalanx, CardId.FireFormationTenki, CardId.Terraforming, CardId.DragonRavine,
+                CardId.AssaultTeleport, CardId.AssaultBeast, CardId.DragunityArmaMysletainn
+            ];
+            foreach (int id in preferred)
+                if (Bot.HasInHand(id)) return id;
+
+            if (Bot.Hand.Count(c => c.IsCode(CardId.DragunityDux)) >= 2) return CardId.DragunityDux;
+            if (Bot.HasInHand(CardId.StardustDragonAssaultMode)) return CardId.StardustDragonAssaultMode;
+            if (Bot.HasInHand(CardId.DragunitySpearOfDestiny)) return CardId.DragunitySpearOfDestiny;
+            if (Bot.GetMonsterCount() == 0 && Bot.HasInHand(CardId.DragonsMirror)) return CardId.DragonsMirror;
+            return Bot.Hand.FirstOrDefault()?.Id ?? -1;
         }
 
         private bool Terraforming()
@@ -310,7 +241,7 @@ namespace WindBot.Game.AI.Decks
                     phalanxCount++;
                     break;
                 }
-                if (card.Race == (int) CardRace.Dragon)
+                if (card.Race == (int)CardRace.Dragon)
                     tributes.Add(card);
                 if (tributes.Count == 5)
                     break;

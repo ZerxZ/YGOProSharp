@@ -27,16 +27,8 @@ namespace WindBot.Game.AI.Decks
 
         public override IList<ClientCard> OnSelectCard(IList<ClientCard> cards, int min, int max, int hint, bool cancelable)
         {
-            if (Duel.Phase == DuelPhase.BattleStart)
-                return null;
-
-            IList<ClientCard> selected = new List<ClientCard>();
-
-            // select the last cards
-            for (int i = 1; i <= max; ++i)
-                selected.Add(cards[cards.Count-i]);
-
-            return selected;
+            if (Duel.Phase == DuelPhase.BattleStart || min > cards.Count || min > max) return null;
+            return cards.Reverse().Take(max).ToList();
         }
 
         public override int OnSelectOption(IList<int> options)

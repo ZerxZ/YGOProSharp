@@ -59,6 +59,8 @@ namespace WindBot.Game.AI.Decks
             AddExecutor(ExecutorType.Activate, CardId.ImperialTombsOfNecrovalley, DefaultUniqueTrap);
             AddExecutor(ExecutorType.Activate, CardId.TorrentialTribute, DefaultTorrentialTribute);
 
+            // 现有攻击者已经能结束决斗时，不再解放它们召唤上级怪兽。
+            AddExecutor(ExecutorType.GoToBattlePhase, () => CanFinishDirectly());
             AddExecutor(ExecutorType.Summon, CardId.GravekeepersOracle);
             AddExecutor(ExecutorType.SpSummon, CardId.MaleficStardustDragon, MaleficStardustDragonSummon);
             AddExecutor(ExecutorType.Summon, CardId.GravekeepersVisionary);
@@ -70,6 +72,8 @@ namespace WindBot.Game.AI.Decks
             AddExecutor(ExecutorType.MonsterSet, CardId.GravekeepersSpy);
             AddExecutor(ExecutorType.MonsterSet, CardId.GravekeepersRecruiter);
 
+            AddExecutor(ExecutorType.Activate, CardId.GravekeepersSpy);
+            AddExecutor(ExecutorType.Activate, CardId.GravekeepersRecruiter);
             AddExecutor(ExecutorType.Activate, CardId.GravekeepersOracle);
             AddExecutor(ExecutorType.Activate, CardId.GravekeepersVisionary);
             AddExecutor(ExecutorType.Activate, CardId.GravekeepersChief);
@@ -146,14 +150,24 @@ namespace WindBot.Game.AI.Decks
 
         private bool GravekeepersDescendantEffect()
         {
-            int bestatk = Bot.GetMonsters().GetHighestAttackMonster().Attack;
-            if (Util.IsOneEnemyBetterThanValue(bestatk, true))
-            {
-                AI.SelectCard(Enemy.GetMonsters().GetHighestAttackMonster());
-                return true;
-            }
-            return false;
-        }
+            // 末裔不能解放自身。优先把能从墓地检索的召唤师用作代价。
+            var tribute = Bot.GetFaceupMonsters()
+                .Where(c => c != Card && (c.HasSetcode(0x2e) || c.IsCode(CardId.GravekeepersRecruiter,
+                    CardId.GravekeepersSpy, CardId.GravekeepersAssailant, CardId.GravekeepersCommandant,
+                    CardId.GravekeepersDescendant)))
+                .OrderByDescending(c => c.IsCode(CardId.GravekeepersRecruiter))
+                .ThenBy(c => c.Attack)
+                .FirstOrDefault();
+            if (tribute == null) return false;
 
+            int power = Bot.GetFaceupMonsters().Where(c => c != tribute).Select(c => c.Attack).DefaultIfEmpty().Max();
+            var target = Enemy.GetFaceupMonsters()
+                .Where(c => c.GetDefensePower() >= power && !c.IsShouldNotBeTarget() && !c.IsShouldNotBeMonsterTarget())
+                .MaxBy(c => c.GetDefensePower());
+            if (target == null) return false;
+            AI.SelectCard(tribute);
+            AI.SelectNextCard(target);
+            return true;
+        }
     }
 }

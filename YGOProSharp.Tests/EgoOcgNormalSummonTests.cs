@@ -96,6 +96,22 @@ public sealed class EgoOcgNormalSummonTests
         var field = Enumerable.Range(0, 5).Select(i => duel.AddCard((uint)(10 + i), 0, 0,
             CardLocation.MonsterZone, i, CardPosition.FaceUpAttack)).ToArray();
         var card = InHand(duel, 1, 7);
+        int checks = 0;
+        var check = duel.CreateEffect(card);
+        check.Type = EgoEffectType.Single;
+        check.Code = EgoEffectCode.MaterialCheck;
+        check.ValueFunc = (_, summoned) =>
+        {
+            Assert.Same(card, summoned);
+            Assert.Equal([field[1], field[3]], card.SummonMaterials);
+            Assert.All(card.SummonMaterials, mat =>
+            {
+                Assert.Same(card, mat.ReasonCard);
+                Assert.Equal(CardLocation.MonsterZone, mat.Location);
+            });
+            return ++checks;
+        };
+        card.RegisterEffect(check);
         var lua = duel.LuaBridge;
         Assert.Contains(card, Next<EgoIdlePrompt>(duel).Summonable);
         Assert.False(duel.CheckTribute(card, 2, 2, new EgoGroup([field[0], field[1]]), 0, 8));
@@ -114,8 +130,10 @@ public sealed class EgoOcgNormalSummonTests
         Assert.Empty(duel.Players[0].Grave);
         Assert.Empty(card.SummonMaterials);
         Assert.Equal(CardLocation.Hand, card.Location);
+        Assert.Equal(0, checks);
         duel.SetResponse(EgoResponseDecoder.EncodeCardSelection(1, 3));
         Next<EgoIdlePrompt>(duel);
+        Assert.Equal(1, checks);
         Assert.Same(card, duel.Players[0].MonsterZones[3]);
         Assert.Equal(EgoSummonType.Advance, card.SummonType);
         Assert.Equal([field[1], field[3]], card.SummonMaterials);

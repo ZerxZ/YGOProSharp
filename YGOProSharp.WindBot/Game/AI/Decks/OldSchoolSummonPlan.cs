@@ -1,22 +1,9 @@
 namespace WindBot.Game.AI.Decks;
 
-/// <summary>同一执行器的直攻与额外通召判断，按最新的公开场面重新计算。</summary>
+/// <summary>检查额外通召是否有用，每回合只尝试一次二重召唤。</summary>
 internal sealed class OldSchoolSummonPlan(Duel duel)
 {
     private int _lastDoubleSummon;
-
-    internal bool CanFinishDirectly(int addedAttack)
-    {
-        if (!duel.MainPhase.CanBattlePhase || duel.Fields[1].GetMonsterCount() != 0
-            || duel.Fields[1].HasInSpellZone(OldSchoolExecutor.CardId.SwordsOfRevealingLight, true, true))
-            return false;
-
-        long damage = addedAttack;
-        foreach (var monster in duel.Fields[0].MonsterZone)
-            if (monster != null && monster.IsFaceup() && monster.IsAttack() && !monster.Attacked && monster.Attack > 0)
-                damage += monster.Attack;
-        return damage >= duel.Fields[1].LifePoints;
-    }
 
     internal bool DoubleSummon()
     {

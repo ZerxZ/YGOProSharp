@@ -28,6 +28,35 @@ public sealed class EgoOcgModernWireTests
         Assert.Equal(Hex(body), frame.RawMessage[1..]);
     }
 
+    [Fact]
+    public void ClassicUsesPrintedCodeForRenamedCardsFromSelectionThroughResolution()
+    {
+        using var duel = Create(EgoApiProfile.Classic);
+        var card = CreateMonster(duel);
+        var rename = duel.CreateEffect(card);
+        rename.Type = EgoEffectType.Single;
+        rename.Code = EgoEffectCode.ChangeCode;
+        rename.IntValue = 12345;
+        card.RegisterEffect(rename);
+        Assert.Equal(12345u, card.GetCode());
+
+        var buffer = duel.Messages;
+        buffer.WriteSelectCard(1, false, 1, 1, [card]);
+        buffer.WriteMove(card, 0, card.GetInfoLocation(), EgoReason.Effect);
+        buffer.WriteSummoning(GameMessage.SpSummoning, card);
+        buffer.WriteChaining(new EgoChainLink
+        {
+            Effect = rename, Handler = card, TriggerPlayer = 1, TriggerCode = card.GetCode(),
+            Context = new EgoEffectContext { Duel = duel, Effect = rename, Handler = card, TriggerPlayer = 1 }
+        });
+
+        var frames = buffer.DrainFrames();
+        Assert.Equal(4, frames.Count);
+        Assert.Equal(Code, BinaryPrimitives.ReadUInt32LittleEndian(frames[0].RawMessage.AsSpan(6)));
+        foreach (var frame in frames.Skip(1))
+            Assert.Equal(Code, BinaryPrimitives.ReadUInt32LittleEndian(frame.RawMessage.AsSpan(1)));
+    }
+
     [Theory]
     [InlineData(EgoApiProfile.Edo)]
     [InlineData(EgoApiProfile.Kcg)]

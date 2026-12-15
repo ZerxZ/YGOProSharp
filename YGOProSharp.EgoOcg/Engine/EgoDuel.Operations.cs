@@ -325,10 +325,22 @@ public sealed partial class EgoDuel
         return false;
     }
 
+    private bool IsImmuneToDestruction(EgoCard card, EgoReason reason) =>
+        (reason & (EgoReason.Effect | EgoReason.Rule | EgoReason.Cost)) == EgoReason.Effect
+        && card.IsImmuneToEffect(Chains.ReasonEffect);
+
     public int Destroy(EgoCard card, EgoReason reason, CardLocation dest = CardLocation.Grave)
     {
-        if (card is null)
+        if (card is null || IsImmuneToDestruction(card, reason))
+        {
+            LastOperatedGroup = new EgoGroup();
             return 0;
+        }
+        return DestroyAffectedCard(card, reason, dest);
+    }
+
+    private int DestroyAffectedCard(EgoCard card, EgoReason reason, CardLocation dest)
+    {
         if ((reason & EgoReason.Effect) != 0)
         {
             if (card.HasActiveEffect(EgoEffectCode.IndestructibleEffect) ||
@@ -369,9 +381,11 @@ public sealed partial class EgoDuel
         EventBus.EnterCompoundAction();
         try
         {
-            foreach (EgoCard card in group.ToList())
+            // 同时破坏时先确定受影响的卡。提供免疫的卡先离场，不能改变同组其余卡的结果。
+            var affected = group.Where(card => !IsImmuneToDestruction(card, reason)).ToList();
+            foreach (EgoCard card in affected)
             {
-                if (Destroy(card, reason, dest) > 0)
+                if (DestroyAffectedCard(card, reason, dest) > 0)
                     operated.Add(card);
             }
         }

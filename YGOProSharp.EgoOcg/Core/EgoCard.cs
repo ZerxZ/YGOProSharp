@@ -113,7 +113,7 @@ public sealed class EgoCard
     /// <summary>指向本卡的持续取对象卡列表（双向图，与 <see cref="TargetCards"/> 互为反向边）。</summary>
     public List<EgoCard> OwnerTargetCards { get; } = [];
     public List<EgoCard> XyzMaterials { get; } = [];
-    /// <summary>通过 <c>Card.SetMaterial(g)</c> 登记的融合/同调/超量/连接/仪式素材。</summary>
+    /// <summary>通常召唤、同调召唤或脚本调用 <c>Card.SetMaterial(g)</c> 时登记的素材。</summary>
     public List<EgoCard> SummonMaterials { get; } = [];
     public Dictionary<ushort, ushort> Counters { get; } = [];
     public HashSet<ushort> CounterPermits { get; } = [];
@@ -980,6 +980,19 @@ public sealed class EgoCard
              | ((uint)((byte)Location) << 8)
              | ((uint)(Sequence & 0xFF) << 16)
              | ((uint)((byte)Position) << 24);
+    }
+
+    // 召唤素材是一次召唤的记录，与之后叠放、取除的超量素材分开维护。
+    internal void SetSummonMaterials(IEnumerable<EgoCard> materials)
+    {
+        SummonMaterials.Clear();
+        SummonMaterials.AddRange(materials);
+        foreach (var material in SummonMaterials)
+            material.ReasonCard = this;
+
+        // 素材尚未离场。脚本可读取当时的等级、属性和卡名，并在回调中登记新效果。
+        foreach (var check in GetActiveEffects(EgoEffectCode.MaterialCheck))
+            check.EvaluateIntValue(this);
     }
 
     public void RegisterEffect(EgoEffect effect)

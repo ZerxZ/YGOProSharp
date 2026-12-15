@@ -2,12 +2,15 @@ using WindBot;
 using WindBot.Game.AI.Lua;
 using YGOProSharp.EgoOcg.Engine;
 using YGOProSharp.SinglePlayer;
+using static YGOProSharp.Tests.TestSupport.RealDeckDuel;
+using Cyber = WindBot.Game.AI.Decks.CyberDragonExecutor.CardId;
+using Yubel = WindBot.Game.AI.Decks.YubelExecutor.CardId;
 using Burn = WindBot.Game.AI.Decks.BurnExecutor.CardId;
 using OldSchool = WindBot.Game.AI.Decks.OldSchoolExecutor.CardId;
 
 namespace YGOProSharp.Tests;
 
-public sealed class WindBotRealDeckTests
+public sealed partial class WindBotRealDeckTests
 {
     [Theory]
     [InlineData(true, "OldSchool")]
@@ -47,47 +50,16 @@ public sealed class WindBotRealDeckTests
         Assert.Equal(400, result.OpponentSide.LifePoints);
     }
 
-    private static LocalDuelResources LoadAssets(IOcgRuntime runtime)
-    {
-        var root = FindRepositoryRoot();
-        string assets = Environment.GetEnvironmentVariable("YGO_TEST_ASSETS")
-            ?? Path.Combine(root, "YGOProSharp.Cli", "bin", "Release", "net10.0");
-        var db = Path.Combine(assets, "cards.cdb");
-        Assert.SkipUnless(File.Exists(db), $"缺少 {db}，可通过 YGO_TEST_ASSETS 指定实卡资源目录。");
-        string[] scripts = ["constant.lua", "utility.lua", $"c{OldSchool.DoubleSummon}.lua", $"c{Burn.ThunderShort}.lua",
-            $"c{Burn.MagicCylinder}.lua", $"c{Burn.TremendousFire}.lua", $"c{Burn.DarkRoomofNightmare}.lua"];
-        foreach (string script in scripts)
-            Assert.SkipUnless(File.Exists(Path.Combine(assets, "script", script)), $"实卡资源缺少 script/{script}。");
-        var manager = new SqliteCardDatabaseManager();
-        var cards = manager.LoadCards([db]);
-        var names = manager.LoadNamedCards(db);
-        runtime.Initialize(new OcgRuntimeOptions(assets, "script", "cards.cdb",
-            new RepositoryCardDataProvider(cards), new FileScriptProvider(assets, "script")));
-
-        return new(runtime.DuelFactory, cards, names);
-    }
-
-    // 仅调整内置卡组顺序。每张起手卡都从原卡组扣除，防止意外多放一张。
-    private static YdkDeckData FixedOrder(string name, params int[] first)
-    {
-        var path = Path.Combine(FindRepositoryRoot(), "YGOProSharp.WindBot", "Decks", $"AI_{name}.ydk");
-        var deck = YdkSerializer.LoadFile(path);
-        var remaining = deck.Main.ToList();
-        foreach (int code in first)
-            Assert.True(remaining.Remove(code), $"{name} 缺少 {code}");
-        return deck with { Main = [.. first, .. remaining] };
-    }
-
     private static AgentObservation Play(bool managed, string executor, int lp, bool summon, params int[] opening)
     {
         using IOcgRuntime runtime = managed ? new EgoOcgRuntime() : new NativeOcgRuntime();
-        var resources = LoadAssets(runtime);
         var player = FixedOrder("OldSchool", OldSchool.LusterDragon, OldSchool.InsectKnight, OldSchool.ArchfiendSoldier,
             OldSchool.GeneWarpedWarwolf, OldSchool.Frostosaurus);
-        var deckName = executor;
-        if (executor.StartsWith("ExampleOldSchool.", StringComparison.Ordinal))
+        bool scripted = executor.StartsWith("ExampleOldSchool.", StringComparison.Ordinal);
+        var deck = FixedOrder(scripted ? "OldSchool" : executor, opening);
+        var resources = LoadAssets(runtime, player, deck);
+        if (scripted)
         {
-            deckName = "OldSchool";
             bool ers = executor.EndsWith(".ers", StringComparison.Ordinal);
             Assert.SkipUnless(!ers || NLuaRuntime.Instance.IsEraScriptAvailable, "本机未提供 EraScript 编译器。");
             string script = ers ? """
@@ -107,7 +79,7 @@ public sealed class WindBotRealDeckTests
                 }
             };
         }
-        var bot = new WindBotInfo { Deck = executor, DeckData = FixedOrder(deckName, opening), Hand = 1, Chat = false };
+        var bot = new WindBotInfo { Deck = executor, DeckData = deck, Hand = 1, Chat = false };
         using var duel = LocalDuel.Create(resources,
             new GameOptions { NoCheckDeck = true, NoShuffleDeck = true, StartLp = lp });
         duel.Start(player, bot);
@@ -130,85 +102,93 @@ public sealed class WindBotRealDeckTests
         return duel.View;
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void FullDeckDuelFinishesWithBattleTrapAndNoRetries(bool managed)
+    // 固定猜拳结果。Burn 选择先攻，挑战者在第二回合开始展开。
+    private static WindBotInfo Challenger(string name, params int[] opening) => new()
     {
-        using IOcgRuntime runtime = managed ? new EgoOcgRuntime() : new NativeOcgRuntime();
-        var resources = LoadAssets(runtime);
-        var options = new ServerOptions
-        {
-            EnableNetworkListener = false,
-            Game = new GameOptions { NoCheckDeck = true, NoShuffleDeck = true, GameTimer = 0, StartLp = 8000 }
-        };
-        using var host = new YGOProSharpServerHost(resources.DuelFactory, resources.Cards, options);
-        using var bots = new WindBotService(resources.BotOptions);
-        host.StartEmbedded();
-        // 两席各自只统计重试，公开连锁和伤害从一个席位取一次，避免重复计数。
-        using var first = host.CreateLocalTransport();
-        using var second = host.CreateLocalTransport();
-        int turns = 0, retries = 0, reason = -1, winner = -1;
-        var chains = new List<int>();
-        var damage = new List<(int Turn, int Side, int Amount)>();
-        first.DataReceived += CountRetry;
-        second.DataReceived += CountRetry;
-        void CountRetry(byte[] packet)
-        {
-            if (packet.Length >= 2 && packet[0] == (byte)StocMessage.GameMsg && packet[1] == (byte)GameMessage.Retry)
-                retries++;
-        }
-        first.DataReceived += packet =>
-        {
-            if (packet.Length < 2 || packet[0] != (byte)StocMessage.GameMsg)
-                return;
-            switch ((GameMessage)packet[1])
-            {
-                case GameMessage.NewTurn:
-                    turns++;
-                    break;
-                case GameMessage.Damage:
-                    damage.Add((turns, packet[2], BinaryPrimitives.ReadInt32LittleEndian(packet.AsSpan(3))));
-                    break;
-                case GameMessage.Win:
-                    winner = packet[2];
-                    reason = packet[3];
-                    break;
-                case GameMessage.Chaining:
-                    chains.Add(BinaryPrimitives.ReadInt32LittleEndian(packet.AsSpan(2)));
-                    break;
-            }
-        };
-        using var old = bots.CreateLocalClient(new WindBotInfo
-        {
-            Name = "OldSchool", Hand = 1, Chat = false, Deck = "OldSchool",
-            DeckData = FixedOrder("OldSchool", OldSchool.AlexandriteDragon, OldSchool.GeneWarpedWarwolf,
-                OldSchool.DoubleSummon, OldSchool.Fissure, OldSchool.Fissure, OldSchool.LusterDragon)
-        }, first, (int)options.ClientVersion);
-        old.Tick();
-        host.Tick();
-        old.Tick();
-        using var burn = bots.CreateLocalClient(new WindBotInfo
-        {
-            Name = "Burn", Hand = 2, Chat = false, Deck = "Burn",
-            DeckData = FixedOrder("Burn", Burn.MagicCylinder, Burn.TremendousFire, Burn.TremendousFire,
+        Name = name, Deck = "AI_" + name, Hand = 1, Chat = false,
+        DeckData = FixedOrder(name, opening),
+        Strategy = name == "Yubel" ? YubelStrategy.Create() : null
+    };
+
+    private static WindBotInfo BurnStarter(bool withTrap = false) => new()
+    {
+        Name = "Burn", Deck = "AI_Burn", Hand = 2, Chat = false,
+        DeckData = withTrap
+            ? FixedOrder("Burn", Burn.MagicCylinder, Burn.TremendousFire, Burn.TremendousFire,
                 Burn.DarkRoomofNightmare, Burn.ThunderShort, Burn.TremendousFire)
-        }, second, (int)options.ClientVersion);
-        for (int i = 0; i < 1500 && reason < 0; ++i)
-        {
-            old.Tick();
-            burn.Tick();
-            host.Tick();
-        }
-        // Burn 先攻。火炎地狱同时伤害双方，魔法筒只伤害攻击方，两种情况都要追加 300 点。
+            : FixedOrder("Burn", Burn.TremendousFire, Burn.TremendousFire, Burn.TremendousFire,
+                Burn.LavaGolem, Burn.LavaGolem, Burn.LavaGolem, Burn.ThunderShort, Burn.ThunderShort)
+    };
+
+    [Fact]
+    public void FullDeckDuelFinishesWithBattleTrapAndNoRetries()
+    {
+        var old = Challenger("OldSchool", OldSchool.AlexandriteDragon, OldSchool.GeneWarpedWarwolf,
+            OldSchool.DoubleSummon, OldSchool.Fissure, OldSchool.Fissure, OldSchool.LusterDragon);
+        var events = Compare(old, BurnStarter(withTrap: true), finalTurn: 4);
+        var chains = events.Where(e => e.Kind == GameMessage.Chaining).Select(e => e.Value).ToList();
+        var damage = events.Where(e => e.Kind == GameMessage.Damage).ToList();
         Assert.Contains(Burn.MagicCylinder, chains);
         Assert.Equal(5, chains.Count(code => code == Burn.DarkRoomofNightmare)); // 首次发动和四次诱发
-        Assert.Equal([1, 1, 2, 3], damage.Where(d => d.Side == 1 && d.Amount == 300).Select(d => d.Turn));
+        Assert.Equal([1, 1, 2, 3], damage.Where(e => e.Player == 1 && e.Value == 300).Select(e => e.Turn));
         // 第二回合被无效的攻击者在第四回合也能正常攻击。
-        Assert.Equal([1900, 2000, 2000], damage.Where(d => d.Turn == 4 && d.Side == 0).Select(d => d.Amount).Order());
-        Assert.Equal(4, turns);
-        Assert.Equal(1, winner);
-        Assert.Equal(1, reason);
-        Assert.Equal(0, retries);
+        Assert.Equal([1900, 2000, 2000], damage.Where(e => e.Turn == 4 && e.Player == 0).Select(e => e.Value).Order());
+    }
+
+    [Fact]
+    public void BlueEyesAlternativeKeepsItsPrintedCodeAfterRevealingWhiteDragon()
+    {
+        const int white = 89631139, alternative = 38517737, silver = 87025064, returnLords = 6853254;
+        var blue = Challenger("BlueEyes", white, alternative, silver, silver, returnLords, returnLords, white, white);
+        var events = Compare(blue, BurnStarter(), finalTurn: 6);
+        Assert.Contains(new PublicEvent(2, GameMessage.SpSummoning, 1, alternative), events);
+        Assert.Equal([2, 4, 6], events.Where(e => e is { Kind: GameMessage.Damage, Player: 0, Value: 3000 }).Select(e => e.Turn));
+    }
+
+    [Fact]
+    public void PowerBondChoosesCyberEndForLethalWithThreeHandMaterials()
+    {
+        var cyber = Challenger("CyberDragon", Cyber.CyberDragon, Cyber.CyberDragon, Cyber.CyberDragon,
+            Cyber.PowerBond, Cyber.CyberLaserDragon, Cyber.CyberBarrierDragon);
+        var events = Compare(cyber, BurnStarter(), finalTurn: 2);
+        Assert.Contains(new PublicEvent(2, GameMessage.Chaining, 1, Cyber.PowerBond), events);
+        Assert.Contains(new PublicEvent(2, GameMessage.SpSummoning, 1, Cyber.CyberEndDragon), events);
+        Assert.Contains(new PublicEvent(2, GameMessage.Damage, 0, 8000), events);
+    }
+
+    [Fact]
+    public void CyberTwinFusesFromHandAndAttacksTwice()
+    {
+        var cyber = Challenger("CyberDragon", Cyber.CyberDragon, Cyber.CyberDragon, Cyber.Polymerization,
+            Cyber.CyberLaserDragon, Cyber.CyberBarrierDragon, Cyber.EvolutionBurst, Cyber.EvolutionBurst);
+        var events = Compare(cyber, BurnStarter(), finalTurn: 4);
+        Assert.Contains(new PublicEvent(2, GameMessage.Chaining, 1, Cyber.Polymerization), events);
+        Assert.Contains(new PublicEvent(2, GameMessage.SpSummoning, 1, Cyber.CyberTwinDragon), events);
+        Assert.Equal([2800, 2800], events.Where(e => e is { Turn: 2, Kind: GameMessage.Damage, Player: 0 }).Select(e => e.Value));
+    }
+
+    [Theory]
+    [InlineData(Yubel.TERRAFORMING, true)]
+    [InlineData(Yubel.TERRAFORMING, false)]
+    [InlineData(Yubel.SPIRIT_GATES, false)]
+    public void YubelSearchLeadsToContactFusionAndSurvivesLavaGolem(int search, bool withMaxxC)
+    {
+        const int ash = 14558127, maxxC = 23434538;
+        var yubel = withMaxxC
+            ? Challenger("Yubel", search, ash, ash, maxxC, maxxC, ash)
+            : Challenger("Yubel", search, ash, ash, ash, Yubel.ABOMINABLE_CHAMBER, Yubel.FIENDSMITHS_PARADISE);
+        int phantomTurn = search == Yubel.SPIRIT_GATES ? 4 : 2;
+        var events = Compare(yubel, BurnStarter(), finalTurn: phantomTurn + 2);
+        Assert.Contains(new PublicEvent(2, GameMessage.Chaining, 1, search), events);
+        Assert.Contains(new PublicEvent(2, GameMessage.SpSummoning, 1, Yubel.NECROQUIP), events);
+        Assert.Contains(new PublicEvent(phantomTurn, GameMessage.SpSummoning, 1, Yubel.PHANTOM_OF_YUBEL), events);
+        Assert.Contains(new PublicEvent(phantomTurn + 1, GameMessage.SpSummoning, 1, Burn.LavaGolem), events);
+        if (search == Yubel.TERRAFORMING)
+            Assert.Contains(new PublicEvent(2, GameMessage.SpSummoning, 1, Yubel.YUBEL_TERROR_INCARNATE), events);
+        if (withMaxxC)
+        {
+            Assert.Equal(new PublicEvent(1, GameMessage.Chaining, 1, maxxC), events[1]);
+            Assert.Contains(new PublicEvent(3, GameMessage.Chaining, 1, Yubel.FIENDSMITHS_REQUIEM), events);
+        }
     }
 }

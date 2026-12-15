@@ -82,47 +82,33 @@ namespace WindBot.Game.AI.Decks
             AddExecutor(ExecutorType.Repos, DefaultMonsterRepos);
         }
 
-        private bool ShuraTheBlueFlameSummon()
-        {
-            if (Bot.HasInMonstersZone(CardId.SiroccoTheDawn) && Bot.GetMonsters().GetHighestAttackMonster().Attack < 3800)
-                return true;
-            return false;
-        }
+        private bool ShuraTheBlueFlameSummon() =>
+            Bot.HasInMonstersZone(CardId.SiroccoTheDawn)
+                && Bot.GetMonsters().GetHighestAttackMonster()?.Attack < 3800;
 
         private bool BlackWhirlwindEffect()
         {
-            if (Card.Location == CardLocation.Hand && Bot.HasInSpellZone(Card.Id))
-                return false;
-            if (ActivateDescription == -1 || ActivateDescription == Util.GetStringId((int)Card.Id,0))
-                AI.SelectCard(CardId.GaleTheWhirlwind);
+            // 魔法卡的发动没有检索询问。等通常召唤触发后再登记检索顺序。
+            if (Card.Location != CardLocation.SpellZone || !Card.IsFaceup()) return true;
+            if (Bot.HasInHandOrHasInMonstersZone(CardId.GaleTheWhirlwind))
+                AI.SelectCard(CardId.BoraTheSpear, CardId.KrisTheCrackOfDawn, CardId.KalutTheMoonShadow, CardId.GaleTheWhirlwind);
+            else
+                AI.SelectCard(CardId.GaleTheWhirlwind, CardId.BoraTheSpear, CardId.KalutTheMoonShadow);
             return true;
         }
 
-        private bool SiroccoTheDawnSummon()
-        {
-            int OpponentMonster = Enemy.GetMonsterCount();
-            int AIMonster = Bot.GetMonsterCount();
-            if (OpponentMonster != 0 && AIMonster == 0)
-                return true;
-            return false;
-        }
+        private bool SiroccoTheDawnSummon() =>
+            Enemy.GetMonsterCount() > 0 && Bot.GetMonsterCount() == 0;
 
-        private bool BoraTheSpearEffect()
-        {
-            List<ClientCard> monster = Bot.GetMonsters();
-            foreach (ClientCard card in monster)
-                if (card != null && card.IsCode(CardId.KrisTheCrackOfDawn, CardId.KalutTheMoonShadow, CardId.GaleTheWhirlwind, CardId.BoraTheSpear, CardId.SiroccoTheDawn, CardId.ShuraTheBlueFlame, CardId.BlizzardTheFarNorth))
-                    return true;
-            return false;
-        }
+        private static bool IsBlackwing(ClientCard c) =>
+            c.HasSetcode(0x33) || c.IsCode(CardId.MistralTheSilverShield, CardId.KrisTheCrackOfDawn, CardId.KalutTheMoonShadow, CardId.GaleTheWhirlwind,
+                CardId.BoraTheSpear, CardId.SiroccoTheDawn, CardId.ShuraTheBlueFlame, CardId.BlizzardTheFarNorth);
 
-        private bool KalutTheMoonShadowSummon()
-        {
-            foreach (ClientCard card in Bot.Hand)
-                if (card != null && card.IsCode(CardId.KrisTheCrackOfDawn, CardId.GaleTheWhirlwind, CardId.BoraTheSpear, CardId.SiroccoTheDawn, CardId.ShuraTheBlueFlame, CardId.BlizzardTheFarNorth))
-                    return false;
-            return true;
-        }
+        private bool BoraTheSpearEffect() =>
+            Bot.GetMonsters().Any(IsBlackwing);
+
+        private bool KalutTheMoonShadowSummon() =>
+            !Bot.Hand.Any(c => IsBlackwing(c) && !c.IsCode(CardId.KalutTheMoonShadow));
 
         private bool BlizzardTheFarNorthSummon()
         {
@@ -134,26 +120,18 @@ namespace WindBot.Game.AI.Decks
 
         private bool DeltaCrowAntiReverseEffect()
         {
-            int Count = 0;
-
-            List<ClientCard> monster = Bot.GetMonsters();
-            foreach (ClientCard card in monster)
-                if (card != null && card.IsCode(CardId.KrisTheCrackOfDawn, CardId.KalutTheMoonShadow, CardId.GaleTheWhirlwind, CardId.BoraTheSpear, CardId.SiroccoTheDawn, CardId.ShuraTheBlueFlame, CardId.BlizzardTheFarNorth))
-                    Count++;
-
-            if (Count == 3)
-                return true;
-            return false;
+            if (!Enemy.GetSpells().Any(c => c.IsFacedown())) return false;
+            int count = Bot.GetFaceupMonsters().Count(IsBlackwing);
+            return Card.Location == CardLocation.Hand ? count == 3 : count > 0;
         }
 
         private bool GaleTheWhirlwindEffect()
         {
-            if (Card.Position == (int)CardPosition.FaceUp)
-            {
-                AI.SelectCard(Enemy.GetMonsters().GetHighestAttackMonster());
-                return true;
-            }
-            return false;
+            if (!Card.IsFaceup()) return false;
+            var target = Enemy.GetMonsters().GetHighestAttackMonster(canBeTarget: true);
+            if (target == null) return false;
+            AI.SelectCard(target);
+            return true;
         }
 
         private bool AttackUpEffect()

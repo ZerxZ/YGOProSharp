@@ -7,6 +7,12 @@ namespace WindBot.Game.AI
 {
     public static class CardExtension
     {
+        /// <summary>匹配连锁快照与当前候选。同名的不同格位或不同控制者不能互相替代。</summary>
+        internal static bool MatchesSnapshot(this ClientCard card, ClientCard snapshot) =>
+            card != null && snapshot != null && (ReferenceEquals(card, snapshot)
+                || (card.Id == snapshot.Id && card.Controller == snapshot.Controller
+                    && card.Location == snapshot.Location && card.Sequence == snapshot.Sequence));
+
         /// <summary>
         /// Is this monster is invincible to battle?
         /// </summary>

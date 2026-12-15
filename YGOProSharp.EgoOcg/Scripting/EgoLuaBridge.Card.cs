@@ -297,8 +297,8 @@ public sealed partial class EgoLuaBridge
     [EgoLuaMethod("Card", "IsFaceup", Summary = "判断卡片是否为表侧表示", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool CardIsFaceup(EgoCard c) => c.IsFaceUp;
 
-    [EgoLuaMethod("Card", "IsFaceupEx", Summary = "判断卡片为表侧表示或处于手牌/墓地等公开判定区", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public bool CardIsFaceupEx(EgoCard c) => c.IsFaceUp || c.Location is CardLocation.Hand or CardLocation.Grave;
+    [EgoLuaMethod("Card", "IsFaceupEx", Summary = "判断卡片为表侧表示，或位于手牌、卡组、墓地", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
+    public bool CardIsFaceupEx(EgoCard c) => c.IsFaceUp || c.Location is CardLocation.Hand or CardLocation.Deck or CardLocation.Grave;
 
     [EgoLuaMethod("Card", "IsFacedown", Summary = "判断卡片是否为里侧表示", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool CardIsFacedown(EgoCard c) => c.IsFaceDown;
@@ -482,22 +482,19 @@ public sealed partial class EgoLuaBridge
     public bool CardIsCanOverlay(EgoCard c) => !c.IsType(CardType.Token);
 
     [EgoLuaMethod("Card", "GetMaterial", Summary = "获取卡片关联素材集合", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public EgoGroup CardGetMaterial(EgoCard c) =>
-        c.SummonMaterials.Count > 0 ? new EgoGroup(c.SummonMaterials) : new EgoGroup(c.XyzMaterials);
+    public EgoGroup CardGetMaterial(EgoCard c) => new(c.SummonMaterials);
 
     [EgoLuaMethod("Card", "GetMaterialCount", Summary = "获取卡片关联素材数量", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public int CardGetMaterialCount(EgoCard c) =>
-        c.SummonMaterials.Count > 0 ? c.SummonMaterials.Count : c.XyzMaterials.Count;
+    public int CardGetMaterialCount(EgoCard c) => c.SummonMaterials.Count;
 
     [EgoLuaMethod("Card", "SetMaterial", Summary = "记录召唤该卡片所使用的素材（兼容单张 Card 或 Group）", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public void CardSetMaterial(EgoCard c, object? cardOrGroup = null)
-    {
-        c.SummonMaterials.Clear();
-        if (cardOrGroup is EgoCard single)
-            c.SummonMaterials.Add(single);
-        else if (cardOrGroup is EgoGroup g)
-            c.SummonMaterials.AddRange(g);
-    }
+    public void CardSetMaterial(EgoCard c, object? cardOrGroup = null) =>
+        c.SetSummonMaterials(cardOrGroup switch
+        {
+            EgoCard card => [card],
+            EgoGroup group => group,
+            _ => []
+        });
 
     [EgoLuaMethod("Card", "IsCanBeSynchroMaterial", Summary = "判断怪兽是否可作为同调素材", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool CardIsCanBeSynchroMaterial(EgoCard c, EgoCard? sc = null, EgoCard? tuner = null) =>
@@ -505,8 +502,14 @@ public sealed partial class EgoLuaBridge
         !c.HasActiveEffect(EgoEffectCode.CannotBeMaterial) && !c.HasActiveEffect(EgoEffectCode.CannotBeSynchroMaterial);
 
     [EgoLuaMethod("Card", "IsCanBeXyzMaterial", Summary = "判断怪兽是否可作为超量素材", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public bool CardIsCanBeXyzMaterial(EgoCard c, EgoCard? xyzc = null) =>
-        c.IsMonster && c.IsFaceUp && !c.IsType(CardType.Token) && !c.IsType(CardType.Xyz) && !c.IsType(CardType.Link);
+    public bool CardIsCanBeXyzMaterial(EgoCard c, EgoCard? xyzc = null)
+    {
+        // 素材资格和等级是独立条件。叠放召唤可直接使用其他超量怪兽，无需满足通常的等级要求。
+        if ((c.Data.Type & (uint)CardType.Token) != 0 || (CardGetXyzType(c) & (uint)CardType.Monster) == 0
+            || CardIsForbidden(c) || c.HasActiveEffect(EgoEffectCode.CannotBeMaterial)) return false;
+        return !c.EnumerateAppliedEffects(exactCode: EgoEffectCode.CannotBeXyzMaterial)
+            .Any(effect => effect.EvaluateIntValue(xyzc) != 0);
+    }
 
     [EgoLuaMethod("Card", "IsCanBeFusionMaterial", Summary = "判断怪兽是否可作为融合素材", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool CardIsCanBeFusionMaterial(EgoCard c, EgoCard? fc = null) => c.IsMonster;
@@ -788,7 +791,7 @@ public sealed partial class EgoLuaBridge
     }
 
     [EgoLuaMethod("Card", "IsForbidden", Summary = "判断卡片是否处于禁止使用状态", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public bool CardIsForbidden(EgoCard c) { _ = c; return false; }
+    public bool CardIsForbidden(EgoCard c) => c.IsStatus(EgoCardStatus.Forbidden);
 
     [EgoLuaMethod("Card", "IsDualState", Summary = "判断二重怪兽是否处于再度召唤状态", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool CardIsDualState(EgoCard c) => c.HasActiveEffect(EgoEffectCode.DualStatus);

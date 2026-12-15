@@ -357,13 +357,22 @@ try {
 
 ### 真实卡组对战
 
-[实卡测试](../YGOProSharp.Tests/WindBotRealDeckTests.cs)读取仓库里的 [OldSchool](Decks/AI_OldSchool.ydk) 和 [Burn](Decks/AI_Burn.ydk)。测试只调整牌序，关闭洗牌与禁限表检查，在 EgoOcg 和原生 Classic 上使用相同的起手。默认从 `YGOProSharp.Cli/bin/Release/net10.0` 读取 `cards.cdb` 和 `script/`，也可以用 `YGO_TEST_ASSETS` 指向本地资源目录。缺少资源时实卡用例会报告跳过，[协议回放](../YGOProSharp.Tests/WindBotDeckRuleTests.cs)仍可独立运行。
+[实卡测试](../YGOProSharp.Tests/WindBotRealDeckTests.cs)默认从 `YGOProSharp.Cli/bin/Release/net10.0` 读取 `cards.cdb` 和 `script/`，也可以用 `YGO_TEST_ASSETS` 指向本地资源目录。需要与卡库配套的 Classic 脚本，包括 `constant.lua`、`utility.lua`、`procedure.lua` 和卡片脚本。缺少资源时实卡用例会报告跳过。准备好资源和本地 EraScript 编译器后，可用以下命令严格复测。
 
 ```powershell
-dotnet run --project YGOProSharp.Tests/YGOProSharp.Tests.csproj -c Release --no-build -- -class YGOProSharp.Tests.WindBotRealDeckTests
+dotnet run --project YGOProSharp.Tests/YGOProSharp.Tests.csproj -c Release --no-build -- -class YGOProSharp.Tests.WindBotRealDeckTests -failSkips -showLiveOutput
 ```
 
-三个固定局面检查二重召唤接六星上级召唤、保留两只直攻怪兽、低 LP 时避开自身伤害。第一组在 C#、Lua 示例与最小 ERS 规则组上分别验证。另有一场 8000 LP 的双 Bot 对战，核对魔法筒、噩梦之拷问室、后续攻击和双方重试次数。这些局面用于回归验证，无法据此估计随机起手的胜率。
+三个单机局面检查二重召唤接六星上级召唤、保留两只直攻怪兽、低 LP 时避开自身伤害。第一组在 C#、Lua 示例与最小 ERS 规则组上分别验证。
+
+[对战工具](../YGOProSharp.Tests/TestSupport/RealDeckDuel.cs)用同一套内置卡组分别在原生 Classic 和 EgoOcg 上运行 8000 LP 双 Bot 对局。固定起手和随机种子，关闭初始洗牌与禁限表检查。每局核对双方重试次数和运行错误，逐项比较回合、召唤、连锁、LP 变动、胜者和结束原因。以下六组固定起手用于回归验证，无法据此估计随机起手的胜率。
+
+| 挑战者 | 先攻对手 | 重点 |
+| --- | --- | --- |
+| [OldSchool](Decks/AI_OldSchool.ydk) | [Burn](Decks/AI_Burn.ydk) | 魔法筒、噩梦之拷问室与跨回合攻击 |
+| [青眼](Decks/AI_BlueEyes.ydk) | Burn | 青眼亚白龙改名后的卡号和直接攻击 |
+| [电子龙](Decks/AI_CyberDragon.ydk) | Burn | 手牌融合与电子双生龙连续攻击 |
+| [尤贝尔](Decks/AI_Yubel.ydk) | Burn | 星球改造起手两组（有无增殖的 G），解门起手一组。验证检索、接触融合与熔岩魔神解放后的应对 |
 
 ## 命令行与库式运行
 

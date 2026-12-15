@@ -218,8 +218,7 @@ public sealed partial class EgoDuel
         EventBus.EnterCompoundAction();
         try
         {
-            sc.SummonMaterials.Clear();
-            sc.SummonMaterials.AddRange(materials);
+            sc.SetSummonMaterials(materials);
             MoveGroup(materials, m => SendToGrave(m, EgoReason.Material | EgoReason.Synchro, player));
             return CommitSpecialPlacement(sc, player, position, EgoSummonType.Synchro, player, slot, Chains.ReasonEffect, true);
         }

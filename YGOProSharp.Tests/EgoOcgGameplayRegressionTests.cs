@@ -12,6 +12,17 @@ namespace YGOProSharp.Tests;
 
 public sealed class EgoOcgGameplayRegressionTests
 {
+    private static void PassOpeningWindows(EgoDuel duel)
+    {
+        // 抽卡阶段和准备阶段每方各有一次自由连锁机会。
+        for (int i = 0; i < 4 && duel.CurrentPrompt is EgoChainPrompt { Continuation: EgoChainContinuation.PhaseEvent }; i++)
+        {
+            duel.SetResponse(-1);
+            Assert.Equal(EgoDuelStatus.Awaiting, duel.Step());
+        }
+        Assert.IsType<EgoIdlePrompt>(duel.CurrentPrompt);
+    }
+
     [Fact]
     public void SpellTrapNeverPlacedSidewaysAndNormalizesAllZonePositionsAndQueryAlias()
     {
@@ -107,12 +118,20 @@ public sealed class EgoOcgGameplayRegressionTests
         // 4. 正常对局流程中盖放陷阱与发动魔法：验证魔陷永远竖置（0xA / 0x5），手牌为 0xA，墓地为 0x5
         duel.Start();
         AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step());
+        PassOpeningWindows(duel);
         AssertTrue(duel.Players[0].Hand.All(static c => c.Position == CardPosition.FaceDown));
 
         _ = duel.Messages.DrainFrames();
         // 盖放手牌第一张（陷阱卡）
         duel.SetResponse(EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.SpellTrapSet, 0));
         AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step());
+        var afterSet = Assert.IsType<EgoChainPrompt>(duel.CurrentPrompt);
+        Assert.Equal(EgoChainContinuation.AfterSummon, afterSet.Continuation);
+        Assert.Equal(1, afterSet.Player);
+        Assert.Same(forcedSet, Assert.Single(afterSet.Candidates).Handler);
+        duel.SetResponse(-1);
+        Assert.Equal(EgoDuelStatus.Awaiting, duel.Step());
+        Assert.IsType<EgoIdlePrompt>(duel.CurrentPrompt);
         EgoCard setTrap = duel.Players[0].EnumerateSpells().First();
         AssertEqual((int)CardPosition.FaceDown, (int)setTrap.Position);
 
@@ -2086,6 +2105,7 @@ public sealed class EgoOcgGameplayRegressionTests
         duel.Start();
         AssertEqual((int)EgoDuelStatus.Awaiting, (int)duel.Step());
 
+        PassOpeningWindows(duel);
         // A. 技能抽取在场时，流氓佣兵解放自身作 Cost 离场 -> 结算时不在场上，1000 伤害正常通过！
         AssertTrue(exiled.IsDisabled);
         int exiledActIdx = ((EgoIdlePrompt)duel.CurrentPrompt!).Activatable.ToList().FindIndex(e => ReferenceEquals(e.Handler, exiled));
@@ -2106,9 +2126,9 @@ public sealed class EgoOcgGameplayRegressionTests
         void PassToMainPhase(int player)
         {
             Assert.Equal(EgoDuelStatus.Awaiting, duel.Step());
-            for (int i = 0; i < 3 && duel.CurrentPrompt is EgoChainPrompt chain; i++)
+            for (int i = 0; i < 7 && duel.CurrentPrompt is EgoChainPrompt chain; i++)
             {
-                Assert.True(chain.Continuation is EgoChainContinuation.MainEnd or EgoChainContinuation.AfterDraw);
+                Assert.True(chain.Continuation is EgoChainContinuation.MainEnd or EgoChainContinuation.AfterDraw or EgoChainContinuation.PhaseEvent);
                 duel.SetResponse(-1);
                 Assert.Equal(EgoDuelStatus.Awaiting, duel.Step());
             }

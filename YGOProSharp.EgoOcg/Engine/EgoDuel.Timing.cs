@@ -40,7 +40,7 @@ public sealed partial class EgoDuel
 
     private static bool IsTwoSidedWindow(EgoChainContinuation window) => window is
         EgoChainContinuation.AfterDraw or EgoChainContinuation.NormalSummoning or
-        EgoChainContinuation.AfterSummon or EgoChainContinuation.AfterChain;
+        EgoChainContinuation.AfterSummon or EgoChainContinuation.AfterChain or EgoChainContinuation.PhaseEvent;
 
     internal void BeginChainTiming() => Array.Clear(_hintTiming);
 
@@ -60,6 +60,22 @@ public sealed partial class EgoDuel
             OfferPhaseResponse(TurnPlayer, window);
     }
 
+    // 即使先攻不抽牌，抽卡阶段和准备阶段仍允许双方发动自由连锁。没有候选时不发空询问。
+    private bool ProcessOpeningPhaseEvent(EgoTiming timing)
+    {
+        EventBus.BeginActionStep();
+        EventBus.Raise((EgoEffectCode)((uint)EgoEffectCode.EventPhase | (uint)CurrentPhase), TurnPlayer, null, EgoReason.Rule);
+        if (IsEnded || EventBus.TryProcessPendingTriggers(EgoChainContinuation.IdleMainPhase))
+            return true;
+
+        var previous = _hintTiming[TurnPlayer];
+        _hintTiming[TurnPlayer] = timing;
+        if (OfferPhaseResponse(TurnPlayer, EgoChainContinuation.PhaseEvent))
+            return true;
+        _hintTiming[TurnPlayer] = previous;
+        return false;
+    }
+
     private bool OfferPhaseResponse(int player, EgoChainContinuation window)
     {
         // 此处仅处理尚未起链的时点。实际发动后由连锁处理器接管，结算完回到原阶段。
@@ -67,12 +83,14 @@ public sealed partial class EgoDuel
         // 召唤无效时点只接受和宣言事件相关的效果，不允许普通自由连锁。
         if (window != EgoChainContinuation.NormalSummoning)
             Chains.CollectChainableResponses(player, effects);
-        if (effects.Count == 0 && !PromptEmptyChains)
+        if (effects.Count == 0 && (!PromptEmptyChains || window == EgoChainContinuation.PhaseEvent))
         {
             if (IsTwoSidedWindow(window) && player == TurnPlayer)
                 return OfferPhaseResponse(1 - player, window);
             return false;
         }
+        if (window == EgoChainContinuation.PhaseEvent)
+            Hint(1, player, CurrentPhase == DuelPhase.Draw ? 20u : 21u);
         IssuePrompt(new EgoChainPrompt(player, effects, window));
         return true;
     }

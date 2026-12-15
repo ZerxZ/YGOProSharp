@@ -82,8 +82,9 @@ public readonly ref partial struct EgoBinaryWriter(ArrayBufferWriter<byte> buffe
 
     internal void WriteCardRef(EgoCard card, bool byteSequence = false, bool fieldOnly = false)
     {
+        // 消息始终使用卡片数据中的卡号。改名效果仅改变规则判定和查询别名。
         // Classic 将场外效果标记放在卡号最高位。现代帧由 WriteEffectDetails 单独写标记。
-        WriteUInt32(IsModern ? card.Data.Code : card.Code | (fieldOnly ? 0x80000000u : 0u));
+        WriteUInt32(card.Data.Code | (!IsModern && fieldOnly ? 0x80000000u : 0u));
         WriteByte((byte)card.Controller);
         WriteByte((byte)card.Location);
         // 表示形式变更与攻击对象列表的场上格位在现代协议中也只有一个字节。
@@ -210,7 +211,7 @@ public sealed partial class EgoMessageBuffer
         w.WriteByte((byte)player);
         w.WriteCount(handCards.Count);
         for (int i = 0; i < handCards.Count; i++)
-            w.WriteUInt32(w.IsModern ? handCards[i].Data.Code : handCards[i].Code);
+            w.WriteUInt32(handCards[i].Data.Code);
     });
 
     public void WriteShuffleExtra(int player, IReadOnlyList<EgoCard> extraCards) => WriteProfiledMessage(GameMessage.ShuffleExtra, w =>
@@ -218,7 +219,7 @@ public sealed partial class EgoMessageBuffer
         w.WriteByte((byte)player);
         w.WriteCount(extraCards.Count);
         for (int i = 0; i < extraCards.Count; i++)
-            w.WriteUInt32(w.IsModern ? extraCards[i].Data.Code : extraCards[i].Code);
+            w.WriteUInt32(extraCards[i].Data.Code);
     });
 
     public void WriteHint(byte hintType, int player, uint data) =>
@@ -284,26 +285,26 @@ public sealed partial class EgoMessageBuffer
         WriteMove(card, prevInfoLoc, currInfoLoc, reason, true);
 
     internal void WriteMove(EgoCard card, uint prevInfoLoc, uint currInfoLoc, EgoReason reason, bool firstInBatch) =>
-        WriteFixedMessage(new EgoMoveWireMessage(card.Code, prevInfoLoc, currInfoLoc, reason), card, firstInBatch: firstInBatch);
+        WriteFixedMessage(new EgoMoveWireMessage(card.Data.Code, prevInfoLoc, currInfoLoc, reason), card, firstInBatch: firstInBatch);
 
     public void WritePosChange(EgoCard card, CardPosition prevPos, CardPosition newPos) =>
-        WriteFixedMessage(new EgoPosChangeWireMessage(card.Code, (byte)card.Controller, (byte)card.Location, (byte)card.Sequence, (byte)prevPos, (byte)newPos), card);
+        WriteFixedMessage(new EgoPosChangeWireMessage(card.Data.Code, (byte)card.Controller, (byte)card.Location, (byte)card.Sequence, (byte)prevPos, (byte)newPos), card);
 
     public void WriteSet(EgoCard card) =>
-        WriteFixedMessage(new EgoSetWireMessage(card.Code, card.GetInfoLocation()), card);
+        WriteFixedMessage(new EgoSetWireMessage(card.Data.Code, card.GetInfoLocation()), card);
 
     public void WriteSummoning(GameMessage summonMsg, EgoCard card)
     {
         switch (summonMsg)
         {
             case GameMessage.SpSummoning:
-                WriteFixedMessage(new EgoSpSummoningWireMessage(card.Code, card.GetInfoLocation()), card);
+                WriteFixedMessage(new EgoSpSummoningWireMessage(card.Data.Code, card.GetInfoLocation()), card);
                 break;
             case GameMessage.FlipSummoning:
-                WriteFixedMessage(new EgoFlipSummoningWireMessage(card.Code, card.GetInfoLocation()), card);
+                WriteFixedMessage(new EgoFlipSummoningWireMessage(card.Data.Code, card.GetInfoLocation()), card);
                 break;
             default:
-                WriteFixedMessage(new EgoSummoningWireMessage(card.Code, card.GetInfoLocation()), card);
+                WriteFixedMessage(new EgoSummoningWireMessage(card.Data.Code, card.GetInfoLocation()), card);
                 break;
         }
     }
@@ -339,7 +340,7 @@ public sealed partial class EgoMessageBuffer
 
     public void WriteChaining(EgoChainLink link) =>
         WriteFixedMessage(new EgoChainingWireMessage(
-            link.TriggerCode != 0 ? link.TriggerCode : link.Handler.Code,
+            link.Handler.Data.Code,
             link.Handler.GetInfoLocation(),
             (byte)link.TriggerController,
             (byte)link.TriggerLocation,
@@ -407,7 +408,7 @@ public sealed partial class EgoMessageBuffer
         WriteWireMessage(new EgoSelectPositionWireMessage((byte)player, code, (byte)allowedPositions));
 
     public void WriteSelectPosition(int player, EgoCard card, CardPosition allowedPositions) =>
-        WriteFixedMessage(new EgoSelectPositionWireMessage((byte)player, card.Code, (byte)allowedPositions), card);
+        WriteFixedMessage(new EgoSelectPositionWireMessage((byte)player, card.Data.Code, (byte)allowedPositions), card);
 
     public void WriteSelectPlace(int player, byte count, uint disabledZoneMask, bool isDisableField = false) =>
         WriteMessage(isDisableField ? GameMessage.SelectDisfield : GameMessage.SelectPlace, w =>
@@ -482,7 +483,7 @@ public sealed partial class EgoMessageBuffer
             }
             w.WriteByte(0);
             w.WriteBool(IsForced(eff));
-            w.WriteUInt32(eff.Handler.Code);
+            w.WriteUInt32(eff.Handler.Data.Code);
             w.WriteUInt32(eff.Handler.GetInfoLocation());
             w.WriteUInt32(eff.Description);
         }

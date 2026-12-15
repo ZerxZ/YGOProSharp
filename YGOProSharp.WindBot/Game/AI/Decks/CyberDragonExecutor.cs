@@ -10,7 +10,22 @@ namespace WindBot.Game.AI.Decks
     [Deck("CyberDragon", "AI_CyberDragon", "NotFinished")]
     public class CyberDragonExecutor : DefaultExecutor
     {
-        bool PowerBondUsed = false;
+        private bool PowerBondUsed;
+
+        public override void OnNewTurn()
+        {
+            PowerBondUsed = false;
+            base.OnNewTurn();
+        }
+
+        public override void OnChainSolved(int chainIndex)
+        {
+            var link = Duel.GetCurrentSolvingChainInfo();
+            if (link is { ActivatePlayer: 0 } && link.IsActivateCode(CardId.PowerBond)
+                && !Duel.IsCurrentSolvingChainNegated())
+                PowerBondUsed = true;
+            base.OnChainSolved(chainIndex);
+        }
 
         public class CardId
         {
@@ -41,6 +56,7 @@ namespace WindBot.Game.AI.Decks
             public const int CyberTwinDragon = 74157028;
             public const int CyberEndDragon = 1546123;
             public const int CyberDragonNova = 58069384;
+            public const int CyberDragonInfinity = 10443957;
         }
 
         public CyberDragonExecutor(GameAI ai, Duel duel)
@@ -71,12 +87,17 @@ namespace WindBot.Game.AI.Decks
             AddExecutor(ExecutorType.SummonOrSet, CardId.ProtoCyberDragon, ProtoCyberDragonSummon);
             AddExecutor(ExecutorType.Summon, CardId.CyberKirin, CyberKirinSummon);
 
+            AddExecutor(ExecutorType.GoToBattlePhase, () => CanFinishDirectly());
+            AddExecutor(ExecutorType.SpSummon, CardId.CyberDragonInfinity);
+            AddExecutor(ExecutorType.SpSummon, CardId.CyberDragonNova);
             AddExecutor(ExecutorType.SpSummon, CardId.CyberDragon);
             AddExecutor(ExecutorType.SpSummon, CardId.CyberEndDragon);
             AddExecutor(ExecutorType.SpSummon, CardId.CyberTwinDragon);
             AddExecutor(ExecutorType.SpSummon, CardId.CyberBarrierDragon);
             AddExecutor(ExecutorType.SpSummon, CardId.CyberLaserDragon);
 
+            AddExecutor(ExecutorType.Activate, CardId.CyberDragonInfinity, InfinityEffect);
+            AddExecutor(ExecutorType.Activate, CardId.CyberDragonNova, NovaEffect);
             AddExecutor(ExecutorType.Activate, CardId.CyberBarrierDragon);
             AddExecutor(ExecutorType.Activate, CardId.CyberLaserDragon);
             AddExecutor(ExecutorType.Activate, CardId.CyberDragonDrei);
@@ -89,100 +110,88 @@ namespace WindBot.Game.AI.Decks
             AddExecutor(ExecutorType.Repos, DefaultMonsterRepos);
         }
 
-        private bool CyberDragonInHand()  { return Bot.HasInHand(CardId.CyberDragon); }
-        private bool CyberDragonInGraveyard()  { return Bot.HasInGraveyard(CardId.CyberDragon); }
-        private bool CyberDragonInMonsterZone() { return Bot.HasInMonstersZone(CardId.CyberDragon); }
-        private bool CyberDragonIsBanished() { return Bot.HasInBanished(CardId.CyberDragon); }
+        private bool InfinityEffect()
+        {
+            // 两个效果都没有描述编号。连锁中只能发动无效，空连锁才是吸收素材。
+            if (Duel.CurrentChain.Count != 0)
+                return Duel.LastChainPlayer == 1 && Card.HasXyzMaterial();
+
+            var target = Enemy.GetFaceupMonsters()
+                .Where(c => c.IsAttack() && !c.HasType(CardType.Token)
+                    && !c.IsShouldNotBeTarget() && !c.IsShouldNotBeMonsterTarget())
+                .MaxBy(c => c.Attack);
+            if (target == null) return false;
+            AI.SelectCard(target);
+            return true;
+        }
+
+        private bool NovaEffect()
+        {
+            if (ActivateDescription == Util.GetStringId(CardId.CyberDragonNova, 2))
+            {
+                AI.SelectCard(CardId.CyberEndDragon, CardId.CyberTwinDragon);
+                return true;
+            }
+            return ActivateDescription == Util.GetStringId(CardId.CyberDragonNova, 0);
+        }
+
+        private bool CyberDragonInHand() { return Bot.HasInHand(CardId.CyberDragon); }
 
         private bool Capsule()
         {
-            IList<int> SelectedCard = new List<int>();
-            SelectedCard.Add(CardId.PowerBond);
-            SelectedCard.Add(CardId.DarkHole);
-            SelectedCard.Add(CardId.Raigeki);
-            AI.SelectCard(SelectedCard);
+            AI.SelectCard(CardId.PowerBond, CardId.DarkHole, CardId.Raigeki);
             return true;
         }
+
+        // 两种融合都先按手牌与场上的有效卡名选目标，不把普通墓地卡当作手牌素材。
+        private int CyberDragonMaterials() =>
+            Bot.Hand.Count(c => c.IsCode(CardId.CyberDragon))
+            + Bot.GetMonsters().Count(c => c.IsCode(CardId.CyberDragon) || c.IsFaceup() && !c.IsDisabled()
+                && c.IsCode(CardId.ProtoCyberDragon, CardId.CyberDragonDrei, CardId.CyberDragonCore));
 
         private bool PolymerizationEffect()
         {
-            if (Bot.MonsterZone.GetCardCount(CardId.CyberDragon) + Bot.MonsterZone.GetCardCount(CardId.ProtoCyberDragon) + Bot.MonsterZone.GetCardCount(CardId.CyberDragonDrei) + Bot.Hand.GetCardCount(CardId.CyberDragon) >= 3)
+            if (CyberDragonMaterials() >= 3 && Bot.HasInExtra(CardId.CyberEndDragon))
                 AI.SelectCard(CardId.CyberEndDragon);
-            else
+            else if (Bot.HasInExtra(CardId.CyberTwinDragon))
                 AI.SelectCard(CardId.CyberTwinDragon);
             return true;
         }
 
-        private bool PowerBondEffect()
-        {
-            PowerBondUsed = true;
-            if (Bot.MonsterZone.GetCardCount(CardId.CyberDragon) + Bot.MonsterZone.GetCardCount(CardId.ProtoCyberDragon) + Bot.Hand.GetCardCount(CardId.CyberDragon) + Bot.Graveyard.GetCardCount(CardId.CyberDragon) + Bot.Hand.GetCardCount(CardId.CyberDragonCore) + Bot.Graveyard.GetCardCount(CardId.CyberDragonCore) + Bot.Graveyard.GetCardCount(CardId.CyberDragonDrei) + Bot.MonsterZone.GetCardCount(CardId.CyberDragonDrei) >= 3)
-                AI.SelectCard(CardId.CyberEndDragon);
-            else
-                AI.SelectCard(CardId.CyberTwinDragon);
-            return true;
-        }
+        private bool PowerBondEffect() =>
+            PolymerizationEffect();
 
         private bool EvolutionBurstEffect()
         {
-            ClientCard bestMy = Bot.GetMonsters().GetHighestAttackMonster();
-            if (bestMy == null || !Util.IsOneEnemyBetterThanValue(bestMy.Attack, false))
-                return false;
-            else
-                AI.SelectCard(Enemy.MonsterZone.GetHighestAttackMonster());
+            var best = Bot.GetMonsters().GetHighestAttackMonster();
+            if (best == null || !Util.IsOneEnemyBetterThanValue(best.Attack, false)) return false;
+            var target = Enemy.MonsterZone.GetHighestAttackMonster();
+            if (target == null) return false;
+            AI.SelectCard(target);
             return true;
         }
 
-        private bool NoCyberDragonSpsummon()
-        {
-            if (CyberDragonInHand() && (Bot.GetMonsterCount() == 0 && Enemy.GetMonsterCount() != 0))
-                return false;
-            return true;
-        }
+        private bool NoCyberDragonSpsummon() =>
+            !CyberDragonInHand() || Bot.GetMonsterCount() != 0 || Enemy.GetMonsterCount() == 0;
 
-        private bool ArmoredCybernSet()
-        {
-            if (CyberDragonInHand() && (Bot.GetMonsterCount() == 0 && Enemy.GetMonsterCount() != 0) || (Bot.HasInHand(CardId.CyberDragonDrei) || Bot.HasInHand(CardId.CyberPhoenix)) && !Util.IsOneEnemyBetterThanValue(1800,true))
-                return false;
-            return true;
-        }
+        private bool ArmoredCybernSet() =>
+            NoCyberDragonSpsummon() && (!Bot.HasInHand([CardId.CyberDragonDrei, CardId.CyberPhoenix])
+                || Util.IsOneEnemyBetterThanValue(1800, true));
 
-        private bool ProtoCyberDragonSummon()
-        {
-            if (Bot.Hand.GetCardCount(CardId.CyberDragon) + Bot.MonsterZone.GetCardCount(CardId.CyberDragon) + Bot.MonsterZone.GetCardCount(CardId.CyberDragonCore) >= 1 && Bot.HasInHand(CardId.Polymerization) || Bot.Hand.GetCardCount(CardId.CyberDragon) + Bot.MonsterZone.GetCardCount(CardId.CyberDragon) + Bot.Graveyard.GetCardCount(CardId.CyberDragon) + Bot.Graveyard.GetCardCount(CardId.CyberDragonCore) >= 1 && Bot.HasInHand(CardId.PowerBond))
-                return true;
-            if (CyberDragonInHand() && (Bot.GetMonsterCount() == 0 && Enemy.GetMonsterCount() != 0) || (Bot.HasInHand(CardId.CyberDragonDrei) || Bot.HasInHand(CardId.CyberPhoenix)) && !Util.IsOneEnemyBetterThanValue(1800, true))
-                return false;
-            return true;
-        }
+        private bool ProtoCyberDragonSummon() =>
+            (CyberDragonMaterials() > 0 && Bot.HasInHand([CardId.Polymerization, CardId.PowerBond])) || ArmoredCybernSet();
 
         private bool CyberKirinSummon()
         {
             return PowerBondUsed;
         }
 
-        private bool ArmoredCybernEffect()
-        {
-            if (Card.Location == CardLocation.Hand)
-                return true;
-            else if (Card.Location == CardLocation.SpellZone)
-            {
-                if (Util.IsOneEnemyBetterThanValue(Bot.GetMonsters().GetHighestAttackMonster().Attack, true))
-                    if (ActivateDescription == Util.GetStringId(CardId.ArmoredCybern, 2))
-                        return true;
-                return false;
-            }
-            return false;
-        }
+        private bool ArmoredCybernEffect() =>
+            Card.Location == CardLocation.Hand
+                || Card.Location == CardLocation.SpellZone && ActivateDescription == Util.GetStringId(CardId.ArmoredCybern, 2)
+                && Bot.GetMonsters().GetHighestAttackMonster() is { } own && Util.IsOneEnemyBetterThanValue(own.Attack, true);
 
-        private bool DeFusionEffect()
-        {
-            if (Duel.Phase == DuelPhase.Battle)
-            {
-                if (!Bot.HasAttackingMonster())
-                    return true;
-            }
-            return false;
-        }
+        private bool DeFusionEffect() =>
+            Duel.Phase == DuelPhase.Battle && !Bot.HasAttackingMonster();
     }
 }

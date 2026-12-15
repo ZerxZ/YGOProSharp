@@ -139,7 +139,7 @@ public readonly ref partial struct EgoBinaryWriter
                 WriteUInt32((uint)card.Position);
             }
             else
-                WriteUInt32(card.Code | (card.IsFaceUp ? 0x80000000U : 0U));
+                WriteUInt32(card.Data.Code | (card.IsFaceUp ? 0x80000000U : 0U));
         }
     }
 
@@ -150,7 +150,7 @@ public readonly ref partial struct EgoBinaryWriter
         for (int i = 0; i < count; i++)
         {
             EgoCard card = cards[i];
-            WriteUInt32(IsModern || (unselect && card.Data.Code != 0) ? card.Data.Code : card.Code);
+            WriteUInt32(card.Data.Code);
             WriteLocation(card);
         }
     }

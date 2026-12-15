@@ -37,9 +37,9 @@ internal static class WindBotEffectFrames
     }
 
     internal static void Activate(WindBotTestMatch match, int code = Source, byte side = 0, byte link = 1,
-        int desc = 123, CardLocation trigger = CardLocation.Hand, byte slot = 0)
+        int desc = 123, CardLocation trigger = CardLocation.Hand, byte slot = 0, CardLocation location = CardLocation.SpellZone)
     {
-        match.Feed([(byte)GameMessage.Chaining, .. Code(code), side, (byte)CardLocation.SpellZone, 0,
+        match.Feed([(byte)GameMessage.Chaining, .. Code(code), side, (byte)location, 0,
             (byte)CardPosition.FaceUpAttack, side, (byte)trigger, slot, .. Code(desc), link]);
     }
 

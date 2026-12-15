@@ -25,7 +25,7 @@ namespace WindBot.Game.AI.Decks
             public const int Raigeki = _CardId.Raigeki;
             public const int HammerShot = _CardId.HammerShot;
             public const int Fissure = _CardId.Fissure;
-            public const int SwordsOfRevealingLight = 72302403;
+            public const int SwordsOfRevealingLight = _CardId.SwordsOfRevealingLight;
             public const int DoubleSummon = _CardId.DoubleSummon;
 
             public const int MirrorForce = _CardId.MirrorForce;
@@ -43,14 +43,7 @@ namespace WindBot.Game.AI.Decks
             AddRuleGroup(DeckRuleGroup.BattleTraps);
         }
 
-        private bool SwordsOfRevealingLight()
-        {
-            foreach (ClientCard handCard in Enemy.GetMonsters())
-            {
-                if (handCard.IsFacedown())
-                    return true;
-            }
-            return Util.IsOneEnemyBetter(true);
-        }
+        private bool SwordsOfRevealingLight() =>
+            Enemy.GetMonsters().Any(c => c.IsFacedown()) || Util.IsOneEnemyBetter(true);
     }
 }
