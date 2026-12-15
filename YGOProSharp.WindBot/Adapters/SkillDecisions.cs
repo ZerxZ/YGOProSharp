@@ -9,7 +9,7 @@ internal sealed class SkillDecisions
     private readonly Duel _duel;
     private readonly BotPerspective _view;
     private readonly StrategyEvaluator _evaluator;
-    internal SearchTracker Searches => _evaluator.Searches;
+    internal EffectPlanTracker EffectPlans => _evaluator.EffectPlans;
 
     internal SkillDecisions(GameClient game, Duel duel)
     {
@@ -75,14 +75,14 @@ internal sealed class SkillDecisions
         return index == prompt.Effects.Length ? -1 : index;
     }
 
-    internal ImmutableArray<int>? SelectCards(ClassicCardPrompt prompt, int hint, bool stepwise, BotSearchIntent search)
+    internal ImmutableArray<int>? SelectCards(ClassicCardPrompt prompt, int hint, bool stepwise)
     {
         var context = new BotCardSelection(hint, prompt.Min, prompt.Max, prompt.Cancelable,
             stepwise, prompt.Finishable, prompt.Selected.Length);
         // 牌堆检索只展示询问明示的候选。按卡号排序，响应时再恢复原包索引。
         var actions = prompt.Cards.Select(_view.SelectCard).ToArray();
         var board = _view.Observe(selection: context);
-        if (search?.Pick(board, actions) is int index)
+        if (EffectPlans.Pick(board, actions) is int index)
             return [index];
         int[] order = Enumerable.Range(0, actions.Length)
             .OrderBy(i => actions[i].Location == CardLocation.Deck ? actions[i].CardCode ?? 0 : 0).ToArray();

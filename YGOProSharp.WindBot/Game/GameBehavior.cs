@@ -336,6 +336,7 @@ namespace WindBot.Game
             _messages.Add(GameMessage.AttackDisabled, OnAttackDisabled);
             _messages.Add(GameMessage.PosChange, OnPosChange);
             _messages.Add(GameMessage.Chaining, OnChaining);
+            _messages.Add(GameMessage.Chained, packet => _ai.EffectPlans?.FinishActivation(packet.ReadByte()));
             _messages.Add(GameMessage.ChainSolving, OnChainSolving);
             _messages.Add(GameMessage.ChainNegated, OnChainNegated);
             _messages.Add(GameMessage.ChainDisabled, OnChainDisabled);
@@ -613,7 +614,7 @@ namespace WindBot.Game
 
         private void OnRetry(BinaryReader packet)
         {
-            _ai.Searches?.Reset();
+            _ai.EffectPlans?.Reset();
             _consecutiveRetryCount++;
             Logger.WriteErrorLine(
                 $"Got MSG_RETRY (#{_consecutiveRetryCount}/{MaxRetriesPerPrompt}). LastPrompt={_lastPromptMessage}, LastMessage={_lastMessage}, Context=[{Game.GetLogContext()}]");
@@ -1148,6 +1149,9 @@ namespace WindBot.Game
             // Report Overlay as the material's location instead of the encoded host zone. This
             // prevents deck executors from treating material attachment as entry to a field zone.
             ValidateBotDeckCount();
+            if (previousControler == 0 && currentControler == 0
+                && previousLocation == (int)CardLocation.Hand && currentLocation == (int)CardLocation.SpellZone)
+                _ai.EffectPlans?.PlacedFromHand(cardId, currentSequence);
             _ai.OnMove(card, previousControler, previousMoveLocation, currentControler, currentMoveLocation);
         }
 
@@ -1268,8 +1272,10 @@ namespace WindBot.Game
                 card.SetId(cardId);
             }
             int cc = GetLocalPlayer(packet.ReadByte());
-            packet.ReadInt16(); // trigger location + trigger sequence
+            var triggerLocation = (CardLocation)packet.ReadByte();
+            int triggerSlot = packet.ReadByte();
             int desc = packet.ReadInt32();
+            int link = packet.ReadByte();
             if (_debug)
                 Logger.WriteLine("(" + cc.ToString() + " 's " + (card.Name ?? "UnKnowCard") + " activate effect from " + (CardLocation)pcl + ")");
             _duel.LastChainLocation = (CardLocation)pcl;
@@ -1279,7 +1285,10 @@ namespace WindBot.Game
             _duel.LastSummonPlayer = -1;
             _duel.CurrentChain.Add(card);
             _duel.CurrentChainInfo.Add(new ChainInfo(card, cc, desc));
-            _ai.Searches?.Confirm(_duel.CurrentChain.Count, cc, cardId, desc);
+            if (link == _duel.CurrentChain.Count)
+                _ai.EffectPlans?.Confirm(link, cc, cardId, triggerLocation, triggerSlot, desc);
+            else
+                _ai.EffectPlans?.Reset();
             _duel.LastChainPlayer = cc;
 
         }
@@ -1288,18 +1297,21 @@ namespace WindBot.Game
         {
             int chainIndex = packet.ReadByte();
             _duel.SolvingChainIndex = chainIndex;
+            _ai.EffectPlans?.Resolve(chainIndex);
         }
 
         private void OnChainNegated(BinaryReader packet)
         {
             int chainIndex = packet.ReadByte();
             _duel.NegatedChainIndexList.Add(chainIndex);
+            _ai.EffectPlans?.Cancel(chainIndex);
         }
 
         private void OnChainDisabled(BinaryReader packet)
         {
             int chainIndex = packet.ReadByte();
             _duel.NegatedChainIndexList.Add(chainIndex);
+            _ai.EffectPlans?.Cancel(chainIndex);
         }
 
         private void OnChainSolved(BinaryReader packet)
@@ -1643,7 +1655,10 @@ namespace WindBot.Game
             bool cancelable = prompt.Cancelable;
             RegisterCardSelectionFallbacks(cards, min, max, cancelable, isTribute);
 
-            if (hint == 575 && cancelable) // HINTMSG_FIELD_FIRST
+            bool fieldFirst = hint == 575 && cancelable; // HINTMSG_FIELD_FIRST
+            if (isTribute || fieldFirst)
+                _ai.EffectPlans?.SkipSelection();
+            if (fieldFirst)
             {
                 SendResponseInt(-1);
                 return;
@@ -1836,6 +1851,7 @@ namespace WindBot.Game
             // 没有可加入的卡时，只能结束选择，或撤回第一张已选卡。
             if (count == 0)
             {
+                _ai.EffectPlans?.SkipSelection();
                 if (canStop || selectedCount == 0)
                     SendResponseInt(-1);
                 else
@@ -1857,6 +1873,7 @@ namespace WindBot.Game
 
         private void OnSelectChain(BinaryReader packet)
         {
+            _ai.EffectPlans?.FinishActivation();
             if (!ClassicChainPrompt.TryRead(packet, out var prompt))
             {
                 Logger.WriteErrorLine("连锁询问不完整，未提交响应。");
@@ -1903,6 +1920,7 @@ namespace WindBot.Game
 
         private void OnSelectCounter(BinaryReader packet)
         {
+            _ai.EffectPlans?.SkipSelection();
             packet.ReadByte(); // player
             int type = packet.ReadInt16();
             int quantity = packet.ReadInt16();
@@ -2206,6 +2224,7 @@ namespace WindBot.Game
 
         private void OnSelectSum(BinaryReader packet)
         {
+            _ai.EffectPlans?.SkipSelection();
             bool exactEqual = packet.ReadByte() == 0;
             packet.ReadByte(); // player
             int sumval = packet.ReadInt32();

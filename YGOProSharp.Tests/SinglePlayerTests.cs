@@ -125,24 +125,47 @@ public sealed class SinglePlayerTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void SearchPlanResolvesThroughClassicEngine(bool managed)
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, true)]
+    public void SearchPlanResolvesThroughClassicEngine(bool managed, bool payCost, bool targetInGrave)
     {
-        const int spell = 98501012, target = 1002;
+        const int spell = 98501012, target = 1002, discard = 1003;
         using IOcgRuntime runtime = managed ? new EgoOcgRuntime() : new NativeOcgRuntime();
-        var cards = TestRepository(TestCard(1001, Monster), TestCard(target, Monster), TestCard(spell, (int)CardType.Spell));
+        var cards = TestRepository(TestCard(1001, Monster), TestCard(target, Monster),
+            TestCard(discard, Monster), TestCard(spell, (int)CardType.Spell));
         var names = TestNamedRepository(TestNamedCard(1001, Monster), TestNamedCard(target, Monster),
-            TestNamedCard(spell, (int)CardType.Spell));
+            TestNamedCard(discard, Monster), TestNamedCard(spell, (int)CardType.Spell));
         var scripts = new InMemoryScriptProvider();
         foreach (var name in new[] { "constant.lua", "utility.lua", "procedure.lua" })
             scripts.RegisterText(name, "-- stub");
-        scripts.RegisterText("c98501012.lua", """
+        scripts.RegisterText("c98501012.lua", $$"""
             function c98501012.initial_effect(c)
                 local e = Effect.CreateEffect(c)
                 e:SetType(0x10)
                 e:SetCode(1002)
+                e:SetDescription(123)
+                if {{(payCost ? "true" : "false")}} then
+                    e:SetCost(function(e, tp, eg, ep, ev, re, r, rp, chk)
+                        if chk == 0 then return Duel.GetFieldGroupCount(tp, 2, 0) > 1 end
+                        Duel.Hint(3, tp, 501)
+                        local cost = Duel.SelectMatchingCard(tp, nil, tp, 2, 0, 1, 1, nil)
+                        Duel.SendtoGrave(cost, 0x4001)
+                    end)
+                end
+                if {{(targetInGrave ? "true" : "false")}} then
+                    e:SetProperty(0x10)
+                    e:SetTarget(function(e, tp, eg, ep, ev, re, r, rp, chk)
+                        if chk == 0 then return true end
+                        Duel.Hint(3, tp, 551)
+                        Duel.SelectTarget(tp, nil, tp, 16, 0, 1, 1, nil)
+                    end)
+                end
                 e:SetOperation(function(e, tp)
+                    if {{(targetInGrave ? "true" : "false")}} and not Duel.GetFirstTarget() then return end
                     Duel.Hint(3, tp, 506)
                     local g = Duel.SelectMatchingCard(tp, nil, tp, 1, 0, 1, 1, nil)
                     Duel.SendtoHand(g, tp, 0x40)
@@ -153,20 +176,33 @@ public sealed class SinglePlayerTests
         runtime.Initialize(new OcgRuntimeOptions(".", "script", "cards.cdb", new RepositoryCardDataProvider(cards), scripts));
 
         bool searched = false;
+        bool discarded = false;
         int normalSelections = 0;
         var player = new WindBotPlayer((board, action) =>
         {
             searched |= board.Hand.Contains(target);
+            discarded |= board.Graveyard.Contains(discard) && !board.Hand.Contains(discard);
             if (action.Kind == BotActionKind.SelectCard)
             {
                 normalSelections++;
                 return action.CardCode == 1001 ? 1 : null;
             }
             return action.Kind == BotActionKind.EndPhase ? 1 : null;
-        }).WithSearchPlans(new BotSearchPlan(spell, 100, target));
+        });
+        if (payCost)
+        {
+            var steps = new List<BotEffectStep> { BotEffectStep.Discard(discard) };
+            if (targetInGrave)
+                steps.Add(BotEffectStep.TargetInGrave(discard));
+            steps.Add(BotEffectStep.Search(target));
+            player = player.WithEffectPlans(new BotEffectPlan(spell, CardLocation.Hand, 123, 100, [.. steps]));
+        }
+        else
+            player = player.WithSearchPlans(new BotSearchPlan(spell, 100, target));
         var bot = Opponent(player);
         int[] main = Deck.Main.ToArray();
         main[0] = spell;
+        main[2] = discard;
         main[20] = target;
         bot.DeckData = Deck with { Main = main };
         using var duel = LocalDuel.Create(new LocalDuelResources(runtime.DuelFactory, cards, names),
@@ -188,5 +224,6 @@ public sealed class SinglePlayerTests
         }
         Assert.Equal(0, normalSelections);
         Assert.True(searched, string.Join(" / ", duel.View.RecentEvents));
+        Assert.Equal(payCost, discarded);
     }
 }

@@ -11,6 +11,7 @@ public sealed record BotObservation(
 {
     public bool IsMyTurn { get; init; }
     public ImmutableArray<int> SpellsAndTraps { get; init; } = [];
+    public ImmutableArray<int> Graveyard { get; init; } = [];
     public int OpponentSpellCount { get; init; }
 
     /// <summary>仅己方的无序剩余张数。追踪不可靠时为空。</summary>
@@ -54,9 +55,11 @@ public readonly record struct BotAction(
 public sealed record BotSuggestion(BotObservation Board, ImmutableArray<BotAction> Actions)
 {
     public BotSearchIntent Search { get; init; }
+    public BotEffectIntent Effect { get; init; }
 }
 
 public readonly record struct BotDecision(int ActionIndex, int Score)
 {
     public BotSearchIntent Search { get; init; }
+    public BotEffectIntent Effect { get; init; }
 }

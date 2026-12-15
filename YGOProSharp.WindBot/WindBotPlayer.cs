@@ -9,23 +9,31 @@ public delegate int? BotSkill(BotObservation board, BotAction action);
 public sealed class WindBotPlayer
 {
     private readonly BotSkill[] _skills;
-    private readonly ImmutableArray<BotSearchPlan> _plans = [];
+    private readonly ImmutableArray<BotEffectPlan> _plans = [];
 
-    private WindBotPlayer(BotSkill[] skills, ImmutableArray<BotSearchPlan> plans)
+    private WindBotPlayer(BotSkill[] skills, ImmutableArray<BotEffectPlan> plans)
     {
         _skills = skills;
         _plans = plans;
     }
 
-    /// <summary>创建新策略。只共享无状态配置，检索进度由各自对局保存。</summary>
+    /// <summary>创建新策略。只共享无状态配置，计划进度由各自对局保存。</summary>
     public WindBotPlayer WithSearchPlans(params BotSearchPlan[] plans)
     {
         ArgumentNullException.ThrowIfNull(plans);
         if (plans.Any(plan => plan == null))
             throw new ArgumentException("检索计划不能为空。", nameof(plans));
-        return new(_skills, _plans.AddRange(plans));
+        return new(_skills, _plans.AddRange(plans.Select(plan => plan.AsEffectPlan())));
     }
 
+    /// <summary>按注册顺序加入可复用的多步效果。原策略保持不变。</summary>
+    public WindBotPlayer WithEffectPlans(params BotEffectPlan[] plans)
+    {
+        ArgumentNullException.ThrowIfNull(plans);
+        if (plans.Any(plan => plan == null))
+            throw new ArgumentException("效果计划不能为空。", nameof(plans));
+        return new(_skills, _plans.AddRange(plans));
+    }
 
     public WindBotPlayer(params BotSkill[] skills)
     {
@@ -52,8 +60,8 @@ public sealed class WindBotPlayer
             {
                 if (best.HasValue && best.Value.Score >= plan.Score)
                     continue;
-                if (plan.Propose(board, action) is { } search)
-                    best = new BotDecision(index, plan.Score) { Search = search };
+                if (plan.Propose(board, action) is { } effect)
+                    best = new BotDecision(index, plan.Score) { Effect = effect, Search = effect.AsSearch() };
             }
         }
         return best;

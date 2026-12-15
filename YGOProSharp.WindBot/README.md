@@ -110,9 +110,37 @@ var strategy = new WindBotPlayer(BotSkills.DirectAttack).WithSearchPlans(search)
 
 - **发动**只考虑己方主要阶段从手牌发动的候选。跳过手中、己方公开怪兽区或魔陷区已有的目标。剩余卡组只提供己方无序计数，追踪不可靠时不启动计划。计划与普通战术按分数竞争，平分保留靠前的候选，同一候选平分优先普通战术。
 - **结算**只有实际发动的玩家、卡号和效果描述匹配才绑定连锁环。该环首次普通选卡必须是从己方牌堆加入手牌一张（提示 506、最少和最多均为 1）。目标消失时按优先级尝试下一张，全部失效时交给普通战术和原执行器。已有预选优先。重试、效果被无效、结算结束、切换阶段或换回合都不会继续使用旧计划。
-- **独立调用**从 `BotDecision.Search` 读取意图。宿主确认对应效果正在结算后，调用 `search.Pick(board, candidates)` 获得原候选下标或 `null`。客户端接入时由 [SearchTracker](Adapters/SearchTracker.cs) 自动管理，预览只在 `BotSuggestion.Search` 中给出意图。共享策略时，每个客户端独立保存进度。自定义委托和脚本实例的状态仍归宿主管理。
+- **独立调用**从 `BotDecision.Search` 读取意图。宿主确认对应效果正在结算后，调用 `search.Pick(board, candidates)` 获得原候选下标或 `null`。客户端接入时由 [EffectPlanTracker](Adapters/EffectPlanTracker.cs) 自动管理，预览只在 `BotSuggestion.Search` 中给出意图。共享策略时，每个客户端独立保存进度。自定义委托和脚本实例的状态仍归宿主管理。
 
-协议回放见 [WindBotSearchTests](../YGOProSharp.Tests/WindBotSearchTests.cs)，双引擎单机示例见 [SinglePlayerTests](../YGOProSharp.Tests/SinglePlayerTests.cs)。
+### 先付代价，再选目标
+
+`WithEffectPlans` 会返回新的策略。以下测试效果先弃掉 1004，在墓地取它为对象，结算时从卡组检索 1002 或 1003。卡号和效果描述需要和实际脚本一致。
+
+```csharp
+using WindBot;
+using YGOProSharp.Abstractions.Ocg.Enums;
+
+var plan = new BotEffectPlan(98501012, CardLocation.Hand, description: 123, score: 1500,
+    BotEffectStep.Discard(1004),
+    BotEffectStep.TargetInGrave(1004),
+    BotEffectStep.Search(1002, 1003));
+var strategy = new WindBotPlayer(BotSkills.DirectAttack).WithEffectPlans(plan);
+```
+
+[BotEffectPlan](Planning/BotEffectPlan.cs) 支持己方主要阶段从手牌或魔陷区主动发动。以下三步可按需省略，至少保留一步。每步都要求普通选卡、恰好一张、己方候选、区域与提示一致。
+
+| 顺序 | 步骤 | 选卡提示 |
+|---|---|---|
+| 支付代价 | `Discard` 从手牌丢弃 | 501 |
+| 指定对象 | `TargetInGrave` 选择墓地的卡 | 551 |
+| 效果结算 | `Search` 从卡组加入手牌，或 `Revive` 从墓地特殊召唤 | 506 或 509 |
+
+- **发动前**会给手牌发动的卡留出一张。若己方墓地没有计划中的目标，只有能补上目标的弃牌才会进入候选。预判假设弃牌进入墓地，实际选择始终以引擎给出的合法候选为准。目标消失或代价被替换后没有可用目标时，计划终止，已支付的代价不会撤回。
+- **对局中**原生 Classic 先确认入链再询问代价，EgoOcg 可能先询问代价和对象。客户端只在对应连锁环结算时执行最后一步。提示不符、预选被占用、发动步骤缺失、连锁无效或重试时放弃当前计划。其余选卡继续走普通战术和原执行器。
+- **独立 C# 调用**从 `BotDecision.Effect.Steps` 按序读取 [BotEffectStep](Planning/BotEffectStep.cs)。宿主负责核对发动来源、连锁环及 `Timing`。每次用当前局面和询问候选调用 `step.Pick(board, candidates)`，返回原列表下标时推进一步，返回 `null` 时丢弃剩余步骤。进度按对局保存。预览通过 `BotSuggestion.Effect` 读取，不会自动支付代价。
+- **尤贝尔**通过 `YubelStrategy.Create().WithEffectPlans(YubelStrategy.SpiritGatesRevival(description))` 单独启用「解门」的弃牌苏生。请传入本地脚本该效果的描述值，避免和场上回收魔法的效果混淆。默认的 `Create()` 保持两条手牌检索计划。
+
+协议回放见 [WindBotSearchTests](../YGOProSharp.Tests/WindBotSearchTests.cs) 和 [WindBotEffectPlanTests](../YGOProSharp.Tests/WindBotEffectPlanTests.cs)。双引擎单机示例见 [SinglePlayerTests](../YGOProSharp.Tests/SinglePlayerTests.cs)。
 
 ### Lua 和 ERS
 

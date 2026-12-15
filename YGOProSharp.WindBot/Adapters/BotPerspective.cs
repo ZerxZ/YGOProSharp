@@ -18,6 +18,7 @@ internal sealed class BotPerspective(Duel duel, INamedCardRepository cards)
         {
             IsMyTurn = duel.Player == 0,
             SpellsAndTraps = [.. self.SpellZone.Where(card => card != null).Select(card => card.Id)],
+            Graveyard = [.. self.Graveyard.Where(card => card is { Id: > 0 }).Select(card => card.Id)],
             OpponentSpellCount = opponent.SpellZone.Count(card => card != null),
             RemainingDeck = self.SnapshotDeckCounts(),
             Chain = chain,

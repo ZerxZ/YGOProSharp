@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using WindBot;
+using static YGOProSharp.Tests.TestSupport.WindBotEffectFrames;
 using WindBot.Game.AI;
 using CardId = WindBot.Game.AI.Decks.YubelExecutor.CardId;
 
@@ -7,46 +8,9 @@ namespace YGOProSharp.Tests;
 
 public sealed class WindBotSearchTests
 {
-    private const int Source = 1001;
-    private const int Target = 1002;
-    private const int Other = 1003;
     private static readonly YdkDeckData Deck = new("test", [Source, Other, Target], [], [], []);
     private static readonly WindBotPlayer Strategy = new WindBotPlayer()
         .WithSearchPlans(new BotSearchPlan(Source, 1500, Target) { Description = 123 });
-
-    private static byte[] Code(int code)
-    {
-        byte[] bytes = new byte[4];
-        BinaryPrimitives.WriteInt32LittleEndian(bytes, code);
-        return bytes;
-    }
-
-    private static int Open(WindBotTestMatch match, int source = Source)
-    {
-        match.Feed([(byte)GameMessage.NewTurn, 0]);
-        match.Feed([(byte)GameMessage.NewPhase, (byte)DuelPhase.Main1, 0]);
-        match.Feed([(byte)GameMessage.Draw, 0, 1, .. Code(source)]);
-        byte[] action = match.Ask([(byte)GameMessage.SelectIdleCmd, 0,
-            0, 0, 0, 0, 0, 1, .. Code(source), 0, (byte)CardLocation.Hand, 0, .. Code(123), 0, 1, 0]);
-        return BinaryPrimitives.ReadInt32LittleEndian(action);
-    }
-
-    private static void Activate(WindBotTestMatch match, int code = Source, byte side = 0, byte link = 1, int desc = 123)
-    {
-        match.Feed([(byte)GameMessage.Chaining, .. Code(code), side, (byte)CardLocation.SpellZone, 0,
-            (byte)CardPosition.FaceUpAttack, side, (byte)CardLocation.Hand, 0, .. Code(desc), link]);
-    }
-
-    private static byte Search(WindBotTestMatch match, int first = Other, int second = Target, int hint = HintMsg.AddToHand)
-    {
-        match.Feed([(byte)GameMessage.Hint, 3, 0, .. Code(hint)]);
-        var choice = match.Ask([(byte)GameMessage.SelectCard, 0, 0, 1, 1, 2,
-            .. Code(first), 0, (byte)CardLocation.Deck, 0, 0,
-            .. Code(second), 0, (byte)CardLocation.Deck, 1, 0]);
-        Assert.Equal(2, choice.Length);
-        Assert.Equal(1, choice[0]);
-        return choice[1];
-    }
 
     [Fact]
     public void EvaluationUsesBattlePositionAndTreatsFacedownDefenseAsUnknown()
