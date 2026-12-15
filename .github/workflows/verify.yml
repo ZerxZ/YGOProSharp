@@ -49,6 +49,13 @@ jobs:
           repository: knight00/ocgcore-KCG
           ref: f00e58c2efa53e79180fb90a03aa278a9beb0446
           path: YGOProSharp.Native.Kcg/ocgcore-KCG
+      - name: 检出原生卡片导出测试使用的 EraScript 编译器
+        uses: actions/checkout@v4
+        with:
+          repository: ZerxZ/EraScript
+          ref: 6e6715e053c8f3b17df65c4a68f2cdcb0f8103a1
+          path: .external/EraScript
+          persist-credentials: false
       - uses: xmake-io/github-action-setup-xmake@v1
         with:
           xmake-version: latest
@@ -58,6 +65,7 @@ jobs:
           git -C YGOProSharp.Native/ygopro-core rev-parse HEAD
           git -C YGOProSharp.Native.Edo/ygopro-core rev-parse HEAD
           git -C YGOProSharp.Native.Kcg/ocgcore-KCG rev-parse HEAD
+          git -C .external/EraScript rev-parse HEAD
           Get-FileHash YGOProSharp.Native*/lib/win-x64/*.dll
       - name: 从固定源码构建 EDO
         working-directory: YGOProSharp.Native.Edo
@@ -73,10 +81,11 @@ jobs:
           xmake build ocgcore_kcg
       - name: 比较源码声明、NLua 注册表与真实对局响应
         env:
+          EraScriptRepoRoot: ${{ github.workspace }}/.external/EraScript
           YGO_REQUIRE_OVERLAY_FIELDS: '1'
         run: |
           Get-FileHash YGOProSharp.Native*/lib/win-x64/*.dll
-          dotnet build YGOProSharp.slnx -c Release -p:EnableLocalEraScript=false
+          dotnet build YGOProSharp.slnx -c Release -p:EnableLocalEraScript=true
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet run --project YGOProSharp.Tests -c Release --no-build -- -failSkips `
             -class YGOProSharp.Tests.EgoOcgLuaSurfaceTests -class YGOProSharp.Tests.EgoOcgCppParityTests `

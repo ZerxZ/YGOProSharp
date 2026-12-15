@@ -52,7 +52,7 @@ RUN npm run build && mkdir -p /web-out && cp -r /build/YGOProSharp.Web/wwwroot/*
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS dotnet-builder
 WORKDIR /src
 
-COPY LICENSE COPYING ./
+COPY LICENSE COPYING EraScript.props ./
 COPY YGOProSharp.Generators/YGOProSharp.Generators.csproj YGOProSharp.Generators/
 COPY YGOProSharp.Abstractions/YGOProSharp.Abstractions.csproj YGOProSharp.Abstractions/
 COPY YGOProSharp.Core/YGOProSharp.Core.csproj YGOProSharp.Core/
