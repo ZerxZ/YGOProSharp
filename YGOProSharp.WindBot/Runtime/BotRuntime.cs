@@ -61,15 +61,6 @@ internal sealed class BotRuntime
 
         Decks.Init();
 
-        if (options.ExecutorProviders != null)
-        {
-            for (int i = 0; i < options.ExecutorProviders.Count; i++)
-            {
-                if (options.ExecutorProviders[i] != null)
-                    Decks.RegisterExecutorProvider(options.ExecutorProviders[i], options.PreferExternalDecks);
-            }
-        }
-
         if (options.LuaRuntime != null || options.LuaScriptProvider != null || options.PreferLuaDecks || options.ThrowOnLuaScriptError)
         {
             Decks.ConfigureLua(

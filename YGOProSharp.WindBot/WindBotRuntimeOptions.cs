@@ -1,6 +1,5 @@
 using System.Collections.Generic;
 using WindBot.Game.AI.Lua;
-using WindBot.Game.AI.Polyglot;
 using YGOProSharp.Abstractions.Scripting;
 using YGOProSharp.Core.Cards;
 
@@ -21,22 +20,12 @@ public sealed class WindBotRuntimeOptions
     public Random Random { get; init; }
 
     /// <summary>
-    /// 可选的多语言卡组 AI 执行器提供者列表（如跨进程 JSON-RPC、Python/TS/Go/Wasm 等外部执行器）。
-    /// </summary>
-    public IReadOnlyList<IDeckExecutorProvider> ExecutorProviders { get; init; }
-
-    /// <summary>
-    /// 当多语言扩展卡组与内置 C# 卡组同名时，是否默认优先使用扩展执行器。
-    /// </summary>
-    public bool PreferExternalDecks { get; init; }
-
-    /// <summary>
-    /// 可选的泛用 Lua 运行时实现（如外部适配的 XLua、MoonSharp、NLua、Lua-CSharp）。
+    /// 卡组和对话共用的 Lua 运行时。加载 .ers 卡组时还需实现 <see cref="IEraDeckCompiler"/>。
     /// </summary>
     public ILuaRuntime LuaRuntime { get; init; }
 
     /// <summary>
-    /// 可选的 Lua 卡组脚本源码提供者。未指定时默认使用 <see cref="FileSystemLuaDeckScriptProvider"/>。
+    /// 可选的 Lua / EraScript 卡组脚本源码提供者。未指定时默认使用 <see cref="FileSystemLuaDeckScriptProvider"/>。
     /// </summary>
     public ILuaScriptSourceProvider LuaScriptProvider { get; init; }
 

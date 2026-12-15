@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using WindBot.Game.AI.Lua;
-using WindBot.Game.AI.Polyglot;
 using YGOProSharp.Abstractions.Scripting;
 
 namespace WindBot.Game.AI
@@ -39,11 +38,6 @@ namespace WindBot.Game.AI
         public static void ResetLua() => Registry.ResetLua();
         public static bool HasLuaRuntime => Registry.HasLuaRuntime;
 
-        public static void RegisterExecutorProvider(IDeckExecutorProvider provider, bool? preferExternalDecks = null) =>
-            Registry.RegisterExecutorProvider(provider, preferExternalDecks);
-        public static bool UnregisterExecutorProvider(string kind) => Registry.UnregisterExecutorProvider(kind);
-        public static void ClearExecutorProviders() => Registry.ClearExecutorProviders();
-        public static IReadOnlyList<IDeckExecutorProvider> GetExecutorProviders() => Registry.GetExecutorProviders();
         public static IReadOnlyList<DeckCatalogItem> GetRegisteredDecks() => Registry.GetRegisteredDecks();
         public static IReadOnlyList<string> GetRegisteredDeckNames() => Registry.GetRegisteredDeckNames();
         public static Executor Instantiate(GameAI ai, Duel duel) => ai.Game.Runtime.Decks.Instantiate(ai, duel);

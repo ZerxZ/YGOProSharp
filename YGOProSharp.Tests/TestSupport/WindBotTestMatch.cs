@@ -1,44 +1,41 @@
 using WindBot;
 using WindBot.Game;
-using ClientCard = WindBot.Game.ClientCard;
-using WindBot.Game.AI;
-using WindBot.Game.AI.Polyglot;
+using WindBot.Game.AI.Lua;
 
 namespace YGOProSharp.Tests.TestSupport;
 
 internal sealed class WindBotTestMatch : IDisposable
 {
-    // 有意记录调用次数和预选队列，避免只检查最终响应而漏掉试执行。
-    internal sealed class TestExecutor(GameAI ai, Duel duel) : Executor(ai, duel)
+    // 通过测试用 Lua 钩子计数，验证原执行器只在真正回退时被调用。
+    internal sealed class LuaProbe
     {
         public int Chains { get; private set; }
         public int Selections { get; private set; }
-        public override void OnSelectChain(IList<ClientCard> cards) => Chains++;
-        public override IList<ClientCard> OnSelectCard(IList<ClientCard> cards, int min, int max, int hint, bool cancelable)
+        public GameAI AI { get; private set; } = null!;
+        public Duel Duel { get; private set; } = null!;
+
+        public void Bind(FakeLuaContext context)
         {
-            Selections++;
-            return null!;
+            if (context.Globals.GetValueOrDefault("Self") is not LuaDeckExecutor executor)
+                return;
+            AI = executor.AI;
+            Duel = executor.Duel;
+            context.Functions[LuaDeckHookNames.OnSelectChain] = new FakeLuaFunction(_ =>
+            {
+                Chains++;
+                return null;
+            });
+            context.Functions[LuaDeckHookNames.OnSelectCard] = new FakeLuaFunction(_ =>
+            {
+                Selections++;
+                return null;
+            });
         }
     }
 
-    private sealed class Provider : IDeckExecutorProvider
-    {
-        public string Kind => "test";
-        public TestExecutor Instance { get; private set; } = null!;
-        public IReadOnlyList<ExternalDeckDescriptor> GetRegisteredDecks() => [new("probe", "probe", Kind)];
-        public bool TryCreateExecutor(string deckName, GameAI ai, Duel duel, out Executor executor,
-            out ExternalDeckDescriptor matchedDescriptor)
-        {
-            matchedDescriptor = GetRegisteredDecks()[0];
-            executor = Instance = new TestExecutor(ai, duel);
-            return true;
-        }
-    }
-
-    private readonly Provider _provider = new();
     private readonly WindBotService _service;
     public WindBotDirectClient Bot { get; }
-    public TestExecutor Legacy => _provider.Instance;
+    public LuaProbe Legacy { get; } = new();
 
     public WindBotTestMatch(WindBotPlayer? strategy, Action<BotSuggestion>? preview = null, bool tag = false,
         YdkDeckData? deck = null, string executor = "probe")
@@ -49,7 +46,9 @@ internal sealed class WindBotTestMatch : IDisposable
         _service = new(new WindBotRuntimeOptions
         {
             CardRepository = repository,
-            ExecutorProviders = executor == "probe" ? [_provider] : []
+            LuaRuntime = executor == "probe" ? new FakeLuaRuntime(Legacy.Bind) : null,
+            LuaScriptProvider = new InMemoryLuaDeckScriptProvider().Add("probe.lua", "-- probe"),
+            ThrowOnLuaScriptError = true
         });
         Bot = _service.CreateDirectClient(new WindBotInfo
         {

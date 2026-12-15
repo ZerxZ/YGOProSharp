@@ -29,7 +29,7 @@ public sealed class WindBotService : IDisposable, IAsyncDisposable
     public WindBotRuntimeOptions Options => _options;
 
     /// <summary>
-    /// 查询当前所有可用卡组目录（含内置 C# 卡组与已注册 Lua 卡组）。
+    /// 查询当前所有可用卡组目录（含内置 C# 卡组和已注册的 Lua / EraScript 卡组）。
     /// </summary>
     public IReadOnlyList<DecksManager.DeckCatalogItem> GetAvailableDecks()
     {

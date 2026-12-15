@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using WindBot.Game.AI.Lua;
-using WindBot.Game.AI.Polyglot;
 using YGOProSharp.Abstractions.Scripting;
 
 using DeckCatalogItem = WindBot.Game.AI.DecksManager.DeckCatalogItem;
@@ -26,9 +25,6 @@ namespace WindBot.Game.AI
         private ILuaScriptSourceProvider _luaScriptProvider;
         private bool _preferLuaDecks;
         private bool _throwOnLuaScriptError;
-
-        private readonly List<IDeckExecutorProvider> _externalProviders = new();
-        private bool _preferExternalDecks;
 
         public void Init()
         {
@@ -164,75 +160,13 @@ namespace WindBot.Game.AI
         }
 
         /// <summary>
-        /// 注册一个多语言卡组 AI 执行器提供者（如 <see cref="JsonRpcDeckExecutorProvider"/>、JS/Wasm 插件提供者等）。
-        /// 若已存在同 <see cref="IDeckExecutorProvider.Kind"/> 提供者则替换。
-        /// </summary>
-        public void RegisterExecutorProvider(IDeckExecutorProvider provider, bool? preferExternalDecks = null)
-        {
-            ArgumentNullException.ThrowIfNull(provider);
-
-            lock (_syncRoot)
-            {
-                for (int i = _externalProviders.Count - 1; i >= 0; i--)
-                {
-                    if (string.Equals(_externalProviders[i].Kind, provider.Kind, StringComparison.OrdinalIgnoreCase))
-                        _externalProviders.RemoveAt(i);
-                }
-
-                _externalProviders.Add(provider);
-                if (preferExternalDecks.HasValue)
-                    _preferExternalDecks = preferExternalDecks.Value;
-            }
-        }
-
-        /// <summary>
-        /// 按语言/运行时标识注销提供者。
-        /// </summary>
-        public bool UnregisterExecutorProvider(string kind)
-        {
-            if (string.IsNullOrWhiteSpace(kind))
-                return false;
-
-            lock (_syncRoot)
-            {
-                int removed = _externalProviders.RemoveAll(
-                    p => string.Equals(p.Kind, kind.Trim(), StringComparison.OrdinalIgnoreCase));
-                return removed > 0;
-            }
-        }
-
-        /// <summary>
-        /// 清空全部已注册的多语言扩展执行器提供者。
-        /// </summary>
-        public void ClearExecutorProviders()
-        {
-            lock (_syncRoot)
-            {
-                _externalProviders.Clear();
-                _preferExternalDecks = false;
-            }
-        }
-
-        /// <summary>
-        /// 返回当前已注册的多语言执行器提供者快照。
-        /// </summary>
-        public IReadOnlyList<IDeckExecutorProvider> GetExecutorProviders()
-        {
-            lock (_syncRoot)
-            {
-                return _externalProviders.ToArray();
-            }
-        }
-
-        /// <summary>
-        /// 返回当前所有已注册的 C# 卡组与 Lua 卡组快照。
+        /// 返回内置 C# 卡组和已注册的 Lua / EraScript 卡组快照。
         /// </summary>
         public IReadOnlyList<DeckCatalogItem> GetRegisteredDecks()
         {
             EnsureInitialized();
 
             List<DeckCatalogItem> items = new List<DeckCatalogItem>();
-            IDeckExecutorProvider[] providersSnapshot;
             lock (_syncRoot)
             {
                 foreach (KeyValuePair<string, DeckEntry> pair in _decks)
@@ -255,30 +189,6 @@ namespace WindBot.Game.AI
                         Kind: "lua",
                         ScriptName: lua.ScriptName,
                         AllowOverride: lua.AllowOverride));
-                }
-
-                providersSnapshot = _externalProviders.ToArray();
-            }
-
-            for (int i = 0; i < providersSnapshot.Length; i++)
-            {
-                IReadOnlyList<ExternalDeckDescriptor> extDecks = providersSnapshot[i].GetRegisteredDecks();
-                if (extDecks == null)
-                    continue;
-
-                for (int j = 0; j < extDecks.Count; j++)
-                {
-                    ExternalDeckDescriptor ext = extDecks[j];
-                    if (ext == null)
-                        continue;
-
-                    items.Add(new DeckCatalogItem(
-                        Name: ext.Name,
-                        File: ext.File,
-                        Level: ext.Level ?? "Normal",
-                        Kind: string.IsNullOrWhiteSpace(ext.Kind) ? providersSnapshot[i].Kind : ext.Kind,
-                        ScriptName: ext.ScriptOrEndpoint,
-                        AllowOverride: ext.AllowOverride));
                 }
             }
 
@@ -316,8 +226,6 @@ namespace WindBot.Game.AI
             ILuaScriptSourceProvider luaScriptProvider;
             bool preferLuaDecks;
             bool throwOnLuaScriptError;
-            IDeckExecutorProvider[] providersSnapshot;
-            bool preferExternalDecks;
 
             lock (_syncRoot)
             {
@@ -325,8 +233,6 @@ namespace WindBot.Game.AI
                 luaScriptProvider = _luaScriptProvider;
                 preferLuaDecks = _preferLuaDecks;
                 throwOnLuaScriptError = _throwOnLuaScriptError;
-                providersSnapshot = _externalProviders.ToArray();
-                preferExternalDecks = _preferExternalDecks;
 
                 if (!string.IsNullOrWhiteSpace(deck))
                 {
@@ -335,24 +241,6 @@ namespace WindBot.Game.AI
 
                     if (!_luaDecks.TryGetValue(deck, out luaDeck))
                         _luaDecksByFile.TryGetValue(deck, out luaDeck);
-                }
-            }
-
-            if (!string.IsNullOrWhiteSpace(deck) && providersSnapshot.Length > 0)
-            {
-                for (int i = 0; i < providersSnapshot.Length; i++)
-                {
-                    IDeckExecutorProvider provider = providersSnapshot[i];
-                    if (!hasManagedDeck || preferExternalDecks || HasExternalOverride(provider, deck))
-                    {
-                        if (provider.TryCreateExecutor(deck, ai, duel, out Executor extExec, out ExternalDeckDescriptor extDesc) &&
-                            extExec != null)
-                        {
-                            if (string.IsNullOrWhiteSpace(extExec.Deck))
-                                extExec.Deck = extDesc?.File ?? (hasManagedDeck ? managedDeck.Deck : Path.GetFileNameWithoutExtension(deck));
-                            return extExec;
-                        }
-                    }
                 }
             }
 
@@ -512,58 +400,23 @@ namespace WindBot.Game.AI
         }
 
         /// <summary>
-        /// 返回所有已注册的托管、Lua 与多语言扩展卡组名称（按字母顺序排序）。
+        /// 返回内置和已注册的脚本卡组名称（按字母顺序排序）。
         /// </summary>
         public IReadOnlyList<string> GetRegisteredDeckNames()
         {
             EnsureInitialized();
             HashSet<string> names = new(StringComparer.OrdinalIgnoreCase);
-            IDeckExecutorProvider[] providersSnapshot;
             lock (_syncRoot)
             {
                 foreach (string name in _decks.Keys)
                     names.Add(name);
                 foreach (string name in _luaDecks.Keys)
                     names.Add(name);
-                providersSnapshot = _externalProviders.ToArray();
-            }
-
-            for (int i = 0; i < providersSnapshot.Length; i++)
-            {
-                IReadOnlyList<ExternalDeckDescriptor> extDecks = providersSnapshot[i].GetRegisteredDecks();
-                if (extDecks == null)
-                    continue;
-                for (int j = 0; j < extDecks.Count; j++)
-                {
-                    if (!string.IsNullOrWhiteSpace(extDecks[j]?.Name))
-                        names.Add(extDecks[j].Name);
-                }
             }
 
             List<string> sorted = new(names);
             sorted.Sort(StringComparer.OrdinalIgnoreCase);
             return sorted;
-        }
-
-        private static bool HasExternalOverride(IDeckExecutorProvider provider, string deckName)
-        {
-            IReadOnlyList<ExternalDeckDescriptor> list = provider.GetRegisteredDecks();
-            if (list == null)
-                return false;
-
-            for (int i = 0; i < list.Count; i++)
-            {
-                ExternalDeckDescriptor item = list[i];
-                if (item != null &&
-                    item.AllowOverride &&
-                    (string.Equals(item.Name, deckName, StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals(item.File, deckName, StringComparison.OrdinalIgnoreCase)))
-                {
-                    return true;
-                }
-            }
-
-            return false;
         }
     }
 }

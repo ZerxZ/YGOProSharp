@@ -233,23 +233,6 @@ namespace WindBot.Game.AI.Lua
                 GlobalThoughtEmitted?.Invoke(entry);
         }
 
-        internal static void EmitExternalThought(string sourceName, int turn, string phase, string summary, string roomInfo = null)
-        {
-            if (string.IsNullOrWhiteSpace(summary))
-                return;
-
-            LuaThoughtEntry entry = new LuaThoughtEntry(
-                string.IsNullOrWhiteSpace(sourceName) ? "PolyglotDeck" : sourceName,
-                turn,
-                phase ?? "Lobby",
-                summary.Trim(),
-                DateTime.UtcNow,
-                roomInfo);
-
-            Logger.DebugWriteLine($"[Thought:{entry.ScriptChunkName} T{entry.Turn} {entry.Phase}] {entry.Summary}");
-            GlobalThoughtEmitted?.Invoke(entry);
-        }
-
         public object AskExternalAgent(string reason, object candidates = null)
         {
             Func<ExternalAgentDecisionRequest, int?> handler = ExternalAgentHandler ??

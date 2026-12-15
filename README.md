@@ -33,7 +33,7 @@ YGOProSharp/
 ├── YGOProSharp.Mcp/           # 标准 MCP Server（Streamable HTTP + stdio）
 ├── YGOProSharp.Web/           # 单端口融合 Web 门户 (:7912，`/` 玩家大厅，`/admin` 管理端，`/mcp` AI 端点)
 ├── YGOProSharp.Cli/           # 唯一命令行入口与组合根（server / windbot / mcp / reset-admin）
-├── YGOProSharp.WindBot/       # 独立协议 Bot 客户端库（C# + NLua + 多语言 JSON-RPC 执行器）
+├── YGOProSharp.WindBot/       # 独立协议 Bot 客户端库（内置 C#，脚本支持 Lua 和 EraScript）
 ├── YGOProSharp.SinglePlayer/ # 本地 1v1 对局，手动 Tick、玩家视角与 WindBot 对手
 ├── YGOProSharp.Tests/         # 架构边界、安全审计、协议与决斗回归测试
 └── web/                       # React + TypeScript + HeroUI v3 前端源码
@@ -96,7 +96,7 @@ docker compose --profile prod up -d    # PostgreSQL 17 + Redis 7
 - [开发代理规范](AGENTS.md)
 - [EgoOcg 纯 C# 决斗内核说明](YGOProSharp.EgoOcg/README.md)
 - [单机 C# 接入与本地战术评分](YGOProSharp.WindBot/README.md#单机对局)
-- [WindBot 客户端、Lua DSL 与多语言执行器说明](YGOProSharp.WindBot/README.md)
+- [WindBot 客户端、Lua 与 EraScript 卡组脚本](YGOProSharp.WindBot/README.md)
 - [NativeApi 封装说明](YGOProSharp.NativeApi/README.md)
 - [Native 构建与 Lua API 说明](YGOProSharp.Native/README.md)
 

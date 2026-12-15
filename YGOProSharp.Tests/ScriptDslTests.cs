@@ -80,6 +80,8 @@ public sealed class ScriptDslTests
             File.WriteAllText(Path.Combine(dir.FullName, "A.ers"), "era");
             File.WriteAllText(Path.Combine(dir.FullName, "A.lua"), "lua");
             File.WriteAllText(Path.Combine(dir.FullName, "B.ers"), "era");
+            File.WriteAllText(Path.Combine(dir.FullName, "Other.deck.json"), "{}");
+            File.WriteAllText(Path.Combine(dir.FullName, "Other.py"), "");
             var fs = new FileSystemLuaDeckScriptProvider(dir.FullName);
             foreach (ILuaScriptSourceProvider provider in new ILuaScriptSourceProvider[] { mem, fs })
             {
@@ -94,7 +96,17 @@ public sealed class ScriptDslTests
             Assert.False(fs.TryGetScriptSource("../A.ers", out _, out _));
             Assert.True(mem.Remove("B"));
             Assert.False(mem.TryGetScriptSource("B", out _, out _));
-            Assert.Equal(["A.lua", "B.ers"], fs.DiscoverDecks().Select(d => Path.GetFileName(d.ScriptName)).Order());
+            Assert.False(fs.TryGetScriptSource("Other.deck.json", out _, out _));
+            Assert.False(fs.TryGetScriptSource("Other.py", out _, out _));
+            using var service = new WindBot.WindBotService(new WindBot.WindBotRuntimeOptions
+            {
+                LuaRuntime = NLuaRuntime.Instance,
+                LuaScriptProvider = fs,
+                LuaDecks = fs.DiscoverDecks()
+            });
+            var scripts = service.GetAvailableDecks().Where(d => d.ScriptName != null);
+            Assert.Equal(["A.lua", "B.ers"], scripts.Select(d => Path.GetFileName(d.ScriptName)).Order());
+            Assert.DoesNotContain("Other", service.GetAvailableDeckNames());
         }
         finally
         {
