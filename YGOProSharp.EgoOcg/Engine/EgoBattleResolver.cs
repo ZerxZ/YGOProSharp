@@ -216,7 +216,7 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
 
     private void AskAttackTarget(EgoCard attacker, IReadOnlyList<EgoCard> targets)
     {
-        duel.Hint(3, attacker.Controller, 549);
+        duel.Hint((byte)EgoScriptHint.SelectMsg, attacker.Controller, (ulong)EgoSelectHint.AttackTarget);
         duel.IssuePrompt(new EgoAttackTargetPrompt(attacker.Controller, attacker, targets));
     }
 
@@ -356,6 +356,7 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
                     }
                     else
                     {
+                        duel.Hint((byte)EgoScriptHint.SelectMsg, attacker.Controller, (ulong)EgoSelectHint.AttackTarget);
                         IReadOnlyList<EgoCard> picked = await duel.SelectCardsAsync(
                             attacker.Controller,
                             newTargets,

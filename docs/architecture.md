@@ -71,15 +71,19 @@ AgentBridge 在允许洗手牌时追加 `shuffle_hand`，已有选项顺序保�
 
 [BotMaterialPlan](../YGOProSharp.WindBot/Planning/BotMaterialPlan.cs) 处理融合、同调、超量、连接素材和灵摆召唤候选。规则召唤与融合效果分别由召唤记录和当前连锁环限定作用范围。每次询问重新核对提示、己方候选与已选组，保留原执行器的预选。[MaterialSumSolver](../YGOProSharp.WindBot/Planning/MaterialSumSolver.cs) 按张数偏好和候选顺序求解精确和，最多搜索 131072 个状态，超出预算时放弃本次求解。引擎负责提供合法候选与最终裁定。见[选材回放](../YGOProSharp.Tests/WindBotMaterialPromptTests.cs)。
 
+[BotResourcePlanner](../YGOProSharp.WindBot/Planning/BotResourcePlanner.cs) 在显式启用 `PlanAhead()` 的效果中，按下一步所需的可见资源比较弃牌、检索和苏生组合。预测时只核对数据，实际菜单再运行用户条件。被无效后的备用路线仅在匹配的连锁环收到明确无效消息并等到连锁结束后生效一次。见[资源规划与备用路线测试](../YGOProSharp.Tests/WindBotResourcePlanTests.cs)。
+
+[ClassicBattlePrompt](../YGOProSharp.Core/ClassicBattlePrompt.cs) 分组读取发动和攻击条目，保留各自的回包下标。服务端对暗牌同时遮蔽卡号及描述，移除牌堆序号。WindBot 和 AgentBridge 在完整读取前不更新候选。[BotBattlePlan](../YGOProSharp.WindBot/Planning/BotBattlePlan.cs) 用剩余攻击者与防守方怪兽的两个位掩码缓存局面，只比较可见数值。[BattleTracker](../YGOProSharp.WindBot/Adapters/BattleTracker.cs) 在每个客户端中单独跟踪一次攻击，复核直攻、目标与卷回询问。见[战斗回放与菜单测试](../YGOProSharp.Tests/WindBotBattlePlanTests.cs)和[单机实战](../YGOProSharp.Tests/SinglePlayerTests.cs)。
+
 ### 后续工作顺序
 
 WindBot 已先行接入单机所需的服务实例隔离、只读局面、主阶段、战斗阶段、连锁和选卡评分。调用者可显式启用 C#、Lua 或 ERS 战术，默认沿用原卡组策略。以下是剩余工作，先记录旧行为，再替换一个职责。
 
 | 顺序 | 修改范围 | 第一项交付与验收 |
 |---|---|---|
-| 1. 补齐询问与回放 | Core、Server、WindBot、AgentBridge | 迁移战斗阶段和位置询问。通过 [WindBotDirectClient](../YGOProSharp.WindBot/WindBotDirectClient.cs) 重放固定的席位收包，比较响应字节、重试和游标。覆盖重复效果、缺卡、强制选择、取消、截断和相邻消息。 |
+| 1. 补齐询问与回放 | Core、Server、WindBot、AgentBridge | 迁移位置询问。通过 [WindBotDirectClient](../YGOProSharp.WindBot/WindBotDirectClient.cs) 重放固定的席位收包，比较响应字节、重试和游标。覆盖重复效果、缺卡、强制选择、取消、截断和相邻消息。 |
 | 2. 隔离决策副作用 | WindBot | 用现有 `StrategyPreview` 回放连续检索与多段连锁，验证战术未消耗对局随机数或改变台词。已有测试覆盖原执行器调用次数、预选队列、协议响应与 Tag 隔离。 |
-| 3. 接入可复用战术与顾问 | WindBot、Cli、Mcp | 继续处理多只同时登场后的诱发顺序、跨步骤资源分配与战斗选择。分别测试开关关闭、建议过期、断线、重复、跨房间和 2v2 权限。详见下节。 |
+| 3. 接入可复用战术与顾问 | WindBot、Cli、Mcp | 继续处理多只同时登场后的诱发顺序，逐步迁移已有卡组策略并扩展 Lua 和 ERS 示例。分别测试开关关闭、建议过期、断线、重复、跨房间和 2v2 权限。详见下节。 |
 | 4. 分离房间和对局 | [Game](../YGOProSharp.Server/Core/Game.cs)、GameAnalyser | 先提取座位与阵营映射，再提取等待响应、超时和结算。房间独占座位，对局独占当前询问。用换先后手、换边、Tag 轮换、旁观、断线、投降和 Replay 验证。 |
 | 5. 收敛托管引擎规则 | EgoOcg | 以一次召唤为起点，拆分合法性、选择、区域变更和事件投影。Lua 与宿主走同一规则入口。固定卡库、脚本、种子和响应，逐步对照原生内核的候选、区域、LP 与事件。按 Classic、EDO、KCG 分开记录差异。 |
 | 6. 拆分资源与控制面 | Core、Web、Mcp、Persistence、Cli、web | 从 [DIY 包管理](../YGOProSharp.Core/DiyPackageManager.cs) 分出归档检查、工作副本编辑与发布。Web 和 MCP 复用一套操作，入口保留独立授权。验证失败发布保留旧资源、并发重载、权限和脱敏，再按功能拆前端编辑界面和 CLI 装配。 |

@@ -26,6 +26,10 @@ public sealed class BotSearchPlan
 
     public BotEffectPlan ThenSummon(params BotSummonPlan[] plans) => AsEffectPlan().ThenSummon(plans);
 
+    public BotEffectPlan OnInterrupted(params BotEffectPlan[] plans) => AsEffectPlan().OnInterrupted(plans);
+
+    public BotEffectPlan SummonOnInterrupted(params BotSummonPlan[] plans) => AsEffectPlan().SummonOnInterrupted(plans);
+
     internal BotEffectPlan AsEffectPlan() =>
         new(SourceCode, CardLocation.Hand, Description, Score, BotEffectStep.FromSearch(Targets))
         {
@@ -37,7 +41,9 @@ public sealed class BotSearchPlan
 /// <summary>一次发动对应的检索意图。独立宿主应只在这次效果实际结算时调用 Pick。</summary>
 public sealed record BotSearchIntent(int SourceCode, int? Description, ImmutableArray<int> Targets)
 {
+    internal BotEffectStep Prepared { get; init; }
+
     /// <summary>返回合法候选的下标，目标已消失或询问不匹配时返回 null。</summary>
     public int? Pick(BotObservation board, ReadOnlySpan<BotAction> cards) =>
-        BotEffectStep.FromSearch(Targets).Pick(board, cards);
+        (Prepared ?? BotEffectStep.FromSearch(Targets)).Pick(board, cards);
 }

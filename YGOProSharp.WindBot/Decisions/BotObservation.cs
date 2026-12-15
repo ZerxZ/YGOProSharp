@@ -42,6 +42,7 @@ public readonly record struct BotCardSelection(int Hint, int Min, int Max, bool 
 public readonly record struct BotMonster(int? Code, int? Attack, int? Defense, CardPosition Position)
 {
     public bool IsDisabled { get; init; }
+    public int? Slot { get; init; }
 }
 
 public enum BotActionKind
@@ -58,7 +59,7 @@ public readonly record struct BotAction(
     int? Description = null, bool CanDirectAttack = false)
 {
     public bool IsForced { get; init; }
-    /// <summary>仅用于区分己方怪兽区发动或连锁候选的不同副本。</summary>
+    /// <summary>用于区分己方怪兽区发动、连锁或攻击候选的不同副本。</summary>
     public int? MonsterSlot { get; init; }
     public CardLocation? Location { get; init; }
     public bool? IsOpponent { get; init; }
@@ -70,6 +71,7 @@ public sealed record BotSuggestion(BotObservation Board, ImmutableArray<BotActio
     public BotSearchIntent Search { get; init; }
     public BotEffectIntent Effect { get; init; }
     public BotSummonPlan Summon { get; init; }
+    public BotAttackIntent? Attack { get; init; }
 }
 
 public readonly record struct BotDecision(int ActionIndex, int Score)
@@ -77,4 +79,5 @@ public readonly record struct BotDecision(int ActionIndex, int Score)
     public BotSearchIntent Search { get; init; }
     public BotEffectIntent Effect { get; init; }
     public BotSummonPlan Summon { get; init; }
+    public BotAttackIntent? Attack { get; init; }
 }

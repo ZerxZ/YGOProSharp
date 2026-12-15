@@ -12,11 +12,13 @@ internal sealed class SkillDecisions
     private readonly StrategyEvaluator _evaluator;
     internal EffectPlanTracker EffectPlans => _evaluator.EffectPlans;
     internal SummonTracker Summons { get; }
+    internal BattleTracker Battles { get; }
 
     internal SkillDecisions(GameClient game, Duel duel)
     {
         _duel = duel;
         Summons = new(duel);
+        Battles = new(duel);
         _view = new(duel, game.CardRepository);
         _evaluator = new(game.Strategy, game.StrategyPreview);
     }
@@ -45,6 +47,7 @@ internal sealed class SkillDecisions
         if (main.CanEndPhase)
             menu.Add(new(BotActionKind.EndPhase), new(MainPhaseAction.MainAction.ToEndPhase));
         Summons.Reset();
+        Battles.Reset();
         return menu.Choose(_evaluator, _view.Observe(), EffectPlans.BeginIdle(), Summons);
 
         void Add(IList<ClientCard> cards, BotActionKind kind, MainPhaseAction.MainAction command)
@@ -54,8 +57,9 @@ internal sealed class SkillDecisions
         }
     }
 
-    internal BattlePhaseAction Select(BattlePhase battle)
+    internal BattlePhaseAction Select(BattlePhase battle, ISet<ClientCard> rejected)
     {
+        Battles.Reset();
         var menu = new Menu<BattlePhaseAction>();
         for (int i = 0; i < battle.ActivableCards.Count; i++)
         {
@@ -63,13 +67,17 @@ internal sealed class SkillDecisions
             menu.Add(BotPerspective.Describe(battle.ActivableCards[i], BotActionKind.Activate, battle.ActivableDescs[i]),
                 new(BattlePhaseAction.BattleAction.Activate, index));
         }
-        foreach (var card in battle.AttackableCards)
-            menu.Add(BotPerspective.Describe(card, BotActionKind.Attack), new(BattlePhaseAction.BattleAction.Attack, card.ActionIndex));
+        for (int i = 0; i < battle.AttackableCards.Count; i++)
+        {
+            var card = battle.AttackableCards[i];
+            if (!rejected.Contains(card))
+                menu.Add(BotPerspective.Describe(card, BotActionKind.Attack), new(BattlePhaseAction.BattleAction.Attack, i), card);
+        }
         if (battle.CanMainPhaseTwo)
             menu.Add(new(BotActionKind.MainPhaseTwo), new(BattlePhaseAction.BattleAction.ToMainPhaseTwo));
         if (battle.CanEndPhase)
             menu.Add(new(BotActionKind.EndPhase), new(BattlePhaseAction.BattleAction.ToEndPhase));
-        return menu.Choose(_evaluator, _view.Observe());
+        return menu.Choose(_evaluator, _view.Observe(), battles: Battles);
     }
 
     internal int? SelectChain(ClassicChainPrompt prompt)
@@ -179,13 +187,15 @@ internal sealed class SkillDecisions
         }
 
         internal T Choose(StrategyEvaluator evaluator, BotObservation board, BotContinuation continuation = null,
-            SummonTracker summons = null)
+            SummonTracker summons = null, BattleTracker battles = null)
         {
             if (evaluator.Decide(board, _actions.ToArray(), continuation) is not { } decision)
                 return null;
             var (response, source) = _responses[decision.ActionIndex];
             if (decision.Summon != null)
                 summons?.Propose(decision.Summon, source);
+            if (decision.Attack is { } intent)
+                battles?.Propose(source, intent);
             return response;
         }
     }

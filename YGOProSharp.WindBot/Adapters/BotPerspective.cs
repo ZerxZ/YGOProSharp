@@ -30,9 +30,13 @@ internal sealed class BotPerspective(Duel duel, INamedCardRepository cards)
     }
 
     private static ImmutableArray<BotMonster> Monsters(ClientField field) =>
-        [.. field.MonsterZone.Where(card => card != null).Select(card => card.IsFaceup()
-            ? new BotMonster(card.Id, card.Attack, card.Defense, (CardPosition)card.Position) { IsDisabled = card.IsDisabled() }
-            : new BotMonster(null, null, null, (CardPosition)card.Position))];
+        [.. field.MonsterZone.Where(card => card != null).Select(Monster)];
+
+    internal static BotMonster Monster(ClientCard card) => card.IsFaceup()
+        ? new BotMonster(card.Id > 0 ? card.Id : null, card.HasAttack ? card.Attack : null,
+            card.HasDefense ? card.Defense : null, (CardPosition)card.Position)
+            { IsDisabled = card.IsDisabled(), Slot = card.Sequence }
+        : new BotMonster(null, null, null, (CardPosition)card.Position);
 
     internal static BotAction Describe(ClientCard card, BotActionKind kind, int? description = null)
     {
@@ -40,11 +44,12 @@ internal sealed class BotPerspective(Duel duel, INamedCardRepository cards)
             (card.Controller == 0 || (card.IsFaceup() && card.Location is CardLocation.MonsterZone or CardLocation.SpellZone));
         if (!visible)
             return new(kind);
-        int? attack = card.Location == CardLocation.MonsterZone ? card.Attack : card.Data?.Attack;
+        int? attack = card.Location == CardLocation.MonsterZone
+            ? (card.HasAttack ? card.Attack : null) : card.Data?.Attack;
         return new(kind, card.Id, attack, description, kind == BotActionKind.Attack && card.CanDirectAttack)
         {
             Location = card.Location,
-            MonsterSlot = kind is BotActionKind.Activate or BotActionKind.Chain
+            MonsterSlot = kind is BotActionKind.Activate or BotActionKind.Chain or BotActionKind.Attack
                 && card.Controller == 0 && card.Location == CardLocation.MonsterZone ? card.Sequence : null,
             IsOpponent = card.Controller != 0
         };

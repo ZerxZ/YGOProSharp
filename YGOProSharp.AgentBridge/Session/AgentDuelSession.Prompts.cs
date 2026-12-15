@@ -95,38 +95,35 @@ public sealed partial class AgentDuelSession
 
     private void ParseSelectBattleCmdLocked(BinaryReader packet, INamedCardRepository repo)
     {
-        packet.ReadByte();
+        if (!ClassicBattlePrompt.TryRead(packet, out var prompt))
+        {
+            RejectPromptLocked("战斗询问不完整或没有可用命令。");
+            return;
+        }
         List<AgentLegalActionChoice> choices = new();
         List<(int RawValue, string Desc)> actions = new();
 
-        int actCount = packet.ReadByte();
-        for (int i = 0; i < actCount; i++)
+        for (int i = 0; i < prompt.Effects.Length; i++)
         {
-            int code = packet.ReadInt32() & int.MaxValue; // Classic 发动组最高位是 FieldOnly
-            int con = GetLocalPlayer(packet.ReadByte());
-            CardLocation loc = (CardLocation)packet.ReadByte();
-            int seq = packet.ReadByte();
-            int desc = packet.ReadInt32();
-            TrackedCard? tracked = GetSide(con).GetCard(loc, seq);
+            var (code, controller, loc, seq, desc, _, _) = prompt.Effects[i];
+            int con = GetLocalPlayer(controller);
+            TrackedCard? tracked = GetTrackedCandidate(con, loc, seq, code);
             int realCode = code != 0 ? code : (tracked?.Code ?? 0);
             (string name, int? atk, int? def, string? shortEff) = LookupCardBrief(repo, realCode, tracked);
             string? effHint = ResolveEffectDescription(repo, desc, realCode);
+            string zone = loc == CardLocation.Deck ? "Deck" : $"{loc}[{seq}]";
             string label = string.IsNullOrEmpty(effHint)
-                ? $"发动战斗阶段效果：{name} ({loc}[{seq}])"
-                : $"发动战斗阶段效果：{name} ({loc}[{seq}] — {effHint})";
-            choices.Add(new AgentLegalActionChoice(choices.Count, "activate", label, realCode, name, $"{loc}[{seq}]", desc, atk, def, shortEff, effHint));
+                ? $"发动战斗阶段效果：{name} ({zone})"
+                : $"发动战斗阶段效果：{name} ({zone} — {effHint})";
+            choices.Add(new AgentLegalActionChoice(choices.Count, "activate", label, realCode, name, zone, desc, atk, def, shortEff, effHint));
             actions.Add(((i << 16) + 0, label));
         }
 
-        int atkCount = packet.ReadByte();
-        for (int i = 0; i < atkCount; i++)
+        for (int i = 0; i < prompt.Attackers.Length; i++)
         {
-            int code = packet.ReadInt32();
-            int con = GetLocalPlayer(packet.ReadByte());
-            CardLocation loc = (CardLocation)packet.ReadByte();
-            int seq = packet.ReadByte();
-            bool dirAtt = packet.ReadByte() != 0;
-            TrackedCard? tracked = GetSide(con).GetCard(loc, seq);
+            var (code, controller, loc, seq, _, _, dirAtt) = prompt.Attackers[i];
+            int con = GetLocalPlayer(controller);
+            TrackedCard? tracked = GetTrackedCandidate(con, loc, seq, code);
             int realCode = code != 0 ? code : (tracked?.Code ?? 0);
             (string name, int? atk, int? def, _) = LookupCardBrief(repo, realCode, tracked);
             string atkInfo = atk is not null ? $" ATK={atk}" : string.Empty;
@@ -135,15 +132,13 @@ public sealed partial class AgentDuelSession
             actions.Add(((i << 16) + 1, label));
         }
 
-        bool canM2 = packet.ReadByte() != 0;
-        bool canEp = packet.ReadByte() != 0;
-        if (canM2)
+        if (prompt.CanMainPhaseTwo)
         {
             const string m2Label = "进入主要阶段 2 (Main Phase 2)";
             choices.Add(new AgentLegalActionChoice(choices.Count, "to_m2", m2Label));
             actions.Add((2, m2Label));
         }
-        if (canEp || choices.Count == 0)
+        if (prompt.CanEnd)
         {
             const string epLabel = "结束战斗并进入结束阶段 (End Phase)";
             choices.Add(new AgentLegalActionChoice(choices.Count, "to_end_phase", epLabel));

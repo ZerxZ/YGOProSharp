@@ -24,6 +24,10 @@ public sealed class BotEffectStep
     public int? OptionalDescription { get; }
     public BotMaterialPlan Materials { get; private init; }
     private readonly BotDiscardRequirements _requirements;
+    private BotResourcePlanner Planner { get; init; }
+
+    internal BotEffectStep WithPlanner(BotResourcePlanner planner) =>
+        new(Timing, Location, Hint, Targets, Size, DistinctCodes, OptionalDescription, _requirements) { Planner = planner };
 
     private BotEffectStep(BotEffectTiming timing, CardLocation location, int hint, ImmutableArray<int> targets,
         BotSelectionSize? size = null, bool distinctCodes = false, int? optionalDescription = null,
@@ -147,7 +151,7 @@ public sealed class BotEffectStep
                     || cards[i].Location != Location || cards[i].CardCode != target)
                     continue;
                 indices.Add(i);
-                if (indices.Count == size.Preferred && _requirements == null)
+                if (indices.Count == size.Preferred && _requirements == null && Planner == null)
                     return [.. indices];
                 if (DistinctCodes)
                     break;
@@ -156,12 +160,18 @@ public sealed class BotEffectStep
 
         if (indices.Count < size.Min)
             return null;
-        if (_requirements == null)
+        if (_requirements == null && Planner == null)
             return [.. indices];
         var codes = new int[indices.Count];
         for (int i = 0; i < indices.Count; i++)
             codes[i] = cards[indices[i]].CardCode.Value;
-        var chosen = _requirements.Choose(codes, size);
-        return chosen is { } picks ? [.. picks.Select(i => indices[i])] : null;
+        ImmutableArray<int>? chosen = _requirements == null
+            ? [.. Enumerable.Range(0, Math.Min(size.Preferred, codes.Length))]
+            : _requirements.Choose(codes, size);
+        if (chosen is not { } picks)
+            return null;
+        if (Planner != null && picks.Length < codes.Length)
+            picks = Planner.Choose(board, Timing, codes, picks, _requirements);
+        return [.. picks.Select(i => indices[i])];
     }
 }

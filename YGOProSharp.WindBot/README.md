@@ -172,6 +172,27 @@ var strategy = new WindBotPlayer().WithEffectPlans(opener);
 
 参见[单卡检索](../YGOProSharp.Tests/WindBotSearchTests.cs)、[连续选卡](../YGOProSharp.Tests/WindBotEffectPlanTests.cs)、[多选组合](../YGOProSharp.Tests/WindBotMultiSelectionTests.cs)、[可选效果](../YGOProSharp.Tests/WindBotOptionalEffectTests.cs)、[跨效果展开](../YGOProSharp.Tests/WindBotContinuationTests.cs)和[双引擎单机测试](../YGOProSharp.Tests/SinglePlayerTests.cs)。
 
+### 为下一步留牌和应对无效
+
+在 `Then` 或 `ThenSummon` 之后调用 `PlanAhead()`，让 Bot 在本次弃牌、检索或苏生时，为下一次行动保留资源。例如 98501013 可以直接检索 1002，也能先拿到 98501014，由第二张魔法检索多张 1002。以下示例另外指定了第一张魔法被无效时的备用召唤。
+
+```csharp
+var follow = new BotEffectPlan(98501014, CardLocation.Hand, 123, 80,
+    BotEffectStep.Search(1002).TakeBetween(1, 3));
+var route = new BotSearchPlan(98501013, 100, 1002, 98501014)
+    .Then(follow)
+    .PlanAhead()
+    .SummonOnInterrupted(new BotSummonPlan(1001, 60));
+var player = new WindBotPlayer().WithEffectPlans(route);
+```
+
+- **资源规划**。[BotResourcePlanner](Planning/BotResourcePlanner.cs) 先满足当前效果的数量、去重与墓地需求，再比较相同张数的可行组合。它根据剩余手牌、墓地、卡组计数和表侧怪兽，估算能否支付下一步的代价或保留召唤来源。后续分数包含 `Risk` 扣分，同分保留原优先级。每次询问最多检查 512 个组合，包含弃牌后预估的结算选卡。没有合适的后续路线时维持当前计划的选卡顺序。
+- **预测范围**。每次向前看一次自由行动，后续效果也可单独开启 `PlanAhead()`。只估算手牌或墓地的召唤来源，发动条件、额外卡组出场条件及真实合法性由下一次菜单确认。预测期间不执行 `CanStart`、Lua 或 ERS 回调。
+- **备用路线**。`OnInterrupted(backupEffect)` 注册备用效果，`SummonOnInterrupted(backupSummon)` 注册备用召唤。协议客户端只有收到本环的 `MSG_CHAIN_NEGATED` 或 `MSG_CHAIN_DISABLED`，并等到 `MSG_CHAIN_END` 后才启用一次。其他环被无效、目标消失或检索失败都不能代替这个信号。备用路线与常规策略竞争，仍要通过当时的条件和资源检查。换阶段、换回合和重试会清除记录。
+- **独立 C# 调用**。照常使用 `step.PickMany` 和 `intent.PickResolution`。确认本环被无效且连锁已经结束时，改用 `player.Decide(board, actions, intent.Interrupted)`，随后丢弃该记录。宿主负责核对连锁编号。
+
+参见[资源和干扰测试](../YGOProSharp.Tests/WindBotResourcePlanTests.cs)和[双内核连续检索测试](../YGOProSharp.Tests/SinglePlayerTests.cs)。
+
 ### 召唤和诱发效果
 
 [BotSummonPlan](Planning/BotSummonPlan.cs) 只从本次主要阶段菜单选择合法动作。用 `WithSummonPlans` 注册常规召唤，或用 `ThenSummon` 限定为检索或苏生成功后的下一次行动。下例使用[双内核单机测试](../YGOProSharp.Tests/SinglePlayerTests.cs)的卡号与效果描述。
@@ -226,6 +247,24 @@ var player = new WindBotPlayer().WithSummonPlans(summon).WithEffectPlans(spell);
 ### 根据公开信息调整优先级
 
 检索、效果和召唤计划可单独设置 [Risk](Planning/BotInterruptionRisk.cs)，默认不扣分。比如 `new BotInterruptionRisk(5, 10, 30, 1002, 1003)` 在对方有手牌时扣 5 分，有盖放魔陷时扣 10 分，有表侧且未被标为无效的 1002 或 1003 时再扣 30 分。每类最多扣一次，扣分后照常与其他合法动作比较。分数由策略作者指定，不代表对方能干扰的概率。里侧怪兽和盖卡的卡号不会用于匹配。
+
+### 规划战斗顺序
+
+[BotBattlePlan](Planning/BotBattlePlan.cs) 使用当前战斗菜单和表侧怪兽数值，对比攻击顺序。策略每次只执行第一步。后面的菜单如果发生变化，Bot 会重新计算。
+
+```csharp
+var player = new WindBotPlayer(BotSkills.SummonStrongest)
+    .WithBattlePlan(new BotBattlePlan(score: 100) { EnterBattleScore = 30 });
+var opponent = new WindBotInfo { Deck = "AI_Yubel", Strategy = player };
+```
+
+- **进入战斗**。`EnterBattleScore` 默认留空。设置后，仅在己方主要阶段 1 有表侧攻击表示且攻击力为正的怪兽，并且菜单允许时，才建议进入战斗。战斗阶段的攻击或退出建议使用 `score` 与其他战术竞争。
+- **选择顺序**。优先本次攻击取胜，然后依次比较本轮预计能否取胜、能击破多少只怪兽和总伤害。例如用 1600 攻击力击破 1500 守备力的怪兽，能为 3000 攻击力的怪兽留下直攻机会。实际直攻仍需引擎允许。没有有利攻击时优先转主要阶段 2，其次结束回合。都不可选时交还其他策略或原执行器。
+- **直攻、目标和卷回**。[BattleTracker](Adapters/BattleTracker.cs) 核对当前攻击者，处理直攻询问 31、目标提示 549 和卷回询问 30。会根据实际目标组和最新数值复核。原目标不可选时优先换成有利目标，可取消且没有合适对象时取消，避免反复选择同一攻击者。
+- **估算边界**。每只怪兽按一次攻击估算。只考虑明确可直攻的动作、能单方面击破的表侧目标，以及清场后可能出现的直攻机会。里侧或未知数值不当作零。没有模拟穿防、伤害修正、战斗破坏抗性、额外攻击和对手连锁。
+- **独立 C# 调用**。`player.Decide(board, actions)` 的 `ActionIndex` 属于本次菜单。`decision.Attack` 和 `BotSuggestion.Attack` 中的 `TargetIndex` 属于 `board.OpponentMonsters` 快照，直攻时为空。填入表侧怪兽的 `Slot` 可区分同名副本。收到实际攻击对象列表后用 `intent.PickTarget(attack, opponentLifePoints, candidates)` 取得新列表下标，返回 `null` 时按引擎提供的取消或强制选择规则处理。
+
+参见[战斗策略与回放](../YGOProSharp.Tests/WindBotBattlePlanTests.cs)、[双内核实战](../YGOProSharp.Tests/SinglePlayerTests.cs)和[卷回测试](../YGOProSharp.Tests/EgoOcgTurnAndResponseTests.cs)。
 
 ### Lua 和 ERS
 

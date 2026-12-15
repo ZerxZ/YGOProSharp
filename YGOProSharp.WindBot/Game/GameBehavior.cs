@@ -1216,12 +1216,14 @@ namespace WindBot.Game
 
         private void OnBattle(BinaryReader packet)
         {
+            _ai.Battles?.Reset();
             _duel.Fields[0].UnderAttack = false;
             _duel.Fields[1].UnderAttack = false;
         }
 
         private void OnAttackDisabled(BinaryReader packet)
         {
+            _ai.Battles?.Reset();
             _duel.Fields[0].UnderAttack = false;
             _duel.Fields[1].UnderAttack = false;
         }
@@ -1546,63 +1548,47 @@ namespace WindBot.Game
 
         private void OnSelectBattleCmd(BinaryReader packet)
         {
-            packet.ReadByte(); // player
-            _duel.BattlePhase = new BattlePhase();
-            BattlePhase battle = _duel.BattlePhase;
-
-            int actCount = packet.ReadByte();
-            for (int i = 0; i < actCount; ++i)
+            if (!ClassicBattlePrompt.TryRead(packet, out var prompt))
             {
-                int cardId = packet.ReadInt32() & 0x7fffffff;
-                int con = GetLocalPlayer(packet.ReadByte());
-                CardLocation loc = (CardLocation)packet.ReadByte();
-                int seq = packet.ReadByte();
-                int desc = packet.ReadInt32();
+                _ai.ResetPlans();
+                Logger.WriteErrorLine("战斗询问不完整或没有可用命令，未提交响应。");
+                return;
+            }
 
-                ClientCard card = _duel.GetCard(con, loc, seq);
-                if (card == null)
-                {
-                    card = new ClientCard(cardId, loc, seq)
-                    {
-                        Controller = con
-                    };
-                }
-                else if (card.Id == 0 && cardId > 0)
-                {
-                    card.SetId(cardId);
-                }
+            var battle = _duel.BattlePhase = new BattlePhase();
+            int actCount = prompt.Effects.Length;
+            for (int i = 0; i < actCount; i++)
+            {
+                var effect = prompt.Effects[i];
+                var card = Resolve(effect);
                 card.ActionIndex[0] = i;
                 battle.ActivableCards.Add(card);
-                battle.ActivableDescs.Add(desc);
+                battle.ActivableDescs.Add(effect.Description);
                 battle.ActivableIndexes.Add(i);
             }
 
-            int atkCount = packet.ReadByte();
-            for (int i = 0; i < atkCount; ++i)
+            int atkCount = prompt.Attackers.Length;
+            for (int i = 0; i < atkCount; i++)
             {
-                int cardId = packet.ReadInt32();
-                int con = GetLocalPlayer(packet.ReadByte());
-                CardLocation loc = (CardLocation)packet.ReadByte();
-                int seq = packet.ReadByte();
-                int diratt = packet.ReadByte();
-
-                ClientCard card = _duel.GetCard(con, loc, seq);
-                if (card == null)
-                {
-                    card = new ClientCard(cardId, loc, seq)
-                    {
-                        Controller = con
-                    };
-                }
-                else if (card.Id == 0 && cardId > 0)
-                {
-                    card.SetId(cardId);
-                }
+                var entry = prompt.Attackers[i];
+                var card = Resolve(entry);
                 card.ActionIndex[1] = i;
-                card.CanDirectAttack = diratt > 0;
+                card.CanDirectAttack = entry.CanDirectAttack;
                 battle.AttackableCards.Add(card);
                 card.Attacked = false;
             }
+
+            ClientCard Resolve(ClassicBattleCard entry)
+            {
+                int side = GetLocalPlayer(entry.Controller);
+                var card = entry.Location == CardLocation.Deck ? null : _duel.GetCard(side, entry.Location, entry.Sequence);
+                if (card == null || side != 0 && entry.Code == 0)
+                    return new ClientCard(entry.Code, entry.Location, entry.Sequence, 0) { Controller = side };
+                if (card.Id == 0 && entry.Code > 0)
+                    card.SetId(entry.Code);
+                return card;
+            }
+
             List<ClientCard> monsters = _duel.Fields[0].GetMonsters();
             foreach (ClientCard monster in monsters)
             {
@@ -1610,8 +1596,8 @@ namespace WindBot.Game
                     monster.Attacked = true;
             }
 
-            battle.CanMainPhaseTwo = packet.ReadByte() != 0;
-            battle.CanEndPhase = packet.ReadByte() != 0;
+            battle.CanMainPhaseTwo = prompt.CanMainPhaseTwo;
+            battle.CanEndPhase = prompt.CanEnd;
 
             // 预登记合法兜底响应，保证异常或 MSG_RETRY 时总能平稳推进战斗阶段
             if (battle.CanMainPhaseTwo)
@@ -1625,15 +1611,7 @@ namespace WindBot.Game
 
             BattlePhaseAction chosen = _ai.OnSelectBattleCmd(battle);
             int value = chosen?.ToValue() ?? -1;
-            uint actionType = (uint)value & 0xffffu;
-            uint actionIdx = (uint)value >> 16;
-            bool isLegal = chosen != null && actionType <= 3u && !(
-                (actionType == 0u && actionIdx >= (uint)actCount) ||
-                (actionType == 1u && actionIdx >= (uint)atkCount) ||
-                (actionType == 2u && !battle.CanMainPhaseTwo) ||
-                (actionType == 3u && !battle.CanEndPhase));
-
-            if (!isLegal)
+            if (chosen == null || !prompt.Allows(value))
             {
                 Logger.WriteErrorLine($"Invalid BattlePhaseAction (value=0x{value:X8}, act={actCount}, atk={atkCount}, m2={battle.CanMainPhaseTwo}, ep={battle.CanEndPhase}); using legal fallback.");
                 if (!TrySendNextFallbackResponse())

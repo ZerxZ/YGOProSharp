@@ -13,12 +13,20 @@ public sealed class WindBotPlayer
 
     private readonly ImmutableArray<BotSummonPlan> _summons = [];
 
-    private WindBotPlayer(BotSkill[] skills, ImmutableArray<BotEffectPlan> plans, ImmutableArray<BotSummonPlan> summons)
+    private readonly BotBattlePlan _battle;
+
+    private WindBotPlayer(BotSkill[] skills, ImmutableArray<BotEffectPlan> plans, ImmutableArray<BotSummonPlan> summons,
+        BotBattlePlan battle)
     {
         _skills = skills;
         _plans = plans;
         _summons = summons;
+        _battle = battle;
     }
+
+    /// <summary>启用按可见战斗数值规划的攻击策略。与其他战术按分数竞争。</summary>
+    public WindBotPlayer WithBattlePlan(BotBattlePlan plan) =>
+        new(_skills, _plans, _summons, plan ?? throw new ArgumentNullException(nameof(plan)));
 
     /// <summary>创建新策略。只共享无状态配置，计划进度由各自对局保存。</summary>
     public WindBotPlayer WithSearchPlans(params BotSearchPlan[] plans)
@@ -26,7 +34,7 @@ public sealed class WindBotPlayer
         ArgumentNullException.ThrowIfNull(plans);
         if (plans.Any(plan => plan == null))
             throw new ArgumentException("检索计划不能为空。", nameof(plans));
-        return new(_skills, _plans.AddRange(plans.Select(plan => plan.AsEffectPlan())), _summons);
+        return new(_skills, _plans.AddRange(plans.Select(plan => plan.AsEffectPlan())), _summons, _battle);
     }
 
     /// <summary>按注册顺序加入可复用的多步效果。原策略保持不变。</summary>
@@ -35,7 +43,7 @@ public sealed class WindBotPlayer
         ArgumentNullException.ThrowIfNull(plans);
         if (plans.Any(plan => plan == null))
             throw new ArgumentException("效果计划不能为空。", nameof(plans));
-        return new(_skills, _plans.AddRange(plans), _summons);
+        return new(_skills, _plans.AddRange(plans), _summons, _battle);
     }
 
     /// <summary>注册可重复参与主要阶段评分的召唤计划。</summary>
@@ -44,7 +52,7 @@ public sealed class WindBotPlayer
         ArgumentNullException.ThrowIfNull(plans);
         if (plans.Any(plan => plan == null))
             throw new ArgumentException("召唤计划不能为空。", nameof(plans));
-        return new(_skills, _plans, _summons.AddRange(plans));
+        return new(_skills, _plans, _summons.AddRange(plans), _battle);
     }
 
     public WindBotPlayer(params BotSkill[] skills)
@@ -88,12 +96,15 @@ public sealed class WindBotPlayer
         var next = continuation?.AvailablePlans(board);
         var effects = Combine(next?.Effects ?? [], _plans);
         var summons = Combine(next?.Summons ?? [], _summons);
+        var battle = _battle?.Decide(board, candidates);
         BotDecision? best = null;
         for (int index = 0; index < candidates.Length; ++index)
         {
             var action = candidates[index];
             if (Score(board, action) is int score && (best is null || score > best.Value.Score))
                 best = new BotDecision(index, score);
+            if (battle is { } choice && choice.ActionIndex == index && (best == null || choice.Score > best.Value.Score))
+                best = choice;
 
             if (action.Kind is BotActionKind.Summon or BotActionKind.SpecialSummon)
             {

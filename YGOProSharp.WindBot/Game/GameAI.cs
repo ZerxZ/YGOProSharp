@@ -18,11 +18,13 @@ namespace WindBot.Game
         private readonly SkillDecisions _skills;
         internal EffectPlanTracker EffectPlans => _skills?.EffectPlans;
         internal SummonTracker Summons => _skills?.Summons;
+        internal BattleTracker Battles => _skills?.Battles;
 
         internal void ResetPlans()
         {
             EffectPlans?.Reset();
             Summons?.Reset();
+            Battles?.Reset();
         }
 
         internal bool IsTag { get; set; }
@@ -190,6 +192,9 @@ namespace WindBot.Game
 
         public void OnMove(ClientCard card, int previousControler, int previousLocation, int currentControler, int currentLocation)
         {
+            Battles?.Moved(card);
+            if (previousLocation == (int)CardLocation.MonsterZone || currentLocation == (int)CardLocation.MonsterZone)
+                _attackersWithInvalidPreselectedTarget.Clear();
             Executor.OnMove(card, previousControler, previousLocation, currentControler, currentLocation);
         }
 
@@ -198,6 +203,8 @@ namespace WindBot.Game
         /// </summary>
         public void OnPosChange(ClientCard card, int previousPosition, int currentPosition)
         {
+            if (card.Location == CardLocation.MonsterZone && previousPosition != currentPosition)
+                _attackersWithInvalidPreselectedTarget.Clear();
             Executor.OnPosChange(card, previousPosition, currentPosition);
         }
 
@@ -206,6 +213,7 @@ namespace WindBot.Game
         /// </summary>
         public void OnAttack()
         {
+            Battles?.Announced(Duel.Fields[0].BattlingMonster);
             _pendingAttacker = null;
             _pendingAttackTarget = null;
             _attackersWithInvalidPreselectedTarget.Clear();
@@ -324,7 +332,7 @@ namespace WindBot.Game
         {
             _pendingAttacker = null;
             _pendingAttackTarget = null;
-            if (!IsTag && _skills?.Select(battle) is { } choice)
+            if (!IsTag && _skills?.Select(battle, _attackersWithInvalidPreselectedTarget) is { } choice)
                 return choice;
 
             foreach (CardExecutor exec in Executor.Executors)
@@ -451,9 +459,14 @@ namespace WindBot.Game
                 || hint == HintMsg.AttackTarget && _pendingAttacker != null
                 || hint == HintMsg.SpSummon && _selectingPendulumSummon && Summons.Materials == null)
             {
+                if (hint == HintMsg.AttackTarget)
+                    Battles.Reset();
                 _skills.SkipSelection();
                 return null;
             }
+            if (hint == HintMsg.AttackTarget && !stepwise
+                && Battles.PickTarget(prompt, _attackersWithInvalidPreselectedTarget) is { } target)
+                return target;
             return _skills.SelectCards(prompt, hint, stepwise);
         }
 
@@ -1172,7 +1185,7 @@ namespace WindBot.Game
         /// <returns>True for yes, false for no.</returns>
         public bool OnSelectBattleReplay()
         {
-            return Executor.OnSelectBattleReplay();
+            return Battles?.Replay() ?? Executor.OnSelectBattleReplay();
         }
 
         /// <summary>
@@ -1181,7 +1194,7 @@ namespace WindBot.Game
         public bool OnSelectBattleDirectAttack()
         {
             bool preselectedAnswer = _pendingAttackTarget == null;
-            return Executor.OnSelectBattleDirectAttack(_pendingAttacker, preselectedAnswer);
+            return Battles?.Direct() ?? Executor.OnSelectBattleDirectAttack(_pendingAttacker, preselectedAnswer);
         }
 
         /// <summary>

@@ -229,9 +229,11 @@ public sealed class SinglePlayerTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void SearchThenActivateUsesTwoActualChainWindows(bool managed)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void SearchThenActivateUsesTwoActualChainWindows(bool managed, bool planAhead)
     {
         const int first = 98501013, second = 98501014, target = 1002;
         using IOcgRuntime runtime = managed ? new EgoOcgRuntime() : new NativeOcgRuntime();
@@ -262,7 +264,9 @@ public sealed class SinglePlayerTests
         bool completed = false;
         int fallbackSelections = 0;
         var follow = new BotEffectPlan(second, CardLocation.Hand, 123, 80, BotEffectStep.Search(target).TakeBetween(1, 3));
-        var opener = new BotSearchPlan(first, 100, second).Then(follow);
+        // 启用资源规划时，把最终目标放在优先级首位。Bot 要留到第二步再取它。
+        var opener = planAhead ? new BotSearchPlan(first, 100, target, second).Then(follow).PlanAhead()
+            : new BotSearchPlan(first, 100, second).Then(follow);
         var bot = Opponent(new WindBotPlayer((board, action) =>
         {
             completed |= board.Hand.Count(id => id == target) == 2 && !board.Hand.Contains(second);
@@ -403,6 +407,59 @@ public sealed class SinglePlayerTests
         PlayFirstTurns(duel, () => completed);
         Assert.True(completed, string.Join(" / ", duel.View.RecentEvents));
         Assert.Equal(0, fallbackSelections);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PlannedBattleWinsOverAnOpposingMonsterInOneTurn(bool managed)
+    {
+        const int defender = 1001, attacker = 1002;
+        using IOcgRuntime runtime = managed ? new EgoOcgRuntime(() => null) : new NativeOcgRuntime();
+        var cards = TestRepository(TestCard(defender, Monster, level: 4, attack: 1000, defense: 500),
+            TestCard(attacker, Monster, level: 4, attack: 2500, defense: 500));
+        var names = TestNamedRepository(TestNamedCard(defender, Monster, level: 4, attack: 1000, defense: 500),
+            TestNamedCard(attacker, Monster, level: 4, attack: 2500, defense: 500));
+        var scripts = new InMemoryScriptProvider();
+        foreach (var name in new[] { "constant.lua", "utility.lua", "procedure.lua" })
+            scripts.RegisterText(name, "-- stub");
+        runtime.Initialize(new OcgRuntimeOptions(".", "script", "cards.cdb", new RepositoryCardDataProvider(cards), scripts));
+
+        bool sawDefender = false;
+        int fallbackTargets = 0;
+        var strategy = new WindBotPlayer(BotSkills.SummonStrongest, (board, action) =>
+        {
+            if (action.Kind == BotActionKind.Attack)
+                sawDefender |= board.OpponentMonsters.Any(m => m.Code == defender && m.Attack == 1000);
+            if (action.Kind == BotActionKind.SelectCard)
+                fallbackTargets++;
+            // 若战斗策略未接管，直接退出战斗，防止普通执行器掩盖问题。
+            return action.Kind is BotActionKind.MainPhaseTwo or BotActionKind.EndPhase ? 10 : null;
+        }).WithBattlePlan(new(100) { EnterBattleScore = 50 });
+        var bot = Opponent(strategy);
+        bot.DeckData = Deck with { Main = Enumerable.Repeat(attacker, 40).ToArray() };
+        using var duel = LocalDuel.Create(new LocalDuelResources(runtime.DuelFactory, cards, names),
+            new GameOptions { NoCheckDeck = true, StartLp = 1500 });
+        duel.Start(Deck, bot);
+        bool summoned = false;
+        for (int i = 0; i < 300 && !duel.IsEnded && duel.View.TurnCount < 3; ++i)
+        {
+            if (duel.Tick().PendingPrompt is not { } prompt)
+                continue;
+            int pick = 0;
+            if (prompt.PromptType == "rock_paper_scissors")
+                pick = 1;
+            if (prompt.PromptType == "select_idle_cmd")
+            {
+                pick = prompt.Choices.First(c => c.Kind == (summoned ? "to_end_phase" : "summon")).ActionIndex;
+                summoned = true;
+            }
+            var result = duel.SubmitAction(prompt.PromptId, pick);
+            Assert.True(result.Success, result.Message);
+        }
+        Assert.True(sawDefender, string.Join(" / ", duel.View.RecentEvents));
+        Assert.Equal(0, fallbackTargets);
+        Assert.Equal("Defeat", duel.View.DuelResult);
     }
 
     private static void PlayFirstTurns(LocalDuel duel, Func<bool> completed)

@@ -167,6 +167,37 @@ public sealed class EgoOcgTurnAndResponseTests
     }
 
     [Fact]
+    public void ReplayAfterANewDefenderHintsTheNewTargetSelection()
+    {
+        using var duel = CreateDuel();
+        var attacker = duel.AddCard(901, 0, 0, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
+        var trigger = duel.CreateEffect(attacker);
+        trigger.Type = EgoEffectType.Single | EgoEffectType.TriggerOptional;
+        trigger.Code = EgoEffectCode.EventAttackAnnounce;
+        trigger.Operation = ctx =>
+        {
+            ctx.Duel.AddCard(902, 1, 1, CardLocation.MonsterZone, 0, CardPosition.FaceUpDefence);
+            ctx.Duel.AddCard(903, 1, 1, CardLocation.MonsterZone, 1, CardPosition.FaceUpDefence);
+        };
+        attacker.RegisterEffect(trigger);
+        duel.Step();
+        Respond(duel, EgoResponseDecoder.EncodeIdleCommand(EgoIdleCommand.ToBattlePhase));
+        Respond(duel, EgoResponseDecoder.EncodeBattleCommand(EgoBattleCommand.Attack));
+        Assert.Same(trigger, Assert.Single(Assert.IsType<EgoChainPrompt>(duel.CurrentPrompt).Candidates));
+        Respond(duel, 0);
+        Assert.Equal(30U, Assert.IsType<EgoYesNoPrompt>(duel.CurrentPrompt).Description);
+        duel.Messages.Clear();
+        Respond(duel, 1);
+        Assert.Equal(2, Assert.IsType<EgoCardSelectPrompt>(duel.CurrentPrompt).Candidates.Count);
+        var frames = duel.Messages.DrainFrames().ToArray();
+        Assert.Equal(new byte[] { (byte)GameMessage.Hint, 3, 0, 0x25, 2, 0, 0 }, frames[^2].RawMessage);
+        Assert.Equal(GameMessage.SelectCard, frames[^1].MessageType);
+        duel.SetResponse(EgoResponseDecoder.EncodeCardSelection(1));
+        duel.Step();
+        Assert.Equal(903U, Assert.Single(duel.Players[1].Grave).Data.Code);
+    }
+
+    [Fact]
     public void IgnoredMonsterAllowsDirectAttackWithoutAReplay()
     {
         using EgoDuel duel = CreateDuel();

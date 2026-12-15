@@ -360,14 +360,43 @@ namespace YGOProSharp.Server
 
         private void OnSelectBattleCmd(CoreMessage msg)
         {
-            int player = msg.Reader.ReadByte();
-            int count = msg.Reader.ReadByte();
-            msg.Reader.Skip(count * 11);
-            count = msg.Reader.ReadByte();
-            msg.Reader.Skip(count * 8 + 2);
+            using var packet = GamePacketFactory.Create(msg.Message);
+            byte player = WriteBattlePrompt(msg.Reader, packet);
             Game.RefreshAll();
             Game.WaitForResponse(player);
-            SendToPlayer(msg, player);
+            if (player < Game.CurPlayers.Length)
+                Game.CurPlayers[player]?.Send(packet);
+        }
+
+        internal byte WriteBattlePrompt(CoreMessageReader reader, BinaryWriter packet)
+        {
+            byte player = reader.ReadByte();
+            packet.Write(player);
+            WriteGroup(activation: true);
+            WriteGroup(activation: false);
+            packet.Write(reader.ReadSpan(2));
+            return player;
+
+            void WriteGroup(bool activation)
+            {
+                byte count = reader.ReadByte();
+                packet.Write(count);
+                for (int i = 0; i < count; i++)
+                {
+                    var card = ClassicBattleCard.Read(reader, activation);
+                    bool hidden = Game.IsCardHiddenFromPlayer(player, card.Controller, (int)card.Location, card.Sequence);
+                    // 效果描述可能含卡号。牌堆序号与回包下标无关，不向客户端传递。
+                    int raw = card.FieldOnly ? card.Code | int.MinValue : card.Code;
+                    packet.Write(hidden ? 0 : raw);
+                    packet.Write(card.Controller);
+                    packet.Write((byte)card.Location);
+                    packet.Write(card.Location == CardLocation.Deck ? (byte)0 : card.Sequence);
+                    if (activation)
+                        packet.Write(hidden ? 0 : card.Description);
+                    else
+                        packet.Write(card.CanDirectAttack);
+                }
+            }
         }
 
         private void OnSelectIdleCmd(CoreMessage msg)

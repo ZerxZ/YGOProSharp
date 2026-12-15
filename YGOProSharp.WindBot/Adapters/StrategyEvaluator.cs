@@ -23,7 +23,7 @@ internal sealed class StrategyEvaluator(WindBotPlayer player, Action<BotSuggesti
                 return choice;
             }
             preview(new(board, [actions[choice.ActionIndex]])
-                { Search = choice.Search, Effect = choice.Effect, Summon = choice.Summon });
+                { Search = choice.Search, Effect = choice.Effect, Summon = choice.Summon, Attack = choice.Attack });
         }
         catch (Exception ex)
         {

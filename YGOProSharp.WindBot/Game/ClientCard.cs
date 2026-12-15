@@ -23,6 +23,8 @@ namespace WindBot.Game
         public int Attribute { get; private set; }
         public int Race { get; private set; }
         public int Attack { get; private set; }
+        internal bool HasAttack { get; private set; }
+        internal bool HasDefense { get; private set; }
         public int Defense { get; private set; }
         public int LScale { get; private set; }
         public int RScale { get; private set; }
@@ -78,6 +80,7 @@ namespace WindBot.Game
         {
             if (Id == id) return;
             Id = id;
+            HasAttack = HasDefense = false;
             Data = CardDatabase.Get(Id);
             if (Data != null)
             {
@@ -116,9 +119,15 @@ namespace WindBot.Game
             if ((flag & (int)Query.Race) != 0)
                 Race = packet.ReadInt32();
             if ((flag & (int)Query.Attack) != 0)
+            {
                 Attack = packet.ReadInt32();
+                HasAttack = true;
+            }
             if ((flag & (int)Query.Defence) != 0)
+            {
                 Defense = packet.ReadInt32();
+                HasDefense = true;
+            }
             if ((flag & (int)Query.BaseAttack) != 0)
                 BaseAttack = packet.ReadInt32();
             if ((flag & (int)Query.BaseDefence) != 0)

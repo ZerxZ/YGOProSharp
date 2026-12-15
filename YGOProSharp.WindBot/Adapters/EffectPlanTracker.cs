@@ -6,10 +6,11 @@ namespace WindBot.Game;
 /// <summary>仅跟踪本客户端选中的一个主动或诱发效果。对方连锁期间暂停，不借用其他环的选卡。</summary>
 internal sealed class EffectPlanTracker
 {
-    private enum Stage { Pending, Activating, Waiting, AwaitingAnswer, Resolving, Selected, Solved, Ready }
+    private enum Stage { Pending, Activating, Waiting, AwaitingAnswer, Resolving, Selected, Solved, Interrupted, Ready }
 
     private BotEffectIntent _intent;
     private BotContinuation _continuation;
+    private BotContinuation _interrupted;
     private List<int> _pendingMoves;
     private CardLocation _resultSource;
     private Stage _stage;
@@ -23,6 +24,7 @@ internal sealed class EffectPlanTracker
     {
         Reset();
         _intent = intent;
+        _interrupted = intent.Interrupted;
         _monsterSlot = monsterSlot;
     }
 
@@ -67,7 +69,7 @@ internal sealed class EffectPlanTracker
         if (_intent == null || _stage is not (Stage.Pending or Stage.Activating))
             return;
         if (_stage == Stage.Pending || (link.HasValue && link != _link)
-            || _intent.Steps[_next].Timing != BotEffectTiming.Resolution)
+            || (_next < _intent.Steps.Length && _intent.Steps[_next].Timing != BotEffectTiming.Resolution))
             Reset();
         else
             _stage = Stage.Waiting;
@@ -78,7 +80,7 @@ internal sealed class EffectPlanTracker
         FinishActivation();
         if (link != _link && _stage is (Stage.AwaitingAnswer or Stage.Resolving or Stage.Selected))
             Reset();
-        else if (_stage == Stage.Waiting && link == _link)
+        else if (_stage == Stage.Waiting && link == _link && _next < _intent.Steps.Length)
             _stage = _intent.Steps[_next].OptionalDescription.HasValue ? Stage.AwaitingAnswer : Stage.Resolving;
     }
 
@@ -97,7 +99,7 @@ internal sealed class EffectPlanTracker
     // 选卡响应只表达意图。收到同一环的结算完成和连锁结束后，才能交给下一次行动。
     internal void Solved(int link)
     {
-        if (_link != link)
+        if (_link != link || _stage == Stage.Interrupted)
             return;
         if (_stage == Stage.Selected && _pendingMoves.Count == 0)
             _stage = Stage.Solved;
@@ -107,7 +109,7 @@ internal sealed class EffectPlanTracker
 
     internal void EndChain()
     {
-        if (_stage == Stage.Solved)
+        if (_stage is Stage.Solved or Stage.Interrupted)
             _stage = Stage.Ready;
         else
             Reset();
@@ -122,13 +124,21 @@ internal sealed class EffectPlanTracker
 
     internal void Cancel(int link)
     {
-        if (_link == link)
-            Reset();
+        if (link <= 0 || _link != link || _stage is Stage.Interrupted or Stage.Solved or Stage.Ready)
+            return;
+        // 无效可以在另一环结算时发生，只有整个连锁结束后才能执行备用路线。
+        var fallback = _interrupted;
+        Reset();
+        if (fallback != null)
+        {
+            _stage = Stage.Interrupted;
+            _continuation = fallback;
+        }
     }
 
     internal void SkipSelection()
     {
-        if (_stage != Stage.Waiting)
+        if (_stage is not (Stage.Waiting or Stage.Interrupted))
             Reset();
     }
 
@@ -145,7 +155,7 @@ internal sealed class EffectPlanTracker
 
     internal ImmutableArray<int>? Pick(BotObservation board, ReadOnlySpan<BotAction> cards)
     {
-        if (_intent == null || _stage == Stage.Waiting)
+        if (_intent == null || _stage == Stage.Waiting || _next == _intent.Steps.Length)
             return null;
 
         // EgoOcg 先询问代价和取对象，Classic 先发 CHAINING。两者都必须等到本环 SOLVING 才能结算。
@@ -178,7 +188,7 @@ internal sealed class EffectPlanTracker
         else
         {
             _next++;
-            if (_next == _intent.Steps.Length)
+            if (_next == _intent.Steps.Length && (_intent.Interrupted == null || resolving))
                 Reset();
         }
         return selected;
@@ -188,6 +198,7 @@ internal sealed class EffectPlanTracker
     {
         _intent = null;
         _continuation = null;
+        _interrupted = null;
         _pendingMoves = null;
         _stage = Stage.Pending;
         _fusionChosen = false;

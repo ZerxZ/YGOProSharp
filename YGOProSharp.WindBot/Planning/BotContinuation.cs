@@ -7,6 +7,7 @@ internal sealed record BotFollowUps
 {
     internal ImmutableArray<BotEffectPlan> Effects { get; init; } = [];
     internal ImmutableArray<BotSummonPlan> Summons { get; init; } = [];
+    internal bool PlanResources { get; init; }
     internal bool IsEmpty => Effects.IsEmpty && Summons.IsEmpty;
 }
 
@@ -19,13 +20,17 @@ public sealed class BotContinuation
     private readonly Dictionary<int, int> _expected = new();
     private readonly BotFollowUps _plans;
 
-    internal BotContinuation(BotObservation board, CardLocation from, ReadOnlySpan<BotAction> cards,
-        ImmutableArray<int> selected, BotFollowUps plans)
+    internal BotContinuation(BotObservation board, BotFollowUps plans)
     {
         _turn = board.Turn;
         _phase = board.Phase;
-        _toHand = from == CardLocation.Deck;
         _plans = plans;
+    }
+
+    internal BotContinuation(BotObservation board, CardLocation from, ReadOnlySpan<BotAction> cards,
+        ImmutableArray<int> selected, BotFollowUps plans) : this(board, plans)
+    {
+        _toHand = from == CardLocation.Deck;
         foreach (int index in selected)
         {
             int code = cards[index].CardCode.Value;
@@ -49,5 +54,5 @@ public sealed class BotContinuation
 
     private int Count(BotObservation board, int code) => _toHand
         ? board.Hand.Count(id => id == code)
-        : board.Monsters.Count(monster => monster.Code == code);
+        : board.Monsters.Count(monster => monster.Code == code && (monster.Position & CardPosition.FaceUp) != 0);
 }
