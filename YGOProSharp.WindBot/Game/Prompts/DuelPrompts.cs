@@ -1,3 +1,5 @@
+using WindBot.Game.AI;
+
 namespace WindBot.Game;
 
 /// <summary>询问分派、提示和重试由同一席位持有。只有这里可以向连接提交决斗响应。</summary>
@@ -12,7 +14,8 @@ internal sealed partial class DuelPrompts(GameAI ai, INamedCardRepository reposi
     private readonly ActionCards _actionCards = new(ai.Duel);
     private GameMessage _lastMessage;
     private GameMessage _lastPromptMessage;
-    private int _stepHint;
+    private int _cardHint;
+    private bool _cancelableSummon;
     internal int SelectionHint { get; set; }
 
     internal void Reset()
@@ -39,6 +42,7 @@ internal sealed partial class DuelPrompts(GameAI ai, INamedCardRepository reposi
             return false;
 
         _responses.Reset();
+        _cancelableSummon = false;
         if (msg == GameMessage.NewPhase)
         {
             _actionCards.Reset();
@@ -102,14 +106,14 @@ internal sealed partial class DuelPrompts(GameAI ai, INamedCardRepository reposi
 
     internal void Retry()
     {
-        _ai.ResetPlans();
         if (!_responses.HasAnswered)
         {
+            _ai.ResetPlans();
             Logger.DebugWriteLine($"Ignoring MSG_RETRY without a pending response. LastMessage={_lastMessage}");
             return;
         }
 
-        if (TrySendNextFallbackResponse())
+        if (TrySendNextFallbackResponse(retry: true))
         {
             Logger.DebugWriteLine($"WindBot recovered from MSG_RETRY #{_responses.Retries} for {_lastPromptMessage} using legal fallback response.");
             return;
@@ -147,7 +151,7 @@ internal sealed partial class DuelPrompts(GameAI ai, INamedCardRepository reposi
             _ai.PendingEffectCode = _responses.ActivationCode(response.Value);
         // 完成或取消后不把素材提示带进下一次询问。若 RETRY 改为加选或撤回，恢复原提示。
         if (_lastPromptMessage == GameMessage.SelectUnselect)
-            SelectionHint = response.Payload == null && response.Value == -1 ? 0 : _stepHint;
+            SelectionHint = response.Payload == null && response.Value == -1 ? 0 : _cardHint;
         _responses.Record(response);
         if (response.Payload == null)
         {
@@ -163,14 +167,27 @@ internal sealed partial class DuelPrompts(GameAI ai, INamedCardRepository reposi
     private bool IsActionPrompt => _lastPromptMessage is GameMessage.SelectIdleCmd or GameMessage.SelectBattleCmd
         or GameMessage.SelectChain or GameMessage.SelectEffectYn;
 
-    private bool TrySendNextFallbackResponse()
+    private bool TrySendNextFallbackResponse(bool retry = false)
     {
         // 换动作时原规则的后续预选已经失效。只重选当前一组卡时仍属同一动作。
         if (IsActionPrompt)
             _ai.ClearCommandSelections();
 
-        if (!_responses.TryTake(out var response))
+        bool found = _responses.TryTake(out var response);
+        // 重试和异常兜底不会再经过执行器。先记录取消，再清理规划器中的攻击者。
+        if (found && response is { Payload: null, Value: -1 })
+        {
+            if (_cancelableSummon)
+                _ai.CancelTagSummon();
+            else if (_lastPromptMessage == GameMessage.SelectCard && _cardHint == HintMsg.AttackTarget)
+                _ai.CancelAttack();
+        }
+        if (retry)
+            _ai.ResetPlans();
+        if (!found)
             return false;
+        if (_ai.IsTag && _lastPromptMessage == GameMessage.SelectIdleCmd)
+            _ai.TagSummons.RememberFallback(_duel.MainPhase, response.Value);
         SendResponse(response);
         return true;
     }

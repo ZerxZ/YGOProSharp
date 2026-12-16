@@ -33,31 +33,23 @@ public class NekrozExecutor : DefaultExecutor
         public const int HeraldOfTheArcLight = 79606837;
     }
 
-    private readonly List<int> NekrozRituelCard = [];
-    private readonly List<int> NekrozSpellCard = [];
+    private static readonly int[] RitualMonsters =
+    [
+        CardId.Clausolas, CardId.Unicore, CardId.DecisiveArmor, CardId.Brionac,
+        CardId.Trishula, CardId.Gungnir, CardId.Valkyrus
+    ];
+    private static readonly int[] RitualSpells = [CardId.Mirror, CardId.Kaleidoscope, CardId.Cycle];
 
     public NekrozExecutor(GameAI ai, Duel duel)
         : base(ai, duel)
     {
-        NekrozRituelCard.Add(CardId.Clausolas);
-        NekrozRituelCard.Add(CardId.Unicore);
-        NekrozRituelCard.Add(CardId.DecisiveArmor);
-        NekrozRituelCard.Add(CardId.Brionac);
-        NekrozRituelCard.Add(CardId.Trishula);
-        NekrozRituelCard.Add(CardId.Gungnir);
-        NekrozRituelCard.Add(CardId.Valkyrus);
-
-        NekrozSpellCard.Add(CardId.Mirror);
-        NekrozSpellCard.Add(CardId.Kaleidoscope);
-        NekrozSpellCard.Add(CardId.Cycle);
-
         AddExecutor(ExecutorType.SpellSet, DefaultSpellSet);
         AddExecutor(ExecutorType.Repos, DefaultMonsterRepos);
 
         AddExecutor(ExecutorType.Activate, CardId.DarkHole, DefaultDarkHole);
         AddExecutor(ExecutorType.Activate, CardId.ReinforcementOfTheArmy, ReinforcementOfTheArmyEffect);
         AddExecutor(ExecutorType.Activate, CardId.TradeIn);
-        AddExecutor(ExecutorType.Activate, CardId.PreparationOfRites);
+        AddExecutor(ExecutorType.Activate, CardId.PreparationOfRites, PreparationSearch);
         AddExecutor(ExecutorType.Activate, CardId.Mirror);
         AddExecutor(ExecutorType.Activate, CardId.Kaleidoscope);
         AddExecutor(ExecutorType.Activate, CardId.Cycle);
@@ -83,7 +75,7 @@ public class NekrozExecutor : DefaultExecutor
         AddExecutor(ExecutorType.Activate, CardId.ThousandHands, ThousandHandsEffect);
         AddExecutor(ExecutorType.Activate, CardId.TenThousandHands, BrionacEffect);
         AddExecutor(ExecutorType.Activate, CardId.HeraldOfTheArcLight, () => SelectRitualSearch(includeSpells: true));
-        AddExecutor(ExecutorType.Activate, CardId.Shurit);
+        AddExecutor(ExecutorType.Activate, CardId.Shurit, ShuritSearch);
 
         AddExecutor(ExecutorType.SpSummon, CardId.Trishula);
         AddExecutor(ExecutorType.SpSummon, CardId.DecisiveArmor);
@@ -113,7 +105,7 @@ public class NekrozExecutor : DefaultExecutor
         !Bot.HasInHand(CardId.ThousandHands) && !Bot.HasInHand(CardId.TenThousandHands);
 
     private bool PhantomOfChaosSummon() =>
-        Bot.HasInGraveyard(CardId.Shurit) && Bot.HasInHand(NekrozSpellCard) && Bot.HasInHand(NekrozRituelCard);
+        Bot.HasInGraveyard(CardId.Shurit) && Bot.HasInHand(RitualSpells) && Bot.HasInHand(RitualMonsters);
 
     private bool PhantomOfChaosEffect()
     {
@@ -122,6 +114,21 @@ public class NekrozExecutor : DefaultExecutor
     }
 
     private bool ShuritSet() => DancePrincessSummon() && !Bot.HasInHand(CardId.DancePrincess);
+
+    private bool CanBanishWithTrishula() =>
+        Enemy.GetFieldCount() > 0 && Enemy.GetHandCount() > 0 && Enemy.Graveyard.Count > 0;
+
+    private bool ShuritSearch()
+    {
+        // 术士只能检索战士族。已有仪式怪兽时补魔法，否则优先准备三叉龙或用光枪龙继续检索。
+        if (Bot.HasInHand(RitualMonsters) && !Bot.HasInHand(RitualSpells) && !Bot.HasInHand(CardId.Clausolas))
+            AI.SelectCard(CardId.Clausolas, CardId.Brionac, CardId.Trishula);
+        else if (!Bot.HasInHand(CardId.Trishula) && CanBanishWithTrishula())
+            AI.SelectCard(CardId.Trishula, CardId.Brionac, CardId.Clausolas);
+        else
+            AI.SelectCard(CardId.Brionac, CardId.Trishula, CardId.Clausolas);
+        return true;
+    }
 
     private bool DecisiveArmorEffect()
     {
@@ -153,7 +160,7 @@ public class NekrozExecutor : DefaultExecutor
             return ReturnExtraDeckMonsters();
         if (!Bot.HasInHand(CardId.Shurit))
             AI.SelectCard(CardId.Shurit);
-        else if (!Bot.HasInHand(NekrozSpellCard) && !Bot.HasInHand(CardId.Clausolas))
+        else if (!Bot.HasInHand(RitualSpells) && !Bot.HasInHand(CardId.Clausolas))
             AI.SelectCard(CardId.Clausolas);
         else
             return SelectRitualSearch(includeSpells: false);
@@ -175,11 +182,23 @@ public class NekrozExecutor : DefaultExecutor
 
     private bool ThousandHandsEffect() => SelectRitualSearch(includeSpells: false);
 
+    // 仪式的准备先从卡组检索，之后才可能回收墓地魔法。只预选第一步。
+    private bool PreparationSearch()
+    {
+        if (Bot.HasInHand(CardId.Kaleidoscope) && !Bot.HasInHand(CardId.Unicore))
+            AI.SelectCard(CardId.Unicore, CardId.Brionac, CardId.Clausolas);
+        else if (!Bot.HasInHand(RitualSpells) && !Bot.HasInHand(CardId.Clausolas))
+            AI.SelectCard(CardId.Clausolas, CardId.Brionac, CardId.Unicore);
+        else
+            AI.SelectCard(CardId.Brionac, CardId.Unicore, CardId.Gungnir, CardId.Clausolas);
+        return true;
+    }
+
     private bool SelectRitualSearch(bool includeSpells)
     {
         if (includeSpells && Bot.HasInHand(CardId.Unicore) && !Bot.HasInHand(CardId.Kaleidoscope))
             AI.SelectCard(CardId.Kaleidoscope, CardId.Mirror, CardId.Cycle);
-        else if (includeSpells && !Bot.HasInHand(NekrozSpellCard))
+        else if (includeSpells && !Bot.HasInHand(RitualSpells))
             AI.SelectCard(CardId.Mirror, CardId.Kaleidoscope, CardId.Cycle);
         else if (Util.IsOneEnemyBetterThanValue(3300, true) && !Bot.HasInHand(CardId.Trishula))
             AI.SelectCard(CardId.Trishula);
@@ -200,19 +219,29 @@ public class NekrozExecutor : DefaultExecutor
 
     private bool ClausolasEffect()
     {
-        if (Bot.HasInHand(NekrozSpellCard))
+        if (Bot.HasInHand(RitualSpells))
             return false;
         return SelectRitualSearch(includeSpells: true);
     }
 
     public override IList<ClientCard> OnSelectCard(IList<ClientCard> cards, int min, int max, int hint, bool cancelable)
     {
-        // 万华镜先选素材，墓地检索效果也会询问选卡。只干预本方结算中的单张素材选择。
-        if (hint == HintMsg.Release && min == 1 && max == 1 && Bot.HasInHand(CardId.Unicore)
-            && Duel.GetCurrentSolvingChainInfo() is { ActivatePlayer: 0 } chain && chain.IsActivateCode(CardId.Kaleidoscope))
+        if (min != 1 || max != 1 || Duel.GetCurrentSolvingChainInfo() is not { ActivatePlayer: 0 } chain)
+            return base.OnSelectCard(cards, min, max, hint, cancelable);
+
+        // 万华镜先选素材，墓地效果另有检索。只在明确的特召询问里挑选仪式怪兽。
+        if (hint == HintMsg.Release && Bot.HasInHand(CardId.Unicore) && chain.IsActivateCode(CardId.Kaleidoscope))
         {
             var herald = cards.FirstOrDefault(c => c.Location == CardLocation.Extra && c.IsCode(CardId.HeraldOfTheArcLight));
             if (herald != null) return [herald];
+        }
+        if (hint == HintMsg.SpSummon && chain.IsActivateCode(RitualSpells))
+        {
+            bool banish = CanBanishWithTrishula();
+            var target = cards.Where(c => c.IsCode(RitualMonsters))
+                .OrderByDescending(c => banish && c.IsCode(CardId.Trishula))
+                .ThenByDescending(c => c.Attack).FirstOrDefault();
+            if (target != null) return [target];
         }
         return base.OnSelectCard(cards, min, max, hint, cancelable);
     }

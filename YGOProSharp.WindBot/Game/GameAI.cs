@@ -43,6 +43,7 @@ public partial class GameAI : IDisposable
 
     private readonly DeckRuleDispatcher _rules = new();
     private readonly AttackSelection _attacks = new();
+    internal TagSummonSelection TagSummons { get; } = new();
     private bool _selectingPendulumSummon;
 
     public GameAI(GameClient game, Duel duel)
@@ -130,7 +131,13 @@ public partial class GameAI : IDisposable
     {
         ResetPlans();
         ClearCommandSelections();
+        ResetDeclinedActions();
+    }
+
+    private void ResetDeclinedActions()
+    {
         _attacks.Rejected.Clear();
+        TagSummons.Reset();
     }
 
     internal void ClearCommandSelections()
@@ -156,14 +163,14 @@ public partial class GameAI : IDisposable
     {
         Battles?.Moved(card);
         if (previousLocation == (int)CardLocation.MonsterZone || currentLocation == (int)CardLocation.MonsterZone)
-            _attacks.Rejected.Clear();
+            ResetDeclinedActions();
         Executor.OnMove(card, previousControler, previousLocation, currentControler, currentLocation);
     }
 
     public void OnPosChange(ClientCard card, int previousPosition, int currentPosition)
     {
         if (card.Location == CardLocation.MonsterZone && previousPosition != currentPosition)
-            _attacks.Rejected.Clear();
+            ResetDeclinedActions();
         Executor.OnPosChange(card, previousPosition, currentPosition);
     }
 
@@ -205,6 +212,7 @@ public partial class GameAI : IDisposable
 
     public void OnChainEnd()
     {
+        TagSummons.Reset();
         Summons?.Reset();
         EffectPlans?.EndChain();
         Selections = default;

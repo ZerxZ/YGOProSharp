@@ -3,7 +3,7 @@ using YGOProSharp.Core;
 namespace WindBot.Game;
 
 /// <summary>保留本次询问的原始顺序。执行器可对传入的副本排序，但不能改变回包下标。</summary>
-internal sealed class SelectionCandidates(Duel duel) : IDisposable
+internal sealed class SelectionCandidates(Duel duel, bool attackTarget = false) : IDisposable
 {
     private readonly HashSet<ClientCard> _used = new(ReferenceEqualityComparer.Instance);
     private readonly List<(ClientCard Card, int Index, int First, int Second)> _saved = [];
@@ -59,7 +59,9 @@ internal sealed class SelectionCandidates(Duel duel) : IDisposable
             code = 0;
 
         // 同址条目也有各自的下标与贡献值。匿名条目不能从旧对象补出对方卡号。
-        if (card != null && (card.Id == code || side == 0 && (code == 0 || card.Id == 0)) && _used.Add(card))
+        // 攻击询问中的表示形式与场面不符时，不用旧攻守值替代本次候选。
+        if (card != null && (!attackTarget || (CardPosition)card.Position == position)
+            && (card.Id == code || side == 0 && (code == 0 || card.Id == 0)) && _used.Add(card))
         {
             if (card.Id == 0 && code > 0)
                 card.SetId(code);

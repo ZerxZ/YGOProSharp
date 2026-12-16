@@ -32,6 +32,7 @@ public class GraydleExecutor : DefaultExecutor
         AddExecutor(ExecutorType.Activate, CardId.Alligator, TakeControl);
         AddExecutor(ExecutorType.Activate, CardId.Dragon, DragonEffect);
         AddExecutor(ExecutorType.Activate, CardId.Split, SplitEffect);
+        AddExecutor(ExecutorType.Activate, CardId.Parasite, ParasiteEffect);
         AddExecutor(ExecutorType.GoToBattlePhase, () => CanFinishDirectly());
         AddExecutor(ExecutorType.SpSummon, CardId.Dragon);
         AddExecutor(ExecutorType.Activate, CardId.Slime, SlimeEffect);
@@ -47,6 +48,17 @@ public class GraydleExecutor : DefaultExecutor
     }
 
     private static bool IsSmallGraydle(ClientCard card) => card.IsCode(CardId.Eagle, CardId.Cobra, CardId.Alligator);
+
+    private bool ParasiteEffect()
+    {
+        // 盖卡翻开后，己方直攻时的效果会替对方复活怪兽。保留直攻，只在防守时叫出灰篮。
+        if (Card.IsFacedown())
+            return Duel.LastChainPlayer != 0;
+        if (Duel.Player == 0)
+            return false;
+        AI.SelectCard(CardId.Eagle, CardId.Alligator, CardId.Cobra);
+        return true;
+    }
 
     private bool CanMakeDragon() =>
         Bot.HasInMonstersZone(CardId.Slime, faceUp: true)

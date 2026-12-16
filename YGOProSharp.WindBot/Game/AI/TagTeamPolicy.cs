@@ -24,6 +24,7 @@ internal static class TagTeamPolicy
         return card.Id switch
         {
             Id.DarkHole or Id.TorrentialTribute => field.MonsterZone.Any(c => c != null),
+            Id.HammerShot => !RemovalPolicy.CanHitOpponentWithHammerShot(duel),
             Id.InterruptedKaijuSlumber => card.Location != CardLocation.Grave
                 && field.MonsterZone.Any(c => c != null),
             Id.NibiruThePrimalBeing => card.Location == CardLocation.Hand

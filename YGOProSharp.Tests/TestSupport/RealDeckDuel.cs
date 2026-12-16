@@ -1,10 +1,12 @@
 using WindBot;
+using YGOProSharp.EgoOcg.Core;
 using YGOProSharp.EgoOcg.Engine;
 using YGOProSharp.SinglePlayer;
+using OldSchool = WindBot.Game.AI.Decks.OldSchoolExecutor.CardId;
 
 namespace YGOProSharp.Tests.TestSupport;
 
-/// <summary>用同一套实卡和脚本在 Classic 接口上对战。只比较两席公开的事件，忽略提示和选格等交互细节。</summary>
+/// <summary>用同一套实卡和脚本在 Classic 接口上对战。只比较公开事件，忽略提示和选格等交互细节。</summary>
 internal static class RealDeckDuel
 {
     private const int Seed = 42;
@@ -64,47 +66,68 @@ internal static class RealDeckDuel
 
     internal static IReadOnlyList<PublicEvent> Compare(WindBotInfo challenger, WindBotInfo starter, int finalTurn)
     {
-        List<PublicEvent> reference;
-        using (var native = new NativeOcgRuntime())
-            reference = Run(native, challenger, starter);
-        using var managed = new EgoOcgRuntime();
-        var actual = Run(managed, challenger, starter);
-        Assert.Equal(reference, actual);
+        var actual = CompareSeats(challenger, starter);
         Assert.Equal(new PublicEvent(finalTurn, GameMessage.Win, 1, 1), actual[^1]);
         return actual;
     }
 
-    private static List<PublicEvent> Run(IOcgRuntime runtime, WindBotInfo challenger, WindBotInfo starter)
+    internal static IReadOnlyList<PublicEvent> CompareSeats(params WindBotInfo[] seats)
+    {
+        Assert.True(seats.Length is 2 or 4);
+        List<PublicEvent> reference;
+        using (var native = new NativeOcgRuntime())
+            reference = Run(native, seats);
+        using var managed = new EgoOcgRuntime();
+        var actual = Run(managed, seats);
+        Assert.Equal(reference, actual);
+        return actual;
+    }
+
+    private static List<PublicEvent> Run(IOcgRuntime runtime, WindBotInfo[] seats) =>
+        Run(LoadAssets(runtime, seats.Select(s => s.DeckData).ToArray()), seats, runtime.GetType().Name);
+
+    internal static List<PublicEvent> Run(LocalDuelResources resources, WindBotInfo[] seats, string label)
     {
         int logStart = TestLog.Provider.Records.Count;
-        var resources = LoadAssets(runtime, challenger.DeckData, starter.DeckData);
+        bool tag = seats.Length == 4;
         var options = new ServerOptions
         {
             EnableNetworkListener = false,
-            Game = new GameOptions { NoCheckDeck = true, NoShuffleDeck = true, GameTimer = 0, StartLp = 8000 }
+            Game = new GameOptions { Mode = tag ? 2 : 0, NoCheckDeck = true, NoShuffleDeck = true, GameTimer = 0, StartLp = 8000 }
         };
         using var host = new YGOProSharpServerHost(resources.DuelFactory, resources.Cards, options);
-        using var bots = new WindBotService(resources.BotOptions);
+        using var bots = new WindBotService(new WindBotRuntimeOptions
+        {
+            CardRepository = resources.BotOptions.CardRepository, Random = new Random(Seed)
+        });
         host.StartEmbedded();
-        using var first = host.CreateLocalTransport();
-        using var second = host.CreateLocalTransport();
         int turn = 0, retries = 0;
         var events = new List<PublicEvent>();
+        var acted = new bool[seats.Length];
+        var chain = new Dictionary<byte, PublicEvent>();
+        PublicEvent? solving = null, friendly = null;
+        int destroyed = 0;
+        string match = $"{label} {string.Join(" / ", seats.Select(s => s.Name))}";
 
-        // 两席都检查重试，公开事件只从一席读取，避免重复计数。
-        void Observe(byte[] packet, bool primary)
+        // 每席只计重试和是否收到过行动询问。公开事件从同一席读取，避免重复计数。
+        void Observe(byte[] packet, int seat)
         {
             if (packet.Length < 2 || packet[0] != (byte)StocMessage.GameMsg)
                 return;
             var kind = (GameMessage)packet[1];
             if (kind == GameMessage.Retry)
                 retries++;
-            if (!primary)
+            if (kind == GameMessage.SelectIdleCmd)
+                acted[seat] = true;
+            if (seat != 0)
                 return;
             switch (kind)
             {
                 case GameMessage.NewTurn:
                     events.Add(new(++turn, kind, packet[2], 0));
+                    break;
+                case GameMessage.TagSwap:
+                    events.Add(new(turn, kind, packet[2], 0));
                     break;
                 case GameMessage.Summoning:
                 case GameMessage.SpSummoning:
@@ -114,6 +137,31 @@ internal static class RealDeckDuel
                     // 发动代价可能让卡片换区，连锁比较发动时的控制者。
                     int player = kind == GameMessage.Chaining ? packet[10] : packet[6];
                     events.Add(new(turn, kind, player, cardCode));
+                    if (tag && kind == GameMessage.Chaining)
+                        chain[packet[17]] = events[^1];
+                    break;
+                case GameMessage.ChainSolving when tag:
+                    // 只检查本组卡表中的解场效果。战斗破坏、代价与强制自毁均不属于误伤。
+                    var link = chain[packet[2]];
+                    solving = link.Value is OldSchool.DarkHole or OldSchool.HeavyStorm or OldSchool.HammerShot
+                        or OldSchool.Raigeki or OldSchool.Fissure or OldSchool.MirrorForce ? link : null;
+                    break;
+                case GameMessage.ChainSolved when tag:
+                case GameMessage.ChainEnd when tag:
+                    solving = null;
+                    if (kind == GameMessage.ChainEnd)
+                        chain.Clear();
+                    break;
+                case GameMessage.Move when solving is { } source &&
+                    (CardLocation)packet[7] is CardLocation.MonsterZone or CardLocation.SpellZone:
+                    const EgoReason effectDestroy = EgoReason.Effect | EgoReason.Destroy;
+                    var reason = (EgoReason)BinaryPrimitives.ReadUInt32LittleEndian(packet.AsSpan(14));
+                    if ((reason & effectDestroy) == effectDestroy)
+                    {
+                        destroyed++;
+                        if (packet[6] == source.Player)
+                            friendly ??= source;
+                    }
                     break;
                 case GameMessage.Damage:
                 case GameMessage.Recover:
@@ -125,25 +173,42 @@ internal static class RealDeckDuel
                     break;
             }
         }
-        first.DataReceived += packet => Observe(packet, true);
-        second.DataReceived += packet => Observe(packet, false);
-        using var left = bots.CreateLocalClient(challenger, first, (int)options.ClientVersion);
-        left.Tick();
-        host.Tick();
-        left.Tick();
-        using var right = bots.CreateLocalClient(starter, second, (int)options.ClientVersion);
-        for (int tick = 0; tick < 1500 && events.LastOrDefault().Kind != GameMessage.Win; tick++)
+        var clients = new List<WindBot.Game.GameClient>();
+        try
         {
-            left.Tick();
-            right.Tick();
-            host.Tick();
+            foreach (var info in seats)
+            {
+                int seat = clients.Count;
+                var transport = host.CreateLocalTransport();
+                transport.DataReceived += packet => Observe(packet, seat);
+                var client = bots.CreateLocalClient(info, transport, (int)options.ClientVersion);
+                clients.Add(client);
+                // 逐一完成入座，固定队友和先后手。
+                client.Tick();
+                host.Tick();
+                client.Tick();
+            }
+            for (int tick = 0; tick < 1500 && events.LastOrDefault().Kind != GameMessage.Win; tick++)
+            {
+                foreach (var client in clients)
+                    client.Tick();
+                host.Tick();
+            }
         }
-        string match = $"{runtime.GetType().Name} {challenger.Name} vs {starter.Name}";
-        TestContext.Current.TestOutputHelper?.WriteLine($"{match}  回合 {turn}，事件 {events.Count}，重试 {retries}");
+        finally
+        {
+            foreach (var client in clients)
+                client.Dispose();
+        }
+        string removal = tag ? $"，双打效果破坏 {destroyed}" : "";
+        TestContext.Current.TestOutputHelper?.WriteLine($"{match}  回合 {turn}，事件 {events.Count}，重试 {retries}{removal}");
         Assert.DoesNotContain(TestLog.Provider.Records.Skip(logStart), log => log.Level >= LogLevel.Error);
-        Assert.Equal(0, retries);
+        Assert.True(friendly is null, $"{match} 破坏己方场上的卡，发动记录 {friendly}。");
+        Assert.True(retries == 0, $"{match} 收到 {retries} 次重试。");
         Assert.True(events.LastOrDefault().Kind == GameMessage.Win,
             $"{match} 未在 1500 步内结束，最后事件为 {events.LastOrDefault()}。");
+        if (tag)
+            Assert.All(acted, Assert.True);
         return events;
     }
 }

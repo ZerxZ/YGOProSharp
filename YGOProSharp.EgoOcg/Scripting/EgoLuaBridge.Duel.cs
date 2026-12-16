@@ -502,7 +502,7 @@ public sealed partial class EgoLuaBridge
     public int DuelGetCurrentChain() => _duel.CurrentChain.Count;
 
     [EgoLuaMethod("Duel", "GetReadyChain", Summary = "获取已确认的连锁堆叠数", Compat = EgoLuaApiCompat.All)]
-    public int DuelGetReadyChain() => _duel.CurrentChain.Count;
+    public int DuelGetReadyChain() => _duel.Chains.ReadyChainCount;
 
     [EgoLuaMethod("Duel", "SetOperationInfo", Summary = "声明当前连锁项的预期效果分类与对象信息", Compat = EgoLuaApiCompat.All)]
     public void DuelSetOperationInfo(int chainc, ulong category, object? targets, int count = 0, int targetPlayer = 0, int targetParam = 0)
@@ -585,9 +585,11 @@ public sealed partial class EgoLuaBridge
                 added.Add(card);
             }
         }
-        if (added.Count > 0)
+        if (added.Count > 0 && link.Effect.IsHasProperty(EgoEffectFlag.CardTarget))
         {
-            _duel.EmitEvent(new EgoBecomeTargetEvent(added));
+            // 建链时由连锁处理器在取对象完成后统一发送，结算中变更对象仍然即时通知。
+            if (link != _duel.Chains.CurrentBuildingLink)
+                _duel.EmitEvent(new EgoBecomeTargetEvent(added));
             _duel.EventBus.RaiseGroup(EgoEffectCode.EventBecomeTarget, link.TriggerPlayer, new EgoGroup(added), EgoReason.Effect, link.Effect, link.TriggerPlayer);
         }
     }

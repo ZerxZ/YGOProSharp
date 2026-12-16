@@ -201,7 +201,7 @@ public sealed partial class EgoDuel
     /// 检查并尝试适用单卡/场地级 <c>EFFECT_DESTROY_REPLACE</c>（如丁吉尔苏、转生炎兽日光狼/圣域墓地代破、同盟怪兽代破）。
     /// 返回 <c>true</c> 表示破坏已被替代免除。
     /// </summary>
-    internal bool TryApplyDestroyReplace(EgoCard target, EgoReason reason)
+    internal async ValueTask<bool> TryApplyDestroyReplaceAsync(EgoCard target, EgoReason reason, CancellationToken ct)
     {
         if (target is null || (reason & EgoReason.Rule) != 0)
             return false;
@@ -209,7 +209,7 @@ public sealed partial class EgoDuel
         EgoEffect? reasonEff = Chains.ReasonEffect;
         int reasonPlayer = Chains.ActiveContextLink?.TriggerPlayer ?? TurnPlayer;
 
-        bool TryExecuteReplace(EgoEffect repEff, int repPlayer)
+        async ValueTask<bool> TryExecuteReplace(EgoEffect repEff, int repPlayer)
         {
             if (!repEff.IsActive || repEff.Code != EgoEffectCode.DestroyReplace || repEff.IsEvaluatingConditionOrTarget)
                 return false;
@@ -248,27 +248,20 @@ public sealed partial class EgoDuel
                     }
                 }
 
-                bool accepted = false;
-                if (repEff.Target is not null)
-                    accepted = repEff.Target(ctx);
-                else if (repEff.AsyncTarget is not null)
-                {
-                    ValueTask<bool> vt = repEff.AsyncTarget(ctx, CancellationToken.None);
-                    accepted = vt.IsCompleted ? vt.Result : vt.AsTask().GetAwaiter().GetResult();
-                }
-
+                // 先做 chk=0 检查。代破可能先问是否使用，再询问要弃的卡，不能阻塞当前决斗线程。
+                if (repEff.TargetCheck is not null && !repEff.TargetCheck(ctx))
+                    return false;
+                bool accepted = repEff.Target is { } targetFn
+                    ? targetFn(ctx)
+                    : repEff.AsyncTarget is { } choose && await choose(ctx, ct);
                 if (!accepted)
                     return false;
 
                 Chains.RecordEffectUsage(repPlayer, repEff);
                 if (repEff.Operation is not null)
                     repEff.Operation(ctx);
-                else if (repEff.AsyncOperation is not null)
-                {
-                    ValueTask opVt = repEff.AsyncOperation(ctx, CancellationToken.None);
-                    if (!opVt.IsCompleted)
-                        opVt.AsTask().GetAwaiter().GetResult();
-                }
+                else if (repEff.AsyncOperation is { } operation)
+                    await operation(ctx, ct);
                 return true;
             }
             finally
@@ -281,7 +274,7 @@ public sealed partial class EgoDuel
         for (int i = 0; i < target.Effects.Count; i++)
         {
             EgoEffect eff = target.Effects[i];
-            if ((eff.Type & EgoEffectType.Single) != 0 && eff.IsInRange(target) && TryExecuteReplace(eff, target.Controller))
+            if ((eff.Type & EgoEffectType.Single) != 0 && eff.IsInRange(target) && await TryExecuteReplace(eff, target.Controller))
                 return true;
         }
 
@@ -294,7 +287,7 @@ public sealed partial class EgoDuel
             for (int j = 0; j < eq.Effects.Count; j++)
             {
                 EgoEffect eff = eq.Effects[j];
-                if ((eff.Type & EgoEffectType.Equip) != 0 && TryExecuteReplace(eff, eq.Controller))
+                if ((eff.Type & EgoEffectType.Equip) != 0 && await TryExecuteReplace(eff, eq.Controller))
                     return true;
             }
         }
@@ -306,7 +299,7 @@ public sealed partial class EgoDuel
             for (int i = 0; i < _fieldEffects.Count; i++)
             {
                 EgoEffect eff = _fieldEffects[i];
-                if (eff.FieldPlayer == p && (eff.Type & EgoEffectType.Field) != 0 && TryExecuteReplace(eff, p))
+                if (eff.FieldPlayer == p && (eff.Type & EgoEffectType.Field) != 0 && await TryExecuteReplace(eff, p))
                     return true;
             }
             foreach (EgoCard card in Players[p].EnumerateActivatableZones())
@@ -316,7 +309,7 @@ public sealed partial class EgoDuel
                 for (int i = 0; i < card.Effects.Count; i++)
                 {
                     EgoEffect eff = card.Effects[i];
-                    if ((eff.Type & EgoEffectType.Field) != 0 && eff.IsInRange(card) && TryExecuteReplace(eff, p))
+                    if ((eff.Type & EgoEffectType.Field) != 0 && eff.IsInRange(card) && await TryExecuteReplace(eff, p))
                         return true;
                 }
             }
@@ -325,21 +318,24 @@ public sealed partial class EgoDuel
         return false;
     }
 
-    private bool IsImmuneToDestruction(EgoCard card, EgoReason reason) =>
+    private bool IsImmuneToEffectMove(EgoCard card, EgoReason reason) =>
         (reason & (EgoReason.Effect | EgoReason.Rule | EgoReason.Cost)) == EgoReason.Effect
         && card.IsImmuneToEffect(Chains.ReasonEffect);
 
-    public int Destroy(EgoCard card, EgoReason reason, CardLocation dest = CardLocation.Grave)
+    public int Destroy(EgoCard card, EgoReason reason, CardLocation dest = CardLocation.Grave) =>
+        Interactions.RunImmediate(() => DestroyAsync(card, reason, dest, CancellationToken.None));
+
+    internal ValueTask<int> DestroyAsync(EgoCard card, EgoReason reason, CardLocation dest, CancellationToken ct)
     {
-        if (card is null || IsImmuneToDestruction(card, reason))
+        if (card is null || IsImmuneToEffectMove(card, reason))
         {
             LastOperatedGroup = new EgoGroup();
-            return 0;
+            return ValueTask.FromResult(0);
         }
-        return DestroyAffectedCard(card, reason, dest);
+        return DestroyAffectedCardAsync(card, reason, dest, ct);
     }
 
-    private int DestroyAffectedCard(EgoCard card, EgoReason reason, CardLocation dest)
+    private async ValueTask<int> DestroyAffectedCardAsync(EgoCard card, EgoReason reason, CardLocation dest, CancellationToken ct)
     {
         if ((reason & EgoReason.Effect) != 0)
         {
@@ -348,8 +344,11 @@ public sealed partial class EgoDuel
                 card.TryConsumeIndestructableCount(reason))
                 return 0;
         }
-        if (TryApplyDestroyReplace(card, reason))
+        if (await TryApplyDestroyReplaceAsync(card, reason, ct))
+        {
+            LastOperatedGroup = new EgoGroup();
             return 0;
+        }
 
         EventBus.EnterCompoundAction();
         try
@@ -374,7 +373,10 @@ public sealed partial class EgoDuel
         }
     }
 
-    public int Destroy(EgoGroup group, EgoReason reason, CardLocation dest = CardLocation.Grave)
+    public int Destroy(EgoGroup group, EgoReason reason, CardLocation dest = CardLocation.Grave) =>
+        Interactions.RunImmediate(() => DestroyAsync(group, reason, dest, CancellationToken.None));
+
+    internal async ValueTask<int> DestroyAsync(EgoGroup group, EgoReason reason, CardLocation dest, CancellationToken ct)
     {
         using var moveBatch = BeginMoveBatch();
         List<EgoCard> operated = [];
@@ -382,10 +384,10 @@ public sealed partial class EgoDuel
         try
         {
             // 同时破坏时先确定受影响的卡。提供免疫的卡先离场，不能改变同组其余卡的结果。
-            var affected = group.Where(card => !IsImmuneToDestruction(card, reason)).ToList();
+            var affected = group.Where(card => !IsImmuneToEffectMove(card, reason)).ToList();
             foreach (EgoCard card in affected)
             {
-                if (DestroyAffectedCard(card, reason, dest) > 0)
+                if (await DestroyAffectedCardAsync(card, reason, dest, ct) > 0)
                     operated.Add(card);
             }
         }
@@ -596,6 +598,11 @@ public sealed partial class EgoDuel
     {
         if (card is null || card.Location == CardLocation.Removed)
             return 0;
+        if (IsImmuneToEffectMove(card, reason))
+        {
+            LastOperatedGroup = new EgoGroup();
+            return 0;
+        }
 
         if (card.IsType(CardType.Token))
         {

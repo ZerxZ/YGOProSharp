@@ -36,6 +36,16 @@ public class MainPhase
 
     public int ActivationIndex(int choice) => choice < ActivableIndexes.Count ? ActivableIndexes[choice] : choice;
 
+    // 取消和重试都按实际回包查卡，未能解析的候选会让原包下标与列表下标不同。
+    internal ClientCard CardAt(MainAction action, int wireIndex)
+    {
+        var cards = Candidates(action);
+        if (_indexes[(int)action] is not { } indexes)
+            return cards.FirstOrDefault(c => c.ActionIndex[(int)action] == wireIndex);
+        int index = indexes.IndexOf(wireIndex);
+        return index < 0 ? null : cards[index];
+    }
+
     internal MainPhaseAction Command(MainAction action, int choice)
     {
         if (action == MainAction.Activate)

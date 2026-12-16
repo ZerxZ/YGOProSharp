@@ -14,6 +14,11 @@ public sealed class EgoOcgNativeSpellTests
             local e = Effect.CreateEffect(c)
             e:SetType(ACTIVATE)
             e:SetCode(FREE_CHAIN)
+            e:SetCost(function(e,tp,eg,ep,ev,re,r,rp,chk)
+                if chk==0 then return Duel.CheckLPCost(tp,500) end
+                assert(Duel.GetCurrentChain()==1)
+                Duel.PayLPCost(tp,500)
+            end)
             e:SetOperation(function(e, tp)
                 Duel.Recover(tp, 725, REASON_EFFECT)
             end)
@@ -103,14 +108,17 @@ public sealed class EgoOcgNativeSpellTests
         }
         Assert.True(spell.IsFaceUp);
         duel.Expect(GameMessage.Chaining);
+        Assert.Equal(8000, side.LifePoints);
+        if (!damage)
+            duel.Expect(GameMessage.PayLpCost);
         duel.Expect(GameMessage.Chained);
         duel.PassChain(1);
         duel.PassChain(0);
         duel.Expect(GameMessage.ChainSolving);
-        Assert.Equal(8000, side.LifePoints);
+        Assert.Equal(damage ? 8000 : 7500, side.LifePoints);
         Assert.Equal(8000, opponent.LifePoints);
         duel.Expect(damage ? GameMessage.Damage : GameMessage.Recover);
-        Assert.Equal(damage ? 8000 : 8725, side.LifePoints);
+        Assert.Equal(damage ? 8000 : 8225, side.LifePoints);
         Assert.Equal(damage ? 7275 : 8000, opponent.LifePoints);
         duel.Expect(GameMessage.ChainSolved);
         Assert.Same(spell, side.SpellZones[Sequence]);

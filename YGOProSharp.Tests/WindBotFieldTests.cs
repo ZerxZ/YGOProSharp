@@ -142,6 +142,7 @@ public sealed partial class WindBotFieldTests
         VerifySafeWipes();
         VerifyTagTargets();
         VerifyTagMaterials();
+        VerifyCanceledTagSummons();
         VerifyTagActivations();
         VerifyInterruptions(tag: true);
         VerifyInterruptions(tag: false);

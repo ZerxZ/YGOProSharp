@@ -83,6 +83,8 @@ public sealed class EgoOcgLuaChoiceTests
             assert(#moved==1 and moved:IsContains(vulnerable))
             assert(Duel.Destroy(protected,REASON_EFFECT)==0)
             assert(#Duel.GetOperatedGroup()==0)
+            assert(Duel.Remove(protected,POS_FACEUP,REASON_EFFECT)==0)
+            assert(#Duel.GetOperatedGroup()==0)
             assert(Duel.Destroy(protected,REASON_COST)==1)
             """);
         var protectedCard = duel.AddCard(155, 0, 0, CardLocation.MonsterZone, 1, CardPosition.FaceUpAttack);
@@ -91,10 +93,10 @@ public sealed class EgoOcgLuaChoiceTests
         Assert.Equal(7777, duel.Players[0].LifePoints);
         Assert.Equal(CardLocation.Grave, protectedCard.Location);
         Assert.Equal(CardLocation.Grave, vulnerable.Location);
+        IgnoreImmuneStillAllowsDestruction();
     }
 
-    [Fact]
-    public void IgnoreImmuneStillAllowsDestruction()
+    private void IgnoreImmuneStillAllowsDestruction()
     {
         using var duel = Setup("""
             local target=Duel.GetFieldCard(tp,LOCATION_MZONE,1)
@@ -114,12 +116,135 @@ public sealed class EgoOcgLuaChoiceTests
     }
 
     [Fact]
+    public void DestructionWaitsForReplacementChoiceBeforeResumingTheOuterEffect()
+    {
+        VerifyPaidTargetSelection();
+        VerifyRejectedActivation();
+        foreach (bool accept in new[] { false, true })
+        {
+            using var duel = Setup("""
+                local c=Duel.GetFieldCard(tp,LOCATION_MZONE,1)
+                local r=Effect.CreateEffect(c)
+                r:SetType(EFFECT_TYPE_SINGLE+EFFECT_TYPE_CONTINUOUS)
+                r:SetCode(EFFECT_DESTROY_REPLACE)
+                r:SetTarget(function(re,p,eg,ep,ev,reason,flags,rp,chk)
+                    if chk==0 then return Duel.GetFieldGroupCount(p,LOCATION_HAND,0)>0 end
+                    if not Duel.SelectEffectYesNo(p,c,96) then return false end
+                    local g=Duel.SelectMatchingCard(p,nil,p,LOCATION_HAND,0,1,1,nil)
+                    Duel.SendtoGrave(g,REASON_EFFECT+REASON_REPLACE)
+                    return true
+                end)
+                c:RegisterEffect(r)
+                local g=Group.FromCards(c,Duel.GetFieldCard(tp,LOCATION_MZONE,2))
+                local count=Duel.Destroy(g,REASON_EFFECT)
+                assert(#Duel.GetOperatedGroup()==count)
+                if Duel.GetFieldGroupCount(tp,LOCATION_HAND,0)==0 then
+                    assert(count==1)
+                    assert(not Duel.GetOperatedGroup():IsContains(c))
+                    assert(Duel.Destroy(c,REASON_EFFECT)==1)
+                else
+                    assert(count==2)
+                end
+                """, EgoApiProfile.Classic, initializer: """
+                local quick=Effect.CreateEffect(c)
+                quick:SetType(EFFECT_TYPE_QUICK_O)
+                quick:SetCode(EVENT_FREE_CHAIN)
+                quick:SetRange(LOCATION_MZONE)
+                quick:SetCondition(function(e,tp) return Duel.GetFieldGroupCount(tp,LOCATION_GRAVE,0)>=2 end)
+                c:RegisterEffect(quick)
+                """);
+            var target = duel.AddCard(155, 0, 0, CardLocation.MonsterZone, 1, CardPosition.FaceUpAttack);
+            var other = duel.AddCard(156, 0, 0, CardLocation.MonsterZone, 2, CardPosition.FaceUpAttack);
+            var cost = duel.AddCard(157, 0, 0, CardLocation.Hand);
+            Assert.Same(target, Activate<EgoYesNoPrompt>(duel).EffectCard);
+            Assert.Equal(8000, duel.Players[0].LifePoints);
+            duel.SetResponse(accept ? 1 : 0);
+            if (accept)
+            {
+                Assert.Same(cost, Assert.Single(Next<EgoCardSelectPrompt>(duel).Candidates));
+                Assert.Equal(CardLocation.MonsterZone, target.Location);
+                duel.SetResponse(new byte[] { 1, 0 });
+            }
+            // 结算后才满足条件的快速效果不能被省略空询问的选项跳过。
+            var after = Next<EgoChainPrompt>(duel);
+            Assert.Equal(EgoChainContinuation.AfterChain, after.Continuation);
+            Assert.Single(after.Candidates);
+            duel.SetResponse(-1);
+            Finished(duel);
+            Assert.Equal(accept ? CardLocation.Grave : CardLocation.Hand, cost.Location);
+            Assert.Equal(CardLocation.Grave, target.Location);
+            Assert.Equal(CardLocation.Grave, other.Location);
+        }
+    }
+
+    private void VerifyPaidTargetSelection()
+    {
+        using var duel = Setup("""
+            assert(Duel.GetReadyChain()==1)
+            assert(Duel.Destroy(Duel.GetFirstTarget(),REASON_EFFECT)==1)
+            """, EgoApiProfile.Classic, initializer: """
+            e:SetProperty(EFFECT_FLAG_CARD_TARGET)
+            e:SetCost(function(e,tp,eg,ep,ev,re,r,rp,chk)
+                if chk==0 then return Duel.CheckLPCost(tp,500) end
+                assert(Duel.GetCurrentChain()==1 and Duel.GetReadyChain()==0)
+                Duel.PayLPCost(tp,500)
+            end)
+            e:SetTarget(function(e,tp,eg,ep,ev,re,r,rp,chk)
+                if chk==0 then return true end
+                assert(Duel.GetLP(tp)==7500 and Duel.GetReadyChain()==0)
+                Duel.SelectTarget(tp,nil,tp,0,LOCATION_MZONE,1,1,nil)
+            end)
+            """);
+        var target = duel.AddCard(155, 1, 1, CardLocation.MonsterZone, 0, CardPosition.FaceUpAttack);
+        Assert.Same(target, Assert.Single(Activate<EgoCardSelectPrompt>(duel).Candidates));
+        Assert.Single(duel.CurrentChain);
+        Assert.Empty(duel.PendingEvents.OfType<EgoBecomeTargetEvent>());
+        duel.SetResponse(new byte[] { 1, 0 });
+        Finished(duel);
+        Assert.Equal(CardLocation.Grave, target.Location);
+        Assert.Collection(duel.PendingEvents.Where(e => e is EgoChainLinkAddedEvent
+                or EgoLifePointsChangedEvent { Kind: EgoLpChangeKind.PayCost }
+                or EgoBecomeTargetEvent or EgoChainStepEvent { StepMessage: GameMessage.Chained }),
+            e => Assert.IsType<EgoChainLinkAddedEvent>(e),
+            e => Assert.Equal(500, Assert.IsType<EgoLifePointsChangedEvent>(e).Amount),
+            e => Assert.Same(target, Assert.Single(Assert.IsType<EgoBecomeTargetEvent>(e).Targets)),
+            e => Assert.Equal(1, Assert.IsType<EgoChainStepEvent>(e).ChainNumber));
+    }
+
+    private void VerifyRejectedActivation()
+    {
+        using var duel = Setup("error('operation must not run')", EgoApiProfile.Classic, initializer: """
+            e:SetCost(function(e,tp,eg,ep,ev,re,r,rp,chk) return chk==0 end)
+            e:SetTarget(function(e,tp,eg,ep,ev,re,r,rp,chk)
+                assert(chk==0)
+                return true
+            end)
+            """);
+        Activate<EgoIdlePrompt>(duel);
+        Assert.Empty(duel.CurrentChain);
+        Assert.Equal(0, duel.Players[0].ChainsActivatedThisTurn);
+        Assert.Equal(8000, duel.Players[0].LifePoints);
+        Assert.Equal([GameMessage.Chained, GameMessage.ChainNegated, GameMessage.ChainSolving, GameMessage.ChainSolved],
+            duel.PendingEvents.OfType<EgoChainStepEvent>().Select(e => e.StepMessage));
+        Assert.Single(duel.PendingEvents.OfType<EgoChainEndedEvent>());
+    }
+
+    [Fact]
     public void XyzCheckAndPromptUseTheSameSuppliedGroupAndRestrictions()
     {
         using var duel = Setup("""
             local xyz=e:GetHandler()
             local g=Duel.GetFieldGroup(tp,LOCATION_HAND,0)
             local blocked=g:Filter(Card.IsCode,nil,157):GetFirst()
+            -- 侵蚀感染要求回主卡组，不能用场上的超量怪兽支付。
+            assert(not xyz:IsAbleToDeckAsCost() and xyz:IsAbleToExtraAsCost())
+            assert(xyz:IsAbleToDeckOrExtraAsCost())
+            assert(blocked:IsAbleToDeckAsCost() and not blocked:IsAbleToExtraAsCost())
+            local noCost=Effect.CreateEffect(blocked)
+            noCost:SetType(EFFECT_TYPE_SINGLE)
+            noCost:SetCode(EFFECT_CANNOT_USE_AS_COST)
+            blocked:RegisterEffect(noCost)
+            assert(not blocked:IsAbleToDeckOrExtraAsCost())
             local lock=Effect.CreateEffect(blocked)
             lock:SetType(EFFECT_TYPE_SINGLE)
             lock:SetCode(EFFECT_CANNOT_BE_XYZ_MATERIAL)
@@ -132,6 +257,7 @@ public sealed class EgoOcgLuaChoiceTests
             local picked=Duel.SelectXyzMaterial(tp,xyz,f,4,2,2,g)
             assert(#picked==2 and picked:FilterCount(Card.IsCode,nil,155,156)==2)
             """, EgoApiProfile.Classic);
+        duel.Players[0].EnumerateMonsters().Single().Data.Type |= (uint)CardType.Xyz;
         for (uint id = 155; id <= 158; id++)
             duel.AddCard(id, 0, 0, CardLocation.Hand);
         duel.AddCard(159, 0, 0, CardLocation.MonsterZone, 1, CardPosition.FaceUpAttack);
@@ -246,6 +372,8 @@ public sealed class EgoOcgLuaChoiceTests
     [InlineData(EgoApiProfile.Classic, false, true)]
     public void SortUsesNewRanksAndDoesNotBroadcastCodes(EgoApiProfile profile, bool bottom, bool cancel)
     {
+        if (profile == EgoApiProfile.Classic)
+            Assert.Equal(SearchDeck([155, 151, 156, 157]), SearchDeck([157, 156, 151, 155]));
         using var duel = Setup($"Duel.SortDeck{(bottom ? "bottom" : "top")}(tp,1,3)", profile);
         for (uint id = 1; id <= 4; id++)
             duel.AddCard(id, 1, 1, CardLocation.Deck);
@@ -281,5 +409,47 @@ public sealed class EgoOcgLuaChoiceTests
         Assert.Equal(4, duel.Draw(1, 4, EgoReason.Effect));
         Assert.Equal(bottom ? new[] { before[^1], c[1], c[2], c[0] } : [c[1], c[2], c[0], before[0]],
             duel.Players[1].Hand);
+    }
+
+    private byte[] SearchDeck(uint[] order)
+    {
+        using var duel = Setup("""
+            local g=Duel.SelectMatchingCard(tp,nil,tp,LOCATION_DECK,0,1,1,nil)
+            assert(g:GetFirst():IsCode(157))
+            Duel.SendtoHand(g,tp,REASON_EFFECT)
+            """, EgoApiProfile.Classic);
+        foreach (uint code in order)
+            duel.AddCard(code, 0, 0, CardLocation.Deck);
+        var prompt = Activate<EgoCardSelectPrompt>(duel);
+        Assert.Equal([151U, 157U, 156U, 155U], prompt.Candidates.Select(c => c.Data.Code));
+        var frame = Assert.Single(duel.Messages.DrainFrames(), f => f.MessageType == GameMessage.SelectCard).RawMessage;
+        var selection = ReadSelection(frame);
+        Assert.Equal([0, 1, 2, 3], selection.Cards.Select(c => (int)c.Sequence));
+
+        var cards = prompt.Candidates;
+        duel.Messages.WriteSelectUnselectCard(0, true, true, 1, 2, [cards[2]], [cards[0]]);
+        var step = ReadSelection(Assert.Single(duel.Messages.DrainFrames()).RawMessage);
+        Assert.Equal(0, Assert.Single(step.Cards).Sequence);
+        Assert.Equal(1, Assert.Single(step.Selected).Sequence);
+
+        duel.RevealSelectDeckSequence();
+        duel.Messages.WriteSelectCard(0, false, 1, 1, cards);
+        var visible = ReadSelection(Assert.Single(duel.Messages.DrainFrames()).RawMessage);
+        Assert.Equal(cards.Select(c => c.Sequence), visible.Cards.Select(c => (int)c.Sequence));
+        duel.Messages.WriteSelectCard(1, false, 1, 1, cards);
+        var opponent = ReadSelection(Assert.Single(duel.Messages.DrainFrames()).RawMessage);
+        Assert.Equal([0, 1, 2, 3], opponent.Cards.Select(c => (int)c.Sequence));
+        duel.SetResponse(new byte[] { 1, 1 });
+        Finished(duel);
+        Assert.Same(cards[1], Assert.Single(duel.Players[0].Hand));
+        return frame;
+
+        static ClassicCardPrompt ReadSelection(byte[] packet)
+        {
+            using var reader = new BinaryReader(new MemoryStream(packet, 1, packet.Length - 1));
+            Assert.True(ClassicCardPrompt.TryRead(reader, packet[0] == (byte)GameMessage.SelectUnselect, out var result));
+            Assert.Equal(reader.BaseStream.Length, reader.BaseStream.Position);
+            return result;
+        }
     }
 }

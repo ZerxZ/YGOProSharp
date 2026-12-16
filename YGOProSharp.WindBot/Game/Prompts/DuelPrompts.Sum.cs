@@ -1,3 +1,4 @@
+using WindBot.Game.AI;
 using YGOProSharp.Core;
 
 namespace WindBot.Game;
@@ -23,7 +24,10 @@ internal sealed partial class DuelPrompts
         int max = prompt.Max == 0 ? capacity : Math.Min(capacity, prompt.Max);
         SelectSumCandidate[] required = [.. prompt.Mandatory.Select(c => c.Values)];
         SelectSumCandidate[] optional = [.. prompt.Cards.Select(c => c.Values)];
-        if (_ai.IsTag && SafeIndices(prompt.Cards.Select(c => (c.Controller, c.Location, c.Sequence))) is { } safe)
+        using var candidates = new SelectionCandidates(_duel);
+        var mandatory = candidates.Resolve(prompt.Mandatory.AsSpan());
+        var cards = candidates.Resolve(prompt.Cards.AsSpan());
+        if (_ai.IsTag && TagCardSelection.SafeIndices(cards) is { } safe)
         {
             int[] preferred = Solve([.. safe.Select(index => optional[index])]);
             if (preferred != null)
@@ -35,9 +39,6 @@ internal sealed partial class DuelPrompts
         if (_ai.SelectSumWithSkills(prompt, hint) is { } planned && TrySubmit(planned.AsSpan()))
             return;
 
-        using var candidates = new SelectionCandidates(_duel);
-        var mandatory = candidates.Resolve(prompt.Mandatory.AsSpan());
-        var cards = candidates.Resolve(prompt.Cards.AsSpan());
         var selected = _ai.OnSelectSum(cards, mandatory, prompt.Target, prompt.Min, max, hint, prompt.Exact);
         if (SelectionCandidates.Indices(cards, selected) is { } indices && TrySubmit(indices))
             return;

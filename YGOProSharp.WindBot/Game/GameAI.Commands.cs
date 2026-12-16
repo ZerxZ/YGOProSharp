@@ -61,11 +61,15 @@ public partial class GameAI
         }
         if (_rules.Main(Executor, main) is { } selected)
         {
+            if (IsTag)
+                TagSummons.Remember(selected.Command.Action, selected.Card);
             ApplyMainAction(selected.Command.Action, selected.Card);
             return selected.Command;
         }
 
         var fallback = ChooseMainFallback(main);
+        if (IsTag)
+            TagSummons.RememberFallback(main, fallback.ToValue());
         if (fallback.Action == MainAction.ToEndPhase)
             _dialogs.SendEndTurn();
         return fallback;
@@ -121,6 +125,8 @@ public partial class GameAI
             var candidates = main.Candidates(action);
             for (int i = 0; i < candidates.Count; i++)
             {
+                if (protect && TagSummons.Declined(action, candidates[i]))
+                    continue;
                 if (protect && action == MainAction.Activate &&
                     AvoidAction(ExecutorType.Activate, candidates[i], main.ActivableDescs[i]))
                     continue;
@@ -165,7 +171,16 @@ public partial class GameAI
     public bool OnSelectBattleDirectAttack() =>
         Battles?.Direct() ?? Executor.OnSelectBattleDirectAttack(_attacks.Attacker, _attacks.Target == null);
 
-    public BattlePhaseAction Attack(ClientCard attacker, ClientCard defender)
+    internal void CancelAttack()
+    {
+        _attacks.Cancel();
+        Battles?.Cancel(_attacks.Rejected);
+    }
+
+    public BattlePhaseAction Attack(ClientCard attacker, ClientCard defender) =>
+        Attack(attacker, defender, expectWin: false);
+
+    internal BattlePhaseAction Attack(ClientCard attacker, ClientCard defender, bool expectWin)
     {
         string attackerName = ResolveDialogCardName(attacker);
         if (defender != null)
@@ -177,7 +192,7 @@ public partial class GameAI
         {
             _dialogs.SendDirectAttack(attackerName);
         }
-        _attacks.Remember(attacker, defender);
+        _attacks.Remember(attacker, defender, expectWin);
         return Duel.BattlePhase.Attack(attacker, defender == null);
     }
 

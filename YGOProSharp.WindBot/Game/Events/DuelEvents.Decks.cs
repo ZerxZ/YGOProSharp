@@ -75,6 +75,9 @@ internal sealed partial class DuelEvents
         if ((uint)player > 1u || !HasWords(packet, count))
             return;
 
+        // 洗手牌和里侧额外会复用槽位对象，旧卡的取消记录不能留给新卡。
+        if (player == 0 && count > 0)
+            _ai.TagSummons.Reset();
         foreach (var card in _duel.Fields[player].CardsAt(location))
         {
             if (count == 0)
@@ -183,6 +186,7 @@ internal sealed partial class DuelEvents
         {
             ValidateBotDeckCount();
             _botDeckActive = !_botDeckActive;
+            _ai.TagSummons.Reset();
             _ai.ClearCommandSelections();
             _ai.ResetPlans();
             field.DeckTrackingActive = _botDeckActive;

@@ -48,8 +48,7 @@ internal struct ExecutorSelections
     {
         if (_materialHint != 0)
             return hint == _materialHint ? _materials : null;
-        return hint is 0 or HintMsg.FusionMaterial or HintMsg.SynchroMaterial or HintMsg.XyzMaterial
-            or HintMsg.LinkMaterial or HintMsg.Release or HintMsg.Tribute ? _materials : null;
+        return hint == 0 || ResourceSelection.IsMaterial(hint) ? _materials : null;
     }
 
     internal readonly bool HasCardsFor(int hint) => !_cards.IsDefaultOrEmpty || MaterialsFor(hint) != null;

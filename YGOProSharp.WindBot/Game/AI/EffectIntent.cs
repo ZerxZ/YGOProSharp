@@ -5,13 +5,13 @@ namespace WindBot.Game.AI;
 /// <summary>按本次询问判断效果用途。同一张卡的代价、取对象和结算可以是不同用途。</summary>
 internal static class EffectIntent
 {
-    internal static FieldTargets Targets(GameAI ai, int hint, bool fieldOnly)
+    internal static FieldTargets Targets(GameAI ai, int hint, IList<ClientCard> cards)
     {
         if (hint == HintMsg.Destroy)
-            return new(true);
+            return new(cards);
 
         // 不能把弃牌、从额外卡组送墓或取除素材等无提示询问当成后续的场上目标。
-        if (!fieldOnly || hint == 0 && ai.Selections.MaterialsFor(hint) != null)
+        if (cards.Any(c => !c.IsOnField()) || hint == 0 && ai.Selections.MaterialsFor(hint) != null)
             return default;
 
         var link = ai.Duel.GetCurrentSolvingChainInfo();
@@ -21,7 +21,7 @@ internal static class EffectIntent
         bool generic = hint is 0 or HintMsg.Select or HintMsg.Target or HintMsg.Faceup or HintMsg.Facedown;
         if ((generic || hint == HintMsg.Disable) && ChainInterruptions.TargetsMonster(code)
             || ai.IsTag && hint == HintMsg.Disable)
-            return new(true, ai.Duel);
+            return new(cards, ai.Duel);
 
         // 回手、除外、回卡组也可能是回收和代价。仅在卡片与提示都吻合时按解场处理。
         bool removal = code switch
@@ -35,6 +35,6 @@ internal static class EffectIntent
             Id.BookOfMoon => ai.IsTag && generic,
             _ => false
         };
-        return new(removal);
+        return removal ? new(cards) : default;
     }
 }

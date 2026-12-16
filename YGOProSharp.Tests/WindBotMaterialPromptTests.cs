@@ -44,6 +44,55 @@ public sealed class WindBotMaterialPromptTests
         Assert.Equal([2, 0, 2], match.Ask(SumPrompt()));
         Assert.Equal([2, 0, 0], match.Ask(SumPrompt()));
         VerifyExecutorIndices();
+        VerifyResourceChoices(tag: false);
+        VerifyResourceChoices(tag: true);
+    }
+
+    private static void VerifyResourceChoices(bool tag)
+    {
+        using var match = new WindBotTestMatch(null, tag: tag, deck: Deck, seat: 0);
+        const int ash = 14558127;
+        const byte hand = (byte)CardLocation.Hand, zone = (byte)CardLocation.MonsterZone;
+        byte[] Pick(int hint, byte count, params int[] codes)
+        {
+            Hint(match, hint);
+            return match.Ask([(byte)GameMessage.SelectCard, 0, 0, count, count, (byte)codes.Length,
+                .. codes.SelectMany((id, i) => (byte[])[.. Code(id), 0, hand, (byte)i, 0])]);
+        }
+
+        // 多张弃牌只优先消耗多余副本，唯一手坑留到最后。其他用途、明确预选仍按原规则。
+        Assert.Equal([1, 2], Pick(HintMsg.Discard, 1, ash, Source, Target, Target));
+        Assert.Equal([1, 1], match.Ask([(byte)GameMessage.Retry]));
+        Assert.Equal([2, 2, 1], Pick(HintMsg.Discard, 2, ash, Source, Target, Target));
+        Assert.Equal([2, 0, 2], Pick(HintMsg.Discard, 2, ash, ash, Source));
+        Assert.Equal([1, 0], Pick(HintMsg.ToGrave, 1, ash, Source));
+        match.Legacy.AI.SelectCard(ash);
+        Assert.Equal([1, 0], Pick(HintMsg.Discard, 1, ash, Source));
+
+        // 两个同等级的素材选低打点的。衍生物优先，明确预选和解放值仍然有效。
+        void Put(int id, byte slot, int attack, CardType type = CardType.Monster)
+        {
+            match.Feed([(byte)GameMessage.Move, .. Code(id), 0, 0, 0, 0, 0, zone, slot, 1, .. Code(0)]);
+            match.Feed([(byte)GameMessage.UpdateCard, 0, zone, slot, .. Code(16),
+                .. Code((int)(Query.Type | Query.Attack)), .. Code((int)type), .. Code(attack)]);
+        }
+        Put(Source, 0, 3000);
+        Put(Target, 1, 500);
+        Assert.Equal(1, Select(match, CardLocation.MonsterZone, HintMsg.LinkMaterial, Source, Target));
+        Hint(match, HintMsg.SynchroMaterial);
+        Assert.Equal([1, 1], match.Ask([(byte)GameMessage.SelectSum, 0, 0, .. Code(4), 1, 1, 0, 2,
+            .. Code(Source), 0, zone, 0, .. Code(4), .. Code(Target), 0, zone, 1, .. Code(4)]));
+        Assert.Equal([1, 0], match.Ask([(byte)GameMessage.SelectTribute, 0, 0, 2, 1, 2,
+            .. Code(Source), 0, zone, 0, 2, .. Code(Target), 0, zone, 1, 1]));
+        Put(Other, 2, 1000, CardType.Monster | CardType.Token);
+        byte[] material = [(byte)GameMessage.SelectCard, 0, 0, 1, 1, 3,
+            .. Code(Source), 0, zone, 0, 1, .. Code(Target), 0, zone, 1, 1, .. Code(Other), 0, zone, 2, 1];
+        Hint(match, HintMsg.LinkMaterial);
+        Assert.Equal([1, 2], match.Ask(material));
+        Assert.Equal([1, 1], match.Ask([(byte)GameMessage.Retry]));
+        match.Legacy.AI.SelectMaterials(Source, HintMsg.LinkMaterial);
+        Hint(match, HintMsg.LinkMaterial);
+        Assert.Equal([1, 0], match.Ask(material));
     }
 
     private sealed class ReorderingExecutor(GameAI ai) : DefaultExecutor(ai, ai.Duel)

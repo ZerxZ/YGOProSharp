@@ -7,7 +7,7 @@ public sealed partial class EgoDuel
     // 批量移动以操作的生命周期为边界。被替代或被阻止的移动不消耗首张标记。
     private bool? _firstInMoveBatch;
 
-    private readonly ref struct MoveBatchScope(EgoDuel duel, bool? previous)
+    private readonly struct MoveBatchScope(EgoDuel duel, bool? previous) : IDisposable
     {
         public void Dispose() => duel._firstInMoveBatch = previous;
     }

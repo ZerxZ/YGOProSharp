@@ -56,6 +56,9 @@ public sealed partial class EgoDuel
     {
         if (IsBattleResponseWindow(window))
             Chains.StartChainWindow(TurnPlayer, window);
+        else if (window == EgoChainContinuation.AttackDeclaration)
+            // 省略空询问的 Classic 模式仍要给守方快速响应机会，随后继续原攻击。
+            Chains.StartChainWindow(1 - TurnPlayer, window);
         else if (IsTwoSidedWindow(window))
             OfferPhaseResponse(TurnPlayer, window);
     }

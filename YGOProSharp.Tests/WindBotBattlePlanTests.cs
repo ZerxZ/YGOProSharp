@@ -120,6 +120,96 @@ public sealed class WindBotBattlePlanTests
         Assert.Equal((1 << 16) | 1, Ask(match, Menu(two: true)));
         Assert.Equal([1, 1], Targets(match, false, (Other, 1, Up), (Other, 3, Up)));
         Assert.Equal(0, match.Legacy.Selections);
+        VerifyDefaultBattle(tag: false);
+        VerifyDefaultBattle(tag: true);
+    }
+
+    private static void VerifyDefaultBattle(bool tag)
+    {
+        using var match = new WindBotTestMatch(null, tag: tag, deck: Deck, seat: tag ? (byte)1 : (byte)0);
+        Start(match);
+        Put(match, Source, 0, 0, 2500);
+        if (tag)
+            match.Feed([(byte)GameMessage.TagSwap, 0, 2, 0, 0, 0, .. Code(0)]);
+        Put(match, Other, 1, 1, 2500);
+        // 单打允许最后一次等攻交换，双打默认保留队友留下的怪兽。不能离开战阶时仍要响应。
+        Assert.Equal(tag ? 2 : 1, Ask(match, Menu()));
+        Assert.Equal(1, Ask(match, [.. Menu()[..^2], 0, 0]));
+        Put(match, Other, 1, 3, 500);
+        Assert.Equal(1, Ask(match, Menu()));
+        Assert.Equal([1, 1], Targets(match, false, (Other, 1, Up), (Other, 3, Up)));
+
+        // 有机会直接取胜时不先解高攻怪。允许直攻时优先直攻，询问 31 也应答是。
+        Stats(match, 1, 1, 2300);
+        match.Feed([(byte)GameMessage.LpUpdate, 1, .. Code(2000)]);
+        Assert.Equal(1, Ask(match, Menu()));
+        Assert.Equal([1, 1], Targets(match, false, (Other, 1, Up), (Other, 3, Up)));
+        Assert.Equal(1, Ask(match, Menu(direct: true)));
+        Assert.Equal(1, Ask(match, [(byte)GameMessage.SelectYesNo, 0, .. Code(31)]));
+
+        using var open = new WindBotTestMatch(null, tag: tag, deck: Deck);
+        Start(open);
+        Put(open, Source, 0, 0, 2500);
+        Put(open, Target, 0, 2, 1000);
+        open.Feed([(byte)GameMessage.LpUpdate, 1, .. Code(2000)]);
+        Assert.Equal(1, Ask(open, [.. Menu(true, true)[..^3], 1, 1, 1]));
+        Stats(open, 0, 0, 0);
+        Assert.Equal(2, Ask(open, Menu(direct: true)));
+        open.Feed([(byte)GameMessage.UpdateCard, 0, Monster, 0, .. Code(12), .. Code((int)Query.Type),
+            .. Code((int)(CardType.Monster | CardType.Effect))]);
+        Assert.Equal(1, Ask(open, Menu(direct: true)));
+
+        // 低攻怪能独自击破唯一的守备怪，就把高攻怪留给下一次直攻。数值变化后重新选。
+        Stats(open, 0, 0, 2500);
+        Put(open, Other, 1, 3, 1500, 900, (byte)CardPosition.FaceUpDefence);
+        Assert.Equal(1 << 16 | 1, Ask(open, Menu(two: true)));
+        Stats(open, 1, 3, 1500, 1000);
+        Assert.Equal(1, Ask(open, Menu(two: true)));
+        VerifyRetargeting(tag);
+    }
+
+    private static void VerifyRetargeting(bool tag)
+    {
+        using var match = new WindBotTestMatch(null, tag: tag, deck: Deck, seat: tag ? (byte)1 : (byte)0);
+        Start(match);
+        Put(match, Source, 0, 0, 2500);
+        if (tag)
+            match.Feed([(byte)GameMessage.TagSwap, 0, 2, 0, 0, 0, .. Code(0)]);
+        Put(match, Other, 1, 1, 2200);
+        Put(match, Other, 1, 3, 1100);
+        Put(match, Target, 1, 2, 3300);
+        const int lily = 79575620;
+        Put(match, lily, 1, 0, 400);
+
+        // 原来选中 2200，实际只能攻击其他怪兽。注射天使莉莉能升到 3400，改打同名的 1100。
+        foreach (bool cancelable in new[] { true, false })
+        {
+            Assert.Equal(1, Ask(match, Menu()));
+            Assert.Equal([1, 2], Targets(match, cancelable, (Target, 2, Up), (lily, 0, Up), (Other, 3, Up)));
+        }
+
+        // 询问前攻守变化。默认攻击不再有利时改选，卡组有意指定的攻击仍然保留。
+        Assert.Equal(1, Ask(match, Menu()));
+        Stats(match, 1, 1, 3000);
+        Assert.Equal([1, 1], Targets(match, true, (Other, 1, Up), (Other, 3, Up)));
+        var ai = match.Legacy.AI;
+        ai.Attack(ai.Duel.Fields[0].MonsterZone[0], ai.Duel.Fields[1].MonsterZone[1]);
+        Assert.Equal([1, 0], Targets(match, true, (Other, 1, Up), (Other, 3, Up)));
+
+        // 里侧、数值未同步和表示形式不匹配的卡都不能用旧数值判断。取消后不重复宣言。
+        Stats(match, 1, 1, 2200);
+        Put(match, Target, 1, 4, 0, 0, Down);
+        Assert.Equal(1, Ask(match, Menu()));
+        Assert.Equal(Code(-1), Targets(match, true, (Target, 4, Down), (Other, 5, Up),
+            (Other, 3, (byte)CardPosition.FaceUpDefence)));
+        Assert.Equal(2, Ask(match, Menu()));
+        Put(match, Target, 1, 5, 800);
+        Put(match, Target, 0, 2, 1900);
+        Assert.Equal(1, Ask(match, Menu()));
+        Assert.Equal([1, 0], Targets(match, true, (Target, 5, Up)));
+        Assert.Equal(Code(-1), match.Ask([(byte)GameMessage.Retry]));
+        Assert.Equal(1 << 16 | 1, Ask(match, Menu(two: true)));
+        Assert.Equal(2, Ask(match, Menu()));
     }
 
     [Fact]
@@ -135,8 +225,12 @@ public sealed class WindBotBattlePlanTests
         Assert.Equal(2, Ask(match, Menu()));
         // 场面改变后，同一只怪兽可以改攻新目标。
         Put(match, Target, 1, 4, 800);
+        Put(match, Target, 0, 2, 1900);
         Assert.Equal(1, Ask(match, Menu()));
         Assert.Equal([1, 1], Targets(match, true, (Target, 3, Down), (Target, 4, Up)));
+        Assert.Equal(Code(-1), match.Ask([(byte)GameMessage.Retry]));
+        Assert.Equal(1 << 16 | 1, Ask(match, Menu(two: true)));
+        Assert.Equal(2, Ask(match, Menu()));
     }
 
     [Fact]

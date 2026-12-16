@@ -16,6 +16,16 @@ EgoOcg 用 C# 和 .NET 10 实现决斗规则，通过 NLua 运行 Lua 5.4 卡片
 
 `Create(uint)` 与仓库的经典 NativeDuelFactory 一样，先生成 8 个种子字。现代会话可在下次处理前重复读取同一批消息。收到 `Continue` 继续推进，收到 `Awaiting` 才用 `SetResponse(int)` 或 `SetResponse(ReadOnlySpan<byte>)` 提交答案。空的 `MSG_SELECT_CHAIN` 也需要回复 `-1`。收到 `End` 时先读取最后一批消息。
 
+Classic 的[普通选卡和逐张选卡](Core/EgoClassicSelection.cs)按回合方、区域和区域内的顺序排列候选。检索牌堆时默认按卡片属性排列，使用从零开始的临时序号。回复按询问中的候选下标取卡。开启 `DUEL_REVEAL_DECK_SEQ` 或 `Duel.RevealSelectDeckSequence(true)` 后，选卡者可以看到自己牌堆的实际序号，对方牌堆仍使用临时序号。
+
+Server 的 `Process()` 可以省略空连锁询问。连锁结束后仍会检查新满足条件的快速效果。攻击宣言、进入伤害步骤、战斗确认、伤害计算前后和步骤结束时，[战斗处理器](Engine/EgoBattleResolver.cs)会检查双方的诱发效果。攻击宣言时，双方排完同时诱发效果后轮流响应。守方发动镜反、攻方连锁保护后，守方仍能发动第二张镜反。发动或放弃后都从对应时点继续原攻击。参见[战斗响应测试](../YGOProSharp.Tests/EgoOcgTurnAndResponseTests.cs)。
+
+通过 `chk=0` 预检的 OCG Lua 效果在卡片放置后先发送 `MSG_CHAINING`，再支付代价、选择对象，最后发送 `MSG_CHAINED`。支付和选卡期间，`Duel.GetCurrentChain()` 包含正在建立的环，`Duel.GetReadyChain()` 只统计已经完成取对象的环。已声明的脚本环执行代价或取对象失败时，保留环号并按发动无效收尾。未拆分预检的托管委托仍在声明前决定是否接受发动。参见[原生魔法卡对照测试](../YGOProSharp.Tests/EgoOcgNativeSpellTests.cs)。
+
+Lua 连锁操作中的 `Duel.Destroy` 和战斗破坏都允许代破效果先询问玩家、再选卡。回答完毕后才继续破坏处理。同步 C# `Destroy` 沿用即时应答。参见[代破交互测试](../YGOProSharp.Tests/EgoOcgLuaChoiceTests.cs)。
+
+Lua 判断回卡组代价时，`Card.IsAbleToDeckAsCost` 只接受能回主卡组的卡，`Card.IsAbleToExtraAsCost` 检查额外卡组怪兽。两种去向都允许的效果可用 `Card.IsAbleToDeckOrExtraAsCost`。禁止作为代价或离场后会被改送别处的卡不能支付这类代价。
+
 下面用固定种子和临时卡片数据演示如何推进到第一个需要玩家决定的提示。实际接入请配置读卡器和读脚本器。
 
 ```csharp

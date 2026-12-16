@@ -2,16 +2,16 @@ namespace WindBot.Game.AI;
 
 public abstract partial class DefaultExecutor
 {
+    private static bool DependsOnDraw(int code) => code is _CardId.MaxxC or _CardId.MulcharmyPurulia
+        or _CardId.MulcharmyFuwalos or _CardId.MulcharmyNyalus or _CardId.LockBird;
+
+    internal static bool IsCommonHandTrap(int code) => DependsOnDraw(code) || code is _CardId.AshBlossom
+        or _CardId.GhostBelle or _CardId.GhostOgreAndSnowRabbit or _CardId.EffectVeiler
+        or _CardId.GhostMournerMoonlitChill or _CardId.InfiniteImpermanence or _CardId.NibiruThePrimalBeing;
+
     // 复用本回合已结算的锁鸟和指名者记录，避免自定义规则在确定无收益时仍丢手牌。
-    internal bool HandTrapBlocked(int code) => code switch
-    {
-        _CardId.MaxxC or _CardId.MulcharmyPurulia or _CardId.MulcharmyFuwalos or _CardId.MulcharmyNyalus
-            or _CardId.LockBird => !DefaultCheckWhetherBotCanDraw() || DefaultCheckWhetherCardIdIsNegated(code),
-        _CardId.AshBlossom or _CardId.GhostBelle or _CardId.GhostOgreAndSnowRabbit
-            or _CardId.EffectVeiler or _CardId.GhostMournerMoonlitChill or _CardId.InfiniteImpermanence
-            => DefaultCheckWhetherCardIdIsNegated(code),
-        _ => false
-    };
+    internal bool HandTrapBlocked(int code) => IsCommonHandTrap(code)
+        && (DefaultCheckWhetherCardIdIsNegated(code) || DependsOnDraw(code) && !DefaultCheckWhetherBotCanDraw());
 
     /// <summary>
     /// 对方回合仍能抽卡时才发动增殖的 G。

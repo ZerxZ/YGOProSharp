@@ -11,11 +11,17 @@ internal static class TagCardSelection
         Protected(card) || card is { Controller: 0, IsTeammateCard: true, Location: CardLocation.Grave }
             && hint is HintMsg.Remove or HintMsg.ToDeck or HintMsg.FusionMaterial;
 
-    internal static bool CanHarm(int hint) => hint is
+    internal static bool CanHarm(int hint) => ResourceSelection.IsMaterial(hint) || hint is
         HintMsg.Destroy or HintMsg.Remove or HintMsg.ToGrave or HintMsg.ToDeck or HintMsg.ReturnToHand
-        or HintMsg.Disable or HintMsg.Facedown or HintMsg.DestroyReplace
-        or HintMsg.Tribute or HintMsg.Release or HintMsg.FusionMaterial or HintMsg.SynchroMaterial
-        or HintMsg.XyzMaterial or HintMsg.LinkMaterial;
+        or HintMsg.Disable or HintMsg.Facedown or HintMsg.DestroyReplace;
+
+    // 普通选卡、解放及选和都使用本次解析出的实体。相同卡号或同址候选仍各自保留下标。
+    internal static int[] SafeIndices(ClientCard[] cards, int hint = 0)
+    {
+        if (!cards.Any(c => ConsumesResource(c, hint)))
+            return null;
+        return Enumerable.Range(0, cards.Length).Where(i => !ConsumesResource(cards[i], hint)).ToArray();
+    }
 
     // 选卡提示不包含发动方的所有约束。保留已经安全的预选，只有会损失队友卡时才换目标。
     internal static IList<ClientCard> Protect(IList<ClientCard> cards, IList<ClientCard> selected,
@@ -54,14 +60,17 @@ internal static class TagCardSelection
     internal static IList<ClientCard> Sum(IList<ClientCard> cards, IList<ClientCard> mandatory,
         int sum, int min, int max, bool exact, IList<ClientCard> preferred)
     {
-        var safe = CardSelectionRules.Prefer(cards.Where(card => !Protected(card)).ToList(), preferred);
+        var safe = SafeMaterials(cards, preferred);
         return CardSelectionRules.FindSumSelection(safe, mandatory, sum, min, max, exact);
     }
 
     internal static IList<ClientCard> Tribute(IList<ClientCard> cards, int min, int max,
         IList<ClientCard> preferred)
     {
-        var safe = CardSelectionRules.Prefer(cards.Where(card => !Protected(card)).ToList(), preferred);
+        var safe = SafeMaterials(cards, preferred);
         return CardSelectionRules.FindTributeSelection(safe, min, max);
     }
+
+    private static IList<ClientCard> SafeMaterials(IList<ClientCard> cards, IList<ClientCard> preferred) =>
+        CardSelectionRules.Prefer(ResourceSelection.Order(cards.Where(c => !Protected(c)).ToList(), HintMsg.Release), preferred);
 }

@@ -1,6 +1,7 @@
 using WindBot;
 using WindBot.Game;
 using WindBot.Game.AI;
+using OldSchool = WindBot.Game.AI.Decks.OldSchoolExecutor.CardId;
 using static YGOProSharp.Tests.TestSupport.WindBotEffectFrames;
 
 namespace YGOProSharp.Tests;
@@ -64,12 +65,12 @@ public sealed partial class WindBotFieldTests
 
     private static void VerifySafeWipes()
     {
-        const int dark = 53129443, raigeki = 12580477, heavy = 19613556, duster = 18144506;
+        const int dark = 53129443, raigeki = 12580477, heavy = 19613556, duster = 18144506, typhoon = 5318639;
         foreach (bool tag in new[] { false, true })
         {
             using var match = new WindBotTestMatch(null, tag: tag, seat: 0);
             var ai = match.Legacy.AI;
-            foreach (int id in new[] { dark, raigeki, heavy, duster })
+            foreach (int id in new[] { dark, raigeki, heavy, duster, typhoon, OldSchool.Fissure, OldSchool.HammerShot })
                 ai.Executor.AddExecutor(ExecutorType.Activate, id, () => true);
 
             Put(match, Source, 0, 0);
@@ -89,15 +90,99 @@ public sealed partial class WindBotFieldTests
 
             Assert.Equal(1, Pick(dark, raigeki).Index);
             Assert.Equal(1, Pick(heavy, duster).Index);
+            Assert.Equal(1, Pick(heavy, typhoon).Index);
+            Assert.Equal(1, Pick(dark, OldSchool.Fissure).Index);
+            SetAttack(match, 0, 0, 1900);
+            SetAttack(match, 1, 0, 2000);
+            Assert.Equal(1, Pick(dark, OldSchool.HammerShot).Index);
             if (tag)
             {
                 Assert.Equal(MainPhaseAction.MainAction.ToEndPhase, Pick(dark, Other).Action);
                 Assert.Equal(MainPhaseAction.MainAction.ToEndPhase, Pick(heavy, Other).Action);
             }
+            else
+            {
+                // 单体去除无法替代清场时，保留原本的卡组规则。
+                Put(match, Other, 1, 1);
+                Put(match, Other, 1, 1, Spell);
+                Assert.Equal(0, Pick(dark, OldSchool.Fissure).Index);
+                Assert.Equal(0, Pick(dark, OldSchool.HammerShot).Index);
+                Assert.Equal(0, Pick(heavy, typhoon).Index);
+            }
             // 不会误伤时恢复卡组原本的顺序。
             match.Feed([(byte)GameMessage.Move, .. Code(Source), 0, Monster, 0, Up, 0, (byte)CardLocation.Grave, 0, Up, .. Code(0)]);
             Assert.Equal(0, Pick(dark, raigeki).Index);
         }
+        VerifyHammerShot();
+        VerifyTyphoon();
+    }
+
+    private static void SetAttack(WindBotTestMatch match, byte side, byte slot, int value) =>
+        match.Feed([(byte)GameMessage.UpdateCard, side, Monster, slot, .. Code(12), .. Code((int)Query.Attack), .. Code(value)]);
+
+    private static void VerifyHammerShot()
+    {
+        const int hammer = OldSchool.HammerShot, fissure = OldSchool.Fissure;
+        using var match = new WindBotTestMatch(null, tag: true, seat: 1, executor: "Hammer.lua",
+            script: $"on_activate({hammer}) on_activate({fissure})");
+        Put(match, Source, 0, 0);
+        match.Feed(TagSwap(0));
+        match.Feed([(byte)GameMessage.Draw, 0, 2, .. Code(hammer), .. Code(fissure)]);
+        Put(match, Target, 1, 0);
+        byte[] menu = [(byte)GameMessage.SelectIdleCmd, 0, 0, 0, 0, 0, 0, 2,
+            .. Code(hammer), 0, (byte)CardLocation.Hand, 0, .. Code(0),
+            .. Code(fissure), 0, (byte)CardLocation.Hand, 1, .. Code(0), 0, 1, 0];
+        var first = Code((int)ClassicIdleCommand.Activate);
+        var second = Code((1 << 16) | (int)ClassicIdleCommand.Activate);
+
+        // Lua 无条件要求发动。队友攻守未同步或独占最高攻击力时，优先使用地割。
+        SetAttack(match, 1, 0, 2000);
+        Assert.Equal(second, match.Ask(menu));
+        SetAttack(match, 0, 0, 2500);
+        Assert.Equal(second, match.Ask(menu));
+        Assert.Equal(Code((int)ClassicIdleCommand.EndPhase), match.Ask([(byte)GameMessage.Retry]));
+        SetAttack(match, 0, 0, 2000);
+        Assert.Equal(first, match.Ask(menu));
+        SetAttack(match, 0, 0, 0);
+        Assert.Equal(first, match.Ask(menu));
+        // 对方转为守备后不能再被槌击破坏，即使它的攻击力依然更高。
+        match.Feed([(byte)GameMessage.PosChange, .. Code(Target), 1, Monster, 0, Up, (byte)CardPosition.FaceUpDefence]);
+        Assert.Equal(second, match.Ask(menu));
+    }
+
+    private static void VerifyTyphoon()
+    {
+        const int typhoon = 5318639;
+        using var match = new WindBotTestMatch(null, tag: true, seat: 1, executor: "Removal.lua",
+            script: $"add_default(\"Activate\", {typhoon}, \"DefaultMysticalSpaceTyphoon\")");
+        Put(match, Source, 0, 0, Spell);
+        match.Feed(TagSwap(0));
+        match.Feed([(byte)GameMessage.NewTurn, 0]);
+        match.Feed([(byte)GameMessage.Draw, 0, 1, .. Code(typhoon)]);
+        Put(match, Target, 1, 5, Spell);
+        void FieldStatus(int status) => match.Feed([(byte)GameMessage.UpdateCard, 1, Spell, 5,
+            .. Code(16), .. Code((int)(Query.Type | Query.Status)), .. Code((int)(CardType.Spell | CardType.Field)), .. Code(status)]);
+        FieldStatus(1);
+        Assert.Equal((int)ClassicIdleCommand.EndPhase, Idle(match, typhoon, CardLocation.Hand));
+        FieldStatus(0);
+        Assert.Equal((int)ClassicIdleCommand.Activate, Idle(match, typhoon, CardLocation.Hand));
+        Hint(match, HintMsg.Destroy);
+        Assert.Equal([1, 1], match.Ask([(byte)GameMessage.SelectCard, 0, 0, 1, 1, 2,
+            .. Code(Source), 0, Spell, 0, Up, .. Code(Target), 1, Spell, 5, Up]));
+        // 自己回合有未公开的盖卡时，仍优先按原本的规则处理盖卡。
+        byte down = (byte)CardPosition.FaceDownDefence;
+        match.Feed([(byte)GameMessage.Move, .. Code(0), 0, 0, 0, 0, 1, Spell, 1, down, .. Code(0)]);
+        Assert.Equal((int)ClassicIdleCommand.Activate, Idle(match, typhoon, CardLocation.Hand));
+        Hint(match, HintMsg.Destroy);
+        Assert.Equal([1, 1], match.Ask([(byte)GameMessage.SelectCard, 0, 0, 1, 1, 2,
+            .. Code(Target), 1, Spell, 5, Up, .. Code(0), 1, Spell, 1, down]));
+        // 仍生效的封锁卡优先于盖卡。
+        const int drain = 82732705;
+        Put(match, drain, 1, 0, Spell);
+        Assert.Equal((int)ClassicIdleCommand.Activate, Idle(match, typhoon, CardLocation.Hand));
+        Hint(match, HintMsg.Destroy);
+        Assert.Equal([1, 1], match.Ask([(byte)GameMessage.SelectCard, 0, 0, 1, 1, 2,
+            .. Code(0), 1, Spell, 1, down, .. Code(drain), 1, Spell, 0, Up]));
     }
 
     private static void VerifyDestructionOverrides()
@@ -153,6 +238,19 @@ public sealed partial class WindBotFieldTests
         Assert.Equal([1, 1], Pick(position: (byte)CardPosition.FaceDownDefence));
         match.Feed([(byte)GameMessage.UpdateCard, 1, Spell, 0, .. Code(12), .. Code((int)Query.Status), .. Code(1)]);
         Assert.Equal([1, 1], Pick());
+
+        // 强制破坏两张、对面只剩一张候选时，首答与重试都保留对方目标，按攻击力从低到高补足。
+        Put(match, Target, 0, 1);
+        Put(match, Source, 0, 2);
+        int[] power = [2600, 400, 1400];
+        for (byte slot = 0; slot < power.Length; slot++)
+            match.Feed([(byte)GameMessage.UpdateCard, 0, Monster, slot, .. Code(12), .. Code((int)Query.Attack), .. Code(power[slot])]);
+        Hint(match, HintMsg.Destroy);
+        Assert.Equal([2, 3, 1], match.Ask([(byte)GameMessage.SelectCard, 0, 0, 2, 2, 4,
+            .. Code(Other), 0, Monster, 0, Up, .. Code(Target), 0, Monster, 1, Up,
+            .. Code(Source), 0, Monster, 2, Up, .. Code(Source), 1, Monster, 0, Up]));
+        Assert.Equal([2, 3, 2], match.Ask([(byte)GameMessage.Retry]));
+        Assert.Equal([2, 3, 0], match.Ask([(byte)GameMessage.Retry]));
     }
 
     private static void VerifyEffectIntent()

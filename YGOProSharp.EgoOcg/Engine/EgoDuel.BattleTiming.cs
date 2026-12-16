@@ -25,11 +25,14 @@ public sealed partial class EgoDuel
     }
 
     // 战斗指令本身的连锁仍由阶段处理器管理。下面的时点必须在双方放弃后恢复原攻击。
-    internal bool IsBattleResponseWindow(EgoChainContinuation window) => PromptEmptyChains && window is
-        EgoChainContinuation.AttackDeclaration or EgoChainContinuation.BeforeDamageStep or
+    internal bool IsBattleResponseWindow(EgoChainContinuation window) => window switch
+    {
+        EgoChainContinuation.AttackDeclaration or EgoChainContinuation.BeforeDamageStep => PromptEmptyChains,
         EgoChainContinuation.DamageStepStart or EgoChainContinuation.BattleConfirm or
         EgoChainContinuation.DamagePreCalculate or EgoChainContinuation.AfterDamageCalculation or
-        EgoChainContinuation.DamageStepEnd;
+        EgoChainContinuation.DamageStepEnd => true,
+        _ => false
+    };
 
     internal void OpenBattleResponseWindow(EgoChainContinuation window)
     {

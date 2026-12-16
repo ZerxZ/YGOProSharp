@@ -14,14 +14,15 @@ namespace YGOProSharp.EgoOcg.Engine;
 internal sealed class EgoChainResolver(EgoDuel duel)
 {
     private readonly List<EgoChainLink> _currentChain = [];
+    private readonly List<(int Player, EgoEffect Effect, EgoTriggerEventContext Context)> _attackResponses = [];
     private readonly List<EgoCard> _pendingSpellTrapToGrave = [];
     private readonly List<Func<EgoEffect, int, int, bool>> _chainLimits = [];
     private uint _nextChainId = 1;
     private int _consecutivePasses;
     private EgoChainContinuation _continuation;
-    private enum Stage { None, AddLink, Chained, Priority, Solving, Execute, Solved, RemoveSpells, End, Resume }
+    private enum Stage { None, AddLink, Cost, Target, Chained, Abort, Priority, Solving, Execute, Solved, RemoveSpells, End, Resume }
     private Stage _stage;
-    private EgoChainLink? _pendingLink;
+    private (EgoChainLink Link, bool DeferCallbacks)? _pendingLink;
     internal bool IsBusy => _stage != Stage.None || _currentChain.Count != 0 || CurrentBuildingLink is not null;
 
     public void AddChainLimit(Func<EgoEffect, int, int, bool> predicate)
@@ -31,6 +32,8 @@ internal sealed class EgoChainResolver(EgoDuel duel)
     }
 
     public IReadOnlyList<EgoChainLink> CurrentChain => _currentChain;
+    internal int ReadyChainCount => CurrentBuildingLink is { } building && _currentChain.Count == building.ChainNumber
+        ? _currentChain.Count - 1 : _currentChain.Count;
     // 原因效果和实际结算环独立。脚本改写仅在当前处理上下文有效。
     private EgoEffect? _reasonEffect;
     public EgoEffect? ReasonEffect
@@ -85,23 +88,22 @@ internal sealed class EgoChainResolver(EgoDuel duel)
         }
     }
 
+    internal void RegisterAttackResponse(int player, EgoEffect effect, EgoTriggerEventContext context) =>
+        _attackResponses.Add((player, effect, context));
+
+    private bool CanRespond(int player, EgoEffect eff) =>
+        eff.IsSpellSpeed2OrHigher &&
+        (_currentChain.Count == 0 || !_currentChain[^1].Effect.IsCounterTrap || eff.IsCounterTrap) &&
+        PassesChainLimits(eff, player);
+
     public void CollectChainableResponses(int player, List<EgoEffect> output)
     {
-        bool previousIsCounter = _currentChain.Count > 0 && _currentChain[^1].Effect.IsCounterTrap;
         List<EgoEffect> temp = [];
         CollectActivatableEffects(player, quickOnly: true, temp);
 
-        for (int i = 0; i < temp.Count; i++)
-        {
-            EgoEffect eff = temp[i];
-            if (previousIsCounter && !eff.IsCounterTrap)
-                continue;
-            if (!eff.IsSpellSpeed2OrHigher)
-                continue;
-            if (!PassesChainLimits(eff, player))
-                continue;
-            output.Add(eff);
-        }
+        foreach (var eff in temp)
+            if (CanRespond(player, eff))
+                output.Add(eff);
     }
 
     private bool PassesChainLimits(EgoEffect eff, int respondingPlayer)
@@ -422,7 +424,9 @@ internal sealed class EgoChainResolver(EgoDuel duel)
             handler.Status = rollbackStatus;
         }
 
-        if (handPlaceDisabledMask is not null || effect.AsyncCost is not null || effect.AsyncTarget is not null)
+        // 已做过 chk=0 预检的 OCG 脚本等到入链后再支付和取对象。可拒绝发动的托管委托仍须先通过。
+        bool deferCallbacks = HasCheckedScriptCallbacks(effect);
+        if (handPlaceDisabledMask is not null || !deferCallbacks && (effect.AsyncCost is not null || effect.AsyncTarget is not null))
         {
             if (handPlaceDisabledMask is null)
             {
@@ -458,6 +462,8 @@ internal sealed class EgoChainResolver(EgoDuel duel)
                         CurrentBuildingLink = builtLink;
                     }
 
+                    if (deferCallbacks)
+                        return;
                     if (effect.IsCostChecked)
                     {
                         if (effect.AsyncCost is not null && !await effect.AsyncCost(ctx, ct))
@@ -485,7 +491,7 @@ internal sealed class EgoChainResolver(EgoDuel duel)
                 {
                     CurrentBuildingLink = null;
                     if (activationPassed && builtLink is not null && !duel.IsEnded)
-                        QueueChainLink(builtLink, continuation);
+                        QueueChainLink(builtLink, continuation, deferCallbacks);
                     else if (!activationPassed && !duel.IsEnded)
                     {
                         RollbackIfAborted();
@@ -519,7 +525,7 @@ internal sealed class EgoChainResolver(EgoDuel duel)
         }
 
         CurrentBuildingLink = null;
-        QueueChainLink(syncLink, continuation);
+        QueueChainLink(syncLink, continuation, deferCallbacks);
     }
 
     public void StartChainWindow(int firstResponder, EgoChainContinuation continuation)
@@ -545,7 +551,8 @@ internal sealed class EgoChainResolver(EgoDuel duel)
         if (responseInt == -1)
         {
             _consecutivePasses++;
-            if (_consecutivePasses >= 2 || (_currentChain.Count == 0 && !duel.IsBattleResponseWindow(_continuation)))
+            if (_consecutivePasses >= 2 || (_currentChain.Count == 0 &&
+                _continuation != EgoChainContinuation.AttackDeclaration && !duel.IsBattleResponseWindow(_continuation)))
             {
                 ResolveCurrentChain();
                 return;
@@ -578,11 +585,17 @@ internal sealed class EgoChainResolver(EgoDuel duel)
             duel.IsPlayerAffectedByEffect(link.TriggerPlayer, EgoEffectCode.CannotInactivate))
             return false;
 
-        bool wasAlreadyNegated = link.IsNegated;
+        CancelActivation(link);
+        return true;
+    }
+
+    private void CancelActivation(EgoChainLink link)
+    {
+        if (link.IsNegated) return;
         link.IsNegated = true;
         link.DisableReason = CurrentSolvingLink?.Effect;
         link.DisablePlayer = CurrentSolvingLink?.TriggerPlayer ?? duel.TurnPlayer;
-        if (!wasAlreadyNegated && (uint)link.TriggerPlayer <= 1U)
+        if ((uint)link.TriggerPlayer <= 1U)
         {
             if (duel.Players[link.TriggerPlayer].ChainsActivatedThisTurn > 0)
                 duel.Players[link.TriggerPlayer].ChainsActivatedThisTurn--;
@@ -602,9 +615,9 @@ internal sealed class EgoChainResolver(EgoDuel duel)
             duel.SendToGrave(link.Handler, EgoReason.Rule);
         }
 
-        duel.EmitEvent(new EgoChainStepEvent(GameMessage.ChainNegated, chainNumber));
-        duel.EventBus.Raise(EgoEffectCode.EventChainNegated, link.TriggerPlayer, link.Handler, EgoReason.Effect, link.DisableReason, link.DisablePlayer, chainNumber);
-        return true;
+        duel.EmitEvent(new EgoChainStepEvent(GameMessage.ChainNegated, link.ChainNumber));
+        duel.EventBus.Raise(EgoEffectCode.EventChainNegated, link.TriggerPlayer, link.Handler, EgoReason.Effect,
+            link.DisableReason, link.DisablePlayer, link.ChainNumber);
     }
 
     public bool NegateEffect(int chainNumber)
@@ -792,6 +805,7 @@ internal sealed class EgoChainResolver(EgoDuel duel)
                 t.ReleaseEffectRelation(link.Effect);
         }
         _currentChain.Clear();
+        _attackResponses.Clear();
         _pendingSpellTrapToGrave.Clear();
         _chainLimits.Clear();
         duel.Players[0].EffectUsageThisChain.Clear();
@@ -800,14 +814,20 @@ internal sealed class EgoChainResolver(EgoDuel duel)
         CurrentSolvingLink = null;
     }
 
-    private void QueueChainLink(EgoChainLink link, EgoChainContinuation continuation)
+    private void QueueChainLink(EgoChainLink link, EgoChainContinuation continuation, bool deferCallbacks)
     {
         _continuation = continuation;
-        _pendingLink = link;
+        _pendingLink = (link, deferCallbacks);
         _stage = Stage.AddLink;
     }
 
-    private void AddLink(EgoChainLink link)
+    private static bool HasCheckedScriptCallbacks(EgoEffect effect) =>
+        effect.Cost is null && effect.Target is null &&
+        (effect.AsyncCost is not null || effect.AsyncTarget is not null) &&
+        (effect.AsyncCost is null || effect.RawCost is not null && effect.CostCheck is not null) &&
+        (effect.AsyncTarget is null || effect.RawTarget is not null && effect.TargetCheck is not null);
+
+    private void AddLink(EgoChainLink link, bool deferCallbacks)
     {
         if (_currentChain.Count == 0)
             duel.BeginChainTiming();
@@ -824,7 +844,53 @@ internal sealed class EgoChainResolver(EgoDuel duel)
 
         link.Handler.Status |= EgoCardStatus.Chaining;
         _currentChain.Add(link);
+        _stage = deferCallbacks ? Stage.Cost : Stage.Chained;
+        if (deferCallbacks)
+            CurrentBuildingLink = link;
         duel.EmitEvent(new EgoChainLinkAddedEvent(link));
+        if (!deferCallbacks)
+            PublishTargets(link);
+    }
+
+    private void PublishTargets(EgoChainLink link)
+    {
+        if (link.Context.Targets.Count > 0 && link.Effect.IsHasProperty(EgoEffectFlag.CardTarget))
+            duel.EmitEvent(new EgoBecomeTargetEvent(link.Context.Targets.ToArray()));
+    }
+
+    // MSG_CHAINING 必须保留支付前的卡位。代价与取对象可分别挂起，恢复时不能再次扣费。
+    private void RunActivationCallback(EgoChainLink link, bool cost)
+    {
+        var effect = link.Effect;
+        var callback = cost ? effect.AsyncCost : effect.AsyncTarget;
+        _stage = cost ? Stage.Target : Stage.Chained;
+        if (callback is null || cost && !effect.IsCostChecked)
+        {
+            Complete(true);
+            return;
+        }
+
+        bool accepted = false;
+        var prompt = duel.Interactions.StartAndPump(
+            async ct => { accepted = await callback(link.Context, ct); },
+            () => Complete(accepted));
+        if (prompt is not null)
+            duel.IssuePrompt(prompt);
+
+        void Complete(bool success)
+        {
+            if (success && cost && !duel.IsEnded) return;
+            CurrentBuildingLink = null;
+            if (duel.IsEnded) return;
+            if (success)
+                PublishTargets(link);
+            else
+            {
+                // 已向客户端公布的环不能直接删掉。脚本执行失败时保留环号，跳过操作并正常收尾。
+                _stage = Stage.Abort;
+                duel.EmitEvent(new EgoChainStepEvent(GameMessage.Chained, link.ChainNumber));
+            }
+        }
     }
 
     private void ConfirmLink(EgoChainLink link)
@@ -861,15 +927,34 @@ internal sealed class EgoChainResolver(EgoDuel duel)
         OfferChainResponse(firstResponder);
     }
 
+    private List<EgoTriggerEventContext>? CollectAttackResponses(int player, List<EgoEffect> candidates)
+    {
+        if (_continuation != EgoChainContinuation.AttackDeclaration)
+            return null;
+
+        // 保留宣言时的事件参数，每次取得优先权时重查可发动性。后续自由连锁没有对应的事件参数。
+        List<EgoTriggerEventContext>? contexts = null;
+        foreach (var (owner, effect, context) in _attackResponses)
+        {
+            if (owner != player || effect.Handler.Controller != player || !CanRespond(player, effect) ||
+                !CanTriggerEffect(player, effect.Handler, effect, context))
+                continue;
+            candidates.Add(effect);
+            (contexts ??= []).Add(context);
+        }
+        return contexts;
+    }
+
     private void OfferChainResponse(int player)
     {
         for (int attempt = 0; attempt < 2; attempt++)
         {
             List<EgoEffect> candidates = [];
+            var contexts = CollectAttackResponses(player, candidates);
             CollectChainableResponses(player, candidates);
             if (candidates.Count > 0 || duel.PromptEmptyChains)
             {
-                duel.IssuePrompt(new EgoChainPrompt(player, candidates, _continuation));
+                duel.IssuePrompt(new EgoChainPrompt(player, candidates, _continuation, contexts));
                 return;
             }
 
@@ -884,6 +969,7 @@ internal sealed class EgoChainResolver(EgoDuel duel)
 
     private void ResolveCurrentChain()
     {
+        _attackResponses.Clear();
         if (_currentChain.Count == 0)
         {
             ResumeContinuation();
@@ -904,13 +990,22 @@ internal sealed class EgoChainResolver(EgoDuel duel)
             case Stage.None:
                 return false;
             case Stage.AddLink:
-                _stage = Stage.Chained;
-                AddLink(_pendingLink!);
+                var (link, deferred) = _pendingLink!.Value;
                 _pendingLink = null;
+                AddLink(link, deferred);
+                break;
+            case Stage.Cost:
+            case Stage.Target:
+                RunActivationCallback(_currentChain[^1], cost: stage == Stage.Cost);
                 break;
             case Stage.Chained:
                 _stage = Stage.Priority;
                 ConfirmLink(_currentChain[^1]);
+                break;
+            case Stage.Abort:
+                _stage = Stage.Priority;
+                _consecutivePasses = 0;
+                CancelActivation(_currentChain[^1]);
                 break;
             case Stage.Priority:
                 OfferPriority(_currentChain[^1]);
@@ -953,7 +1048,8 @@ internal sealed class EgoChainResolver(EgoDuel duel)
             case Stage.Resume:
                 duel.AdjustSelfDestroy();
                 duel.EventBus.Raise(EgoEffectCode.EventChainEnd, duel.TurnPlayer, continuousOnly: true);
-                if (duel.PromptEmptyChains && !duel.IsEnded && _continuation is
+                // 是否省略空询问由 OfferPhaseResponse 决定。连锁结束后可能刚有合法的快速效果。
+                if (!duel.IsEnded && _continuation is
                     EgoChainContinuation.IdleMainPhase or EgoChainContinuation.MainEnd or
                     EgoChainContinuation.BattlePhase or EgoChainContinuation.BattleStepEnd or
                     EgoChainContinuation.AfterChain or EgoChainContinuation.AfterSummon or EgoChainContinuation.AfterDraw or
@@ -1037,19 +1133,6 @@ internal sealed class EgoChainResolver(EgoDuel duel)
         if (_continuation == EgoChainContinuation.AttackDeclaration)
         {
             duel.Battle.ResolvePendingBattle();
-            return;
-        }
-
-        if (_continuation == EgoChainContinuation.DamagePreCalculate)
-        {
-            duel.Battle.ContinueAfterPreDamageCalcChain();
-            return;
-        }
-
-        if (_continuation == EgoChainContinuation.DamageStepEnd)
-        {
-            if (!duel.IsEnded && duel.CurrentPrompt is null && !duel.EventBus.TryProcessPendingTriggers(EgoChainContinuation.DamageStepEnd))
-                duel.Battle.CompleteDamageStep();
             return;
         }
 

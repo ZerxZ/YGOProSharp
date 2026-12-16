@@ -1,34 +1,31 @@
-using Id = WindBot.Game.AI.DefaultExecutor._CardId;
-
 namespace WindBot.Game.AI;
 
-/// <summary>只在已知用途的询问中调整目标。顺序依据控制方和实体，不需要知道盖卡的卡号。</summary>
+/// <summary>一次询问只按公开场面排一次序。首答、技能和重试都使用原包下标。</summary>
 internal readonly struct FieldTargets
 {
-    internal bool Active { get; }
+    internal bool Active => Order != null;
+    internal int[] Order { get; }
+    internal int SafeCount { get; }
+    private readonly int[] _ranks;
 
-    private readonly Duel _negation;
-
-    internal FieldTargets(bool active, Duel negation = null)
+    internal FieldTargets(IList<ClientCard> cards, Duel negation = null)
     {
-        Active = active;
-        _negation = negation;
+        var active = negation == null ? null : ChainInterruptions.ActiveMonster(negation);
+        var ranks = cards.Select(card => Rank(card, negation)).ToArray();
+        _ranks = ranks;
+        SafeCount = ranks.Count(rank => rank == 0);
+        Order = Enumerable.Range(0, cards.Count)
+            .OrderBy(i => ranks[i])
+            .ThenByDescending(i => cards[i] == active)
+            .ThenByDescending(i => Threat(cards[i]))
+            .ThenBy(i => ranks[i] >= 2 ? ResourceSelection.KeepValue(cards[i]) : default)
+            .ToArray();
     }
 
-    internal static bool HasOneSidedAlternative(ClientField field, ClientCard card, IList<ClientCard> offered) =>
-        card?.Id switch
-        {
-            Id.DarkHole => field.MonsterZone?.Any(c => c != null) == true
-                && offered.Any(c => c?.Id == Id.Raigeki),
-            Id.HeavyStorm => field.SpellZone?.Any(c => c != null && c != card) == true
-                && offered.Any(c => c?.Id == Id.HarpiesFeatherDuster),
-            _ => false
-        };
-
-    private int Rank(ClientCard card)
+    private static int Rank(ClientCard card, Duel negation)
     {
         if (card.Controller == 1)
-            return _negation != null && ChainInterruptions.Covered(_negation, card) ? 1 : 0;
+            return negation != null && ChainInterruptions.Covered(negation, card) ? 1 : 0;
         return TagCardSelection.Protected(card) ? 3 : 2;
     }
 
@@ -49,34 +46,24 @@ internal readonly struct FieldTargets
         return (0, attack);
     }
 
-    internal int[] Order(IList<ClientCard> cards, out int safe, IList<ClientCard> selected = null)
-    {
-        int Preference(int i) => selected?.IndexOf(cards[i]) is int index && index >= 0 ? index : int.MaxValue;
-        var policy = this;
-        var active = _negation == null ? null : ChainInterruptions.ActiveMonster(_negation);
-        var order = Enumerable.Range(0, cards.Count)
-            .OrderBy(i => policy.Rank(cards[i]))
-            .ThenBy(Preference)
-            .ThenByDescending(i => cards[i] == active)
-            .ThenByDescending(i => Threat(cards[i]))
-            .ToArray();
-        safe = order.TakeWhile(i => policy.Rank(cards[i]) == 0).Count();
-        return order;
-    }
-
     internal IList<ClientCard> Choose(IList<ClientCard> cards, IList<ClientCard> selected, int min, bool cancelable,
         bool optionalDestroy = false)
     {
         // null 表示卡组没给意见，空列表表示主动放弃。
-        if (selected != null && selected.All(Preferred))
-            return selected;
-        var order = Order(cards, out int safe, selected);
-        if (safe < min && cancelable)
+        if (SafeCount < min && cancelable)
             return [];
         int wanted = selected?.Count ?? (optionalDestroy ? 1 : 0);
-        int count = Math.Max(min, Math.Min(wanted, safe));
-        return order.Take(count).Select(i => cards[i]).ToList();
-    }
+        int count = Math.Max(min, Math.Min(wanted, SafeCount));
+        if (selected == null)
+            return Order.Take(count).Select(i => cards[i]).ToList();
 
-    private bool Preferred(ClientCard card) => Rank(card) == 0;
+        // 卡组预选优先于同档的通用评分，不能把己方卡提前到对方目标之前。
+        var ranks = _ranks;
+        var preferred = selected.Select(cards.IndexOf).Where(i => i >= 0).ToArray();
+        if (preferred.Length == selected.Count && preferred.All(i => ranks[i] == 0))
+            return selected;
+        return Order.GroupBy(i => ranks[i])
+            .SelectMany(group => preferred.Where(i => ranks[i] == group.Key).Union(group))
+            .Take(count).Select(i => cards[i]).ToList();
+    }
 }

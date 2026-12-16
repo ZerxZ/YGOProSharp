@@ -46,11 +46,13 @@ internal sealed class DeckRuleDispatcher
             for (int i = 0; i < candidates.Count; i++)
             {
                 var card = candidates[i];
+                if (executor.AI.IsTag && executor.AI.TagSummons.Declined(action.Value, card))
+                    continue;
                 int desc = rule.Type == ExecutorType.Activate ? main.ActivableDescs[i] : -1;
                 // 同一菜单有单边清场时，先尝试不会破坏己方卡的规则。暂缓的回调不产生预选。
                 if (rule.Type == ExecutorType.Activate && !executor.AI.IsTag
                     && (rule.CardId == -1 || card?.IsOriginalCode(rule.CardId) == true)
-                    && FieldTargets.HasOneSidedAlternative(executor.Duel.Fields[0], card, main.ActivableCards))
+                    && RemovalPolicy.HasOneSidedAlternative(executor.Duel, card, main.ActivableCards))
                 {
                     (postponed ??= []).Add((rule, i));
                     continue;

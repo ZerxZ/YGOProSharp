@@ -86,21 +86,35 @@ public abstract partial class DefaultExecutor
     /// <returns>BattlePhaseAction including the target, or null (in this situation, GameAI will check the next attacker)</returns>
     public override BattlePhaseAction OnSelectAttackTarget(ClientCard attacker, IList<ClientCard> defenders)
     {
-        foreach (ClientCard defender in defenders)
-        {
-            attacker.RealPower = attacker.GetAttackPower();
-            defender.RealPower = defender.GetDefensePower();
-            if (!OnPreBattleBetween(attacker, defender))
-                continue;
-
-            if (attacker.RealPower > defender.RealPower || (attacker.RealPower >= defender.RealPower && attacker.IsLastAttacker && defender.IsAttack()))
-                return AI.Attack(attacker, defender);
-        }
-
-        if (attacker.CanDirectAttack)
+        int power = attacker.GetAttackPower();
+        int life = Enemy.LifePoints;
+        bool canFinish = life > 0 && power >= life;
+        if (canFinish && attacker.CanDirectAttack)
             return AI.Attack(attacker, null);
 
-        return null;
+        // 只用公开攻击力估计致胜伤害。RealPower 还可能代表不会被战破，不能当作伤害数值。
+        IEnumerable<ClientCard> targets = defenders;
+        if (canFinish)
+            targets = defenders.OrderByDescending(c => c.IsFaceup() && c.IsAttack() && c.HasAttack
+                && c.Attack >= 0 && power - c.Attack >= life);
+
+        ClientCard trade = null;
+        foreach (ClientCard defender in targets)
+        {
+            if (!AttackSelection.CanBattle(this, attacker, defender, power))
+                continue;
+
+            if (attacker.RealPower > defender.RealPower)
+                return AI.Attack(attacker, defender, expectWin: AttackSelection.Damage(power, defender).HasValue);
+            // 先检查其他目标和直攻。队友留下的怪兽不用于主动等攻交换。
+            if (attacker.IsLastAttacker && !TagCardSelection.Protected(attacker) && defender.IsAttack()
+                && attacker.RealPower > 0 && attacker.RealPower == defender.RealPower)
+                trade ??= defender;
+        }
+
+        if (AttackSelection.ShouldAttackDirectly(attacker))
+            return AI.Attack(attacker, null);
+        return trade == null ? null : AI.Attack(attacker, trade);
     }
 
     /// <summary>

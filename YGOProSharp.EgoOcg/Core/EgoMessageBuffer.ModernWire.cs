@@ -143,16 +143,25 @@ public readonly ref partial struct EgoBinaryWriter
         }
     }
 
-    internal void WriteSelectionList(IReadOnlyList<EgoCard> cards, bool unselect = false)
+    internal int WriteSelectionList(IReadOnlyList<EgoCard> cards, int player, int deckIndex = 0)
     {
-        int count = unselect && !IsModern ? Math.Min(byte.MaxValue, cards.Count) : cards.Count;
+        int count = IsModern ? cards.Count : Math.Min(byte.MaxValue, cards.Count);
         WriteCount(count);
         for (int i = 0; i < count; i++)
         {
             EgoCard card = cards[i];
             WriteUInt32(card.Data.Code);
-            WriteLocation(card);
+            if (!IsModern && EgoClassicSelection.HideSequence(card, player))
+            {
+                WriteByte((byte)card.Controller);
+                WriteByte((byte)CardLocation.Deck);
+                WriteByte((byte)deckIndex++);
+                WriteByte((byte)card.Position);
+            }
+            else
+                WriteLocation(card);
         }
+        return deckIndex;
     }
 
     private static ulong Description(EgoEffect effect) =>

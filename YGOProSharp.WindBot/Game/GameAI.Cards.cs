@@ -40,31 +40,45 @@ public partial class GameAI
     }
 
     public IList<ClientCard> OnSelectCard(IList<ClientCard> cards, int min, int max, int hint, bool cancelable)
-        => SelectCards(cards, min, max, hint, cancelable, EffectIntent.Targets(this, hint, cards.All(c => c.IsOnField())));
+        => SelectCards(cards, min, max, hint, cancelable, EffectIntent.Targets(this, hint, cards));
 
     internal IList<ClientCard> SelectCards(IList<ClientCard> cards, int min, int max, int hint, bool cancelable,
-        FieldTargets targets)
+        FieldTargets targets, IList<ClientCard> fallback = null, bool finishable = false)
     {
         bool protect = ShouldProtectCards(hint);
-        var selected = ChooseCards(cards, min, max, hint, cancelable);
+        bool materials = !finishable && SelectingTagMaterials(hint);
+        if (materials && TagSummons.MustChoose)
+            cancelable = false;
+        fallback ??= ResourceSelection.Order(cards, hint);
+        var selected = ChooseCards(cards, min, max, hint, cancelable, fallback);
         if (targets.Active)
             return targets.Choose(cards, selected, min, cancelable,
                 optionalDestroy: min == 0 && max > 0 && hint == HintMsg.Destroy);
-        selected ??= cards.Count >= min ? cards.Take(min).ToList() : [];
-        return protect ? TagCardSelection.Protect(cards, selected, min, cancelable, hint) : selected;
+        selected ??= fallback.Count >= min ? fallback.Take(min).ToList() : [];
+        if (protect)
+            selected = TagCardSelection.Protect(fallback, selected, min, cancelable, hint);
+        // 逐张选材的 -1 也可以表示完成。只有取消召唤才需要跳过原来的动作。
+        if (materials && cancelable && selected.Count == 0)
+            CancelTagSummon();
+        return selected;
     }
 
     internal bool ShouldProtectCards(int hint) => IsTag &&
         (TagCardSelection.CanHarm(hint) || hint == 0 && Selections.MaterialsFor(hint) != null);
 
-    private IList<ClientCard> ChooseCards(IList<ClientCard> cards, int min, int max, int hint, bool cancelable)
+    internal bool SelectingTagMaterials(int hint) => IsTag && TagSummons.HasPending &&
+        (ResourceSelection.IsMaterial(hint) || hint == 0 && Selections.MaterialsFor(hint) != null);
+
+    private IList<ClientCard> ChooseCards(IList<ClientCard> cards, int min, int max, int hint, bool cancelable,
+        IList<ClientCard> fallback)
     {
         // 每个回调可以独立过滤或重排列表。校验始终使用原始候选，即便回调取出选中项后将它移除。
         if (hint == HintMsg.SpSummon && _selectingPendulumSummon &&
             Accept(Executor.OnSelectPendulumSummon([.. cards], min, max)) is { } pendulum)
             return pendulum;
 
-        if (hint == HintMsg.AttackTarget && _attacks.SelectTarget(cards, cancelable) is { } target)
+        if (hint == HintMsg.AttackTarget && min == 1 && max == 1
+            && _attacks.SelectTarget(Executor, cards, cancelable) is { } target)
             return target;
 
         if (Accept(Executor.OnSelectCard([.. cards], min, max, hint, cancelable)) is { } chosen)
@@ -72,7 +86,7 @@ public partial class GameAI
 
         // 素材预选可跨多次询问复用，普通预选每次只取一组。
         if (Selections.MaterialsFor(hint) is { } preset)
-            return preset.Select(cards, min, max);
+            return preset.Select(fallback, min, max);
 
         if (hint is HintMsg.FusionMaterial or HintMsg.SynchroMaterial or HintMsg.XyzMaterial or HintMsg.LinkMaterial)
         {
@@ -88,7 +102,7 @@ public partial class GameAI
                 return materials;
         }
 
-        return GetSelectedCards()?.Select(cards, min, max);
+        return GetSelectedCards()?.Select(fallback, min, max);
 
         IList<ClientCard> Accept(IList<ClientCard> selection)
         {
@@ -128,16 +142,26 @@ public partial class GameAI
                 return selected;
         }
 
-        var ordered = CardSelectionRules.Prefer(cards, selected);
+        var ordered = CardSelectionRules.Prefer(ResourceSelection.Order(cards, hint), selected);
         return FindSumSelection(ordered, mandatoryCards, sum, min, max, exactEqual) ?? [];
     }
 
     public IList<ClientCard> OnSelectTribute(IList<ClientCard> cards, int min, int max, int hint, bool cancelable)
     {
+        if (IsTag && TagSummons.MustChoose)
+            cancelable = false;
         var selected = ChooseTributes(cards, min, max, hint, cancelable);
-        if (!IsTag || !selected.Any(TagCardSelection.Protected))
-            return selected;
-        return TagCardSelection.Tribute(cards, min, max, selected) ?? (cancelable ? [] : selected);
+        if (IsTag && selected.Any(TagCardSelection.Protected))
+            selected = TagCardSelection.Tribute(cards, min, max, selected) ?? (cancelable ? [] : selected);
+        if (IsTag && cancelable && selected.Count == 0)
+            CancelTagSummon();
+        return selected;
+    }
+
+    internal void CancelTagSummon()
+    {
+        if (TagSummons.TryCancel())
+            Selections = default;
     }
 
     private IList<ClientCard> ChooseTributes(IList<ClientCard> cards, int min, int max, int hint, bool cancelable)
@@ -146,8 +170,9 @@ public partial class GameAI
         if (CardSelectionRules.IsValid(selected, cards, min, max, cancelable, tribute: true))
             return selected;
 
-        var sorted = new List<ClientCard>(cards);
-        sorted.Sort(CardContainer.CompareCardAttack);
+        var sorted = ResourceSelection.Order(cards, HintMsg.Tribute);
+        if (sorted == cards)
+            sorted = cards.OrderBy(card => card.Attack).ToList();
         if (Selections.MaterialsFor(hint == 0 ? HintMsg.Release : hint) is { } preset)
             sorted = CardSelectionRules.Prefer(sorted, preset.Select(cards, 0, max));
         return FindTributeSelection(sorted, min, max) ?? [];

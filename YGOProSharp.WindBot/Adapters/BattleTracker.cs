@@ -48,10 +48,16 @@ internal sealed class BattleTracker(Duel duel)
             return [index];
         if (!prompt.Cancelable)
             return null;
-        // 取消后不在相同战斗菜单反复尝试该攻击者。
-        rejected.Add(_attacker);
-        Reset();
+        Cancel(rejected);
         return ImmutableArray<int>.Empty;
+    }
+
+    // 无论首次决策还是重试时取消，都不在相同战斗菜单反复尝试该攻击者。
+    internal void Cancel(ISet<ClientCard> rejected)
+    {
+        if (Active)
+            rejected.Add(_attacker);
+        Reset();
     }
 
     internal bool? Direct()

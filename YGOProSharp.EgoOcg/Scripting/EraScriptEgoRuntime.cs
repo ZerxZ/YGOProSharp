@@ -883,6 +883,8 @@ public sealed partial class EraScriptEgoRuntime : IEgoLuaRuntime, IEgoScriptCall
     {
         if (!isYieldable)
         {
+            if (_duel is not null)
+                return _duel.Interactions.RunImmediate(() => asyncOp(CancellationToken.None));
             ValueTask<HostReturn> vt = asyncOp(CancellationToken.None);
             return vt.IsCompleted ? vt.Result : vt.AsTask().GetAwaiter().GetResult();
         }

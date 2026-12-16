@@ -123,6 +123,28 @@ public sealed partial class EraScriptEgoRuntime
         // ==================== Duel 过滤、多返回与协程挂起原语 ====================
         if (_duelLibTable is { } duelTbl)
         {
+            // 代破中的选卡要挂起外层 Destroy，恢复后再把实际破坏数交还给 Lua。
+            duelTbl["Destroy"] = CreateLuaCallback(ctx =>
+            {
+                var target = ctx.Get(0);
+                var reason = (EgoReason)ctx.GetUInt32(1, (uint)EgoReason.Effect);
+                var dest = (CardLocation)ctx.GetUInt32(2);
+                if (!ctx.IsYieldable)
+                    return HostReturn.Single((long)_bridge.DuelDestroy(target, reason, dest));
+                if (dest == 0)
+                    dest = CardLocation.Grave;
+                return ScheduleOrRunImmediate(true, async ct =>
+                {
+                    int count = target switch
+                    {
+                        EgoCard card => await _duel.DestroyAsync(card, reason, dest, ct),
+                        EgoGroup group => await _duel.DestroyAsync(group, reason, dest, ct),
+                        _ => 0
+                    };
+                    return HostReturn.Single((long)count);
+                });
+            });
+
             duelTbl["GetMatchingGroup"] = CreateLuaCallback(ctx =>
             {
                 if (ctx.Count >= 3 && IsNumeric(ctx.Get(0)))

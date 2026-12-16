@@ -638,6 +638,8 @@ public sealed partial class EgoDuel
         if (candidates.Count == 0 || max <= 0)
             return new EgoCardsSelectedAnswer([]);
 
+        if (Options.Profile == EgoApiProfile.Classic)
+            candidates = EgoClassicSelection.Order(candidates, player, TurnPlayer);
         int effectiveMin = Math.Clamp(min, 0, candidates.Count);
         int effectiveMax = Math.Clamp(max, effectiveMin, candidates.Count);
 
@@ -659,6 +661,8 @@ public sealed partial class EgoDuel
         if ((selectCards.Count == 0 && unselectCards.Count == 0) || min > max)
             return null;
 
+        if (Options.Profile == EgoApiProfile.Classic)
+            selectCards = EgoClassicSelection.Order(selectCards, player, TurnPlayer);
         int limit = Options.Profile == EgoApiProfile.Classic ? byte.MaxValue : int.MaxValue;
         int c1 = Math.Min(limit, selectCards.Count);
         int c2 = Math.Min(limit, unselectCards.Count);

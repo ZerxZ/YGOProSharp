@@ -355,6 +355,7 @@ public enum EgoEffectCode : uint
     DestroyReplace = 50,
     ReleaseReplace = 51,
     SendReplace = 52,
+    CannotUseAsCost = 57,
     CannotPlaceCounter = 58,
     LeaveFieldRedirect = 60,
     ToHandRedirect = 61,

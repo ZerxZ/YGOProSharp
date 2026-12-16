@@ -549,13 +549,21 @@ public sealed partial class EgoLuaBridge
     public bool CardIsAbleToDeck(EgoCard c) => !c.HasActiveEffect(EgoEffectCode.CannotToDeck);
 
     [EgoLuaMethod("Card", "IsAbleToDeckAsCost", Summary = "判断卡片是否可作为代价返回卡组", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public bool CardIsAbleToDeckAsCost(EgoCard c) => !c.IsType(CardType.Token) && CardIsAbleToDeck(c);
+    public bool CardIsAbleToDeckAsCost(EgoCard c) =>
+        !c.IsExtraDeckMonster && c.Location != CardLocation.Deck && CanReturnAsCost(c);
 
     [EgoLuaMethod("Card", "IsAbleToExtra", Summary = "判断卡片是否可返回额外卡组", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool CardIsAbleToExtra(EgoCard c) => c.IsExtraDeckMonster && CardIsAbleToDeck(c);
 
     [EgoLuaMethod("Card", "IsAbleToExtraAsCost", Summary = "判断卡片是否可作为代价返回额外卡组", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
-    public bool CardIsAbleToExtraAsCost(EgoCard c) => c.IsExtraDeckMonster && CardIsAbleToDeckAsCost(c);
+    public bool CardIsAbleToExtraAsCost(EgoCard c) =>
+        c.IsExtraDeckMonster && c.Location != CardLocation.Extra && CanReturnAsCost(c);
+
+    // 回主卡组与回额外卡组是不同的代价。两者都要求离场时不会被改送到别处。
+    private bool CanReturnAsCost(EgoCard c) =>
+        !c.IsType(CardType.Token) && !c.IsStatus(EgoCardStatus.LeaveConfirmed) &&
+        !c.HasActiveEffect(EgoEffectCode.CannotUseAsCost) && CardIsAbleToDeck(c) &&
+        c.GetDestinationRedirect(CardLocation.Deck, EgoReason.Cost) is 0 or CardLocation.Deck;
 
     [EgoLuaMethod("Card", "IsCanBeSpecialSummoned", Summary = "判断怪兽是否可被指定效果特殊召唤", Compat = EgoLuaApiCompat.All, IsInstanceMethod = true)]
     public bool CardIsCanBeSpecialSummoned(

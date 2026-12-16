@@ -128,6 +128,62 @@ public sealed partial class WindBotRealDeckTests
         Assert.Equal([1, 1, 2, 3], damage.Where(e => e.Player == 1 && e.Value == 300).Select(e => e.Turn));
         // 第二回合被无效的攻击者在第四回合也能正常攻击。
         Assert.Equal([1900, 2000, 2000], damage.Where(e => e.Turn == 4 && e.Player == 0).Select(e => e.Value).Order());
+        var partner = Challenger("OldSchool", OldSchool.AlexandriteDragon, OldSchool.LusterDragon,
+            OldSchool.InsectKnight, OldSchool.ArchfiendSoldier, OldSchool.LusterDragon, OldSchool.InsectKnight);
+        partner.Name = "OldSchool2";
+        VerifySingleRemoval(partner);
+        VerifyTagBattle(partner);
+    }
+
+    private static void VerifySingleRemoval(WindBotInfo rival)
+    {
+        var lead = Challenger("OldSchool", OldSchool.DoubleSummon, OldSchool.LusterDragon,
+            OldSchool.InsectKnight, OldSchool.DarkHole, OldSchool.Fissure, OldSchool.GeneWarpedWarwolf);
+        lead.Hand = 2;
+        var events = CompareSeats(rival, lead);
+        // 对手只剩一只紫翠玉龙。用地割可以留下己方的下级一起直攻。
+        Assert.Contains(new PublicEvent(3, GameMessage.Chaining, 0, OldSchool.Fissure), events);
+        Assert.DoesNotContain(new PublicEvent(3, GameMessage.Chaining, 0, OldSchool.DarkHole), events);
+        Assert.Equal(2, events.Count(e => e is { Turn: 3, Kind: GameMessage.Damage, Player: 1 }));
+    }
+
+    private static void VerifyTagBattle(WindBotInfo partner)
+    {
+        var removal = Challenger("OldSchool", OldSchool.DarkHole, OldSchool.Fissure, OldSchool.GeneWarpedWarwolf,
+            OldSchool.LusterDragon, OldSchool.InsectKnight, OldSchool.Frostosaurus);
+        var defender = BurnStarter();
+        defender.Name = "Burn2";
+        defender.DeckData = FixedOrder("Burn", Burn.ReflectBounder, Burn.LavaGolem, Burn.LavaGolem,
+            Burn.LavaGolem, Burn.ThunderShort, Burn.ThunderShort);
+        // 先让解场手出牌。第四回合换人后，反射伤害先结算，之后才是战斗伤害和自毁效果。
+        var reflected = CompareSeats(removal, partner, BurnStarter(withTrap: true), defender);
+        Assert.Equal(2, reflected.Count(e => e == new PublicEvent(4, GameMessage.Chaining, 0, Burn.ReflectBounder)));
+        Assert.Equal([2000, 300, 300, 2000], reflected.Where(e => e is { Turn: 4, Kind: GameMessage.Damage })
+            .Select(e => e.Value));
+        Assert.Equal(new PublicEvent(5, GameMessage.Win, 0, 1), reflected[^1]);
+
+        // 互换座位。第四回合用地割，放弃需要解放队友怪兽的上级召唤，改召下级一起直攻。
+        var events = CompareSeats(partner, removal, BurnStarter(withTrap: true), defender);
+        Assert.Contains(new PublicEvent(4, GameMessage.TagSwap, 1, 0), events);
+        Assert.Contains(new PublicEvent(2, GameMessage.Summoning, 1, OldSchool.AlexandriteDragon), events);
+        Assert.Contains(new PublicEvent(2, GameMessage.Chaining, 0, Burn.MagicCylinder), events);
+        Assert.Contains(new PublicEvent(4, GameMessage.Chaining, 1, OldSchool.Fissure), events);
+        Assert.DoesNotContain(new PublicEvent(4, GameMessage.Chaining, 1, OldSchool.DarkHole), events);
+        Assert.Contains(new PublicEvent(4, GameMessage.Summoning, 1, OldSchool.GeneWarpedWarwolf), events);
+        Assert.Equal(2, events.Count(e => e is { Turn: 4, Kind: GameMessage.Damage, Player: 0, Value: 2000 }));
+        Assert.Equal(new PublicEvent(6, GameMessage.Win, 1, 1), events[^1]);
+
+        // 对手先击破低攻怪，留下两只同名同攻的怪兽。换人后用槌击解场，保留队友的直攻机会。
+        var pair = Challenger("OldSchool", OldSchool.AlexandriteDragon, OldSchool.LusterDragon,
+            OldSchool.DoubleSummon, OldSchool.InsectKnight, OldSchool.ArchfiendSoldier, OldSchool.InsectKnight);
+        var hammer = Challenger("OldSchool", OldSchool.HammerShot, OldSchool.GeneWarpedWarwolf,
+            OldSchool.LusterDragon, OldSchool.InsectKnight, OldSchool.ArchfiendSoldier, OldSchool.Frostosaurus);
+        hammer.Name = "Hammer";
+        var tied = CompareSeats(pair, hammer, BurnStarter(withTrap: true), partner);
+        Assert.Contains(new PublicEvent(2, GameMessage.Summoning, 1, OldSchool.AlexandriteDragon), tied);
+        Assert.Contains(new PublicEvent(3, GameMessage.Summoning, 0, OldSchool.AlexandriteDragon), tied);
+        Assert.Contains(new PublicEvent(4, GameMessage.Chaining, 1, OldSchool.HammerShot), tied);
+        Assert.Equal(2, tied.Count(e => e is { Turn: 4, Kind: GameMessage.Damage, Player: 0, Value: 2000 }));
     }
 
     [Fact]
@@ -163,10 +219,11 @@ public sealed partial class WindBotRealDeckTests
         Assert.Equal([2800, 2800], events.Where(e => e is { Turn: 2, Kind: GameMessage.Damage, Player: 0 }).Select(e => e.Value));
     }
 
-    [Theory]
-    [InlineData(Yubel.TERRAFORMING)]
-    [InlineData(Yubel.SPIRIT_GATES)]
-    public void YubelSearchLeadsToContactFusionAndSurvivesLavaGolem(int search)
+    [Fact]
+    public void YubelSearchLeadsToContactFusionAndSurvivesLavaGolem() =>
+        Assert.All(new[] { Yubel.TERRAFORMING, Yubel.SPIRIT_GATES }, VerifyYubelSearch);
+
+    private static void VerifyYubelSearch(int search)
     {
         const int ash = 14558127, maxxC = 23434538;
         bool terraforming = search == Yubel.TERRAFORMING;

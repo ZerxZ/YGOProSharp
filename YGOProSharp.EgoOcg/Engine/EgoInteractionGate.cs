@@ -25,6 +25,7 @@ internal sealed class EgoInteractionGate
 {
     private readonly object _sync = new();
     private bool _inCoroutine;
+    private int _immediateDepth;
     private Task? _activeTask;
     private Action? _onCompleted;
     private TaskCompletionSource<EgoInteractionAnswer>? _pendingResume;
@@ -39,6 +40,31 @@ internal sealed class EgoInteractionGate
     public EgoPendingPrompt? PendingPrompt
     {
         get { lock (_sync) return _pendingPrompt; }
+    }
+
+    // 同步 API 也可能运行在外层 Lua 协程内。此时嵌套询问不能占用外层的恢复点，
+    // 与顶层同步调用一样，采用已有的即时应答。
+    internal readonly ref struct ImmediateScope
+    {
+        private readonly EgoInteractionGate _gate;
+
+        internal ImmediateScope(EgoInteractionGate gate)
+        {
+            _gate = gate;
+            lock (gate._sync) gate._immediateDepth++;
+        }
+
+        public void Dispose()
+        {
+            lock (_gate._sync) _gate._immediateDepth--;
+        }
+    }
+
+    internal T RunImmediate<T>(Func<ValueTask<T>> operation)
+    {
+        using var scope = new ImmediateScope(this);
+        var task = operation();
+        return task.IsCompleted ? task.Result : task.AsTask().GetAwaiter().GetResult();
     }
 
     /// <summary>
@@ -115,7 +141,7 @@ internal sealed class EgoInteractionGate
 
         lock (_sync)
         {
-            if (!_inCoroutine)
+            if (!_inCoroutine || _immediateDepth > 0)
                 return ValueTask.FromResult(CreateImmediateFallbackAnswer(prompt));
 
             if (_pendingResume is not null)

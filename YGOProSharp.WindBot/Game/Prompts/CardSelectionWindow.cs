@@ -1,3 +1,4 @@
+using WindBot.Game.AI;
 using YGOProSharp.Core;
 
 namespace WindBot.Game;
@@ -11,9 +12,11 @@ internal readonly record struct CardSelectionWindow(ClassicCardPrompt Prompt, Ga
     internal int Min => Stepwise ? (Prompt.Finishable ? 0 : 1) : Prompt.Min;
     internal int Max => Stepwise ? 1 : Math.Min(63, (int)Prompt.Max);
 
-    internal void RegisterChoices(PromptResponses responses, int[] safe = null)
+    internal void RegisterChoices(PromptResponses responses, int[] safe, FieldTargets targets)
     {
-        if (CanStop)
+        if (targets.Active)
+            RegisterTargetChoices(responses, targets);
+        else if (CanStop)
             responses.Add(-1);
         // 给异常回退和 RETRY 也登记安全组合。下标始终对应原包，最后保留强制选择的完整候选。
         if (safe != null)
@@ -30,8 +33,28 @@ internal readonly record struct CardSelectionWindow(ClassicCardPrompt Prompt, Ga
         }
         else if (Tribute && Min > 0)
             RegisterTributes(responses);
-        else
+        else if (!targets.Active)
             responses.AddCardGroups(Prompt.Cards.Length, Min, Max);
+    }
+
+    private void RegisterTargetChoices(PromptResponses responses, FieldTargets targets)
+    {
+        int[] order = targets.Order;
+        int safe = targets.SafeCount;
+        int min = Math.Max(1, Min);
+        if (safe >= min)
+            responses.AddCardGroups(safe, min, Max, order);
+        if (CanStop)
+            responses.Add(-1);
+        // 强制多选时先固定全部对方目标，只替换为凑齐下限所需的那部分己方卡。
+        if (Min > safe && Min <= Max && Min <= order.Length)
+        {
+            var required = order.Take(safe).Select(i => (byte)i);
+            var remaining = order.Skip(safe).Select(i => (byte)i).ToArray();
+            foreach (var extra in CardContainer.Choose(remaining, Min - safe).Take(PromptResponses.MaxRetries + 1))
+                responses.Add([(byte)Min, .. required, .. extra]);
+        }
+        responses.AddCardGroups(order.Length, Stepwise ? 1 : Min, Max, order);
     }
 
     private void RegisterTributes(PromptResponses responses, int[] safe = null)

@@ -12,20 +12,7 @@ public abstract partial class DefaultExecutor
             return false;
         }
 
-        List<ClientCard> spells = Enemy.GetSpells();
-        if (spells.Count == 0)
-            return false;
-
-        ClientCard selected = Enemy.SpellZone.GetFloodgate();
-
-        if (selected == null)
-        {
-            if (Duel.Player == 0)
-                selected = spells.FirstOrDefault(card => card.IsFacedown());
-            if (Duel.Player == 1)
-                selected = spells.FirstOrDefault(card => card.HasType(CardType.Continuous) || card.HasType(CardType.Equip) || card.HasType(CardType.Field));
-        }
-
+        var selected = RemovalPolicy.SpellTarget(Enemy, allowFacedown: Duel.Player == 0);
         if (selected == null)
             return false;
         AI.SelectCard(selected);
@@ -48,21 +35,9 @@ public abstract partial class DefaultExecutor
     /// </summary>
     protected bool DefaultGalaxyCyclone()
     {
-        List<ClientCard> spells = Enemy.GetSpells();
-        if (spells.Count == 0)
-            return false;
-
-        ClientCard selected = null;
-
-        if (Card.Location == CardLocation.Grave)
-        {
-            selected = Util.GetBestEnemySpell(true);
-        }
-        else
-        {
-            selected = spells.FirstOrDefault(card => card.IsFacedown());
-        }
-
+        var selected = Card.Location == CardLocation.Grave
+            ? RemovalPolicy.SpellTarget(Enemy, allowFacedown: false)
+            : Enemy.SpellZone.FirstOrDefault(card => card?.IsFacedown() == true);
         if (selected == null)
             return false;
 

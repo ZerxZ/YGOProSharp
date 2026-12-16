@@ -7,11 +7,13 @@ internal sealed class AttackSelection
     internal ClientCard Attacker { get; private set; }
     internal ClientCard Target { get; private set; }
     internal bool HasPending => Attacker != null;
+    private bool _expectWin;
 
-    internal void Remember(ClientCard attacker, ClientCard target)
+    internal void Remember(ClientCard attacker, ClientCard target, bool expectWin = false)
     {
         Attacker = attacker;
         Target = target;
+        _expectWin = expectWin;
     }
 
     internal void ClearPending() => Remember(null, null);
@@ -22,18 +24,58 @@ internal sealed class AttackSelection
         Rejected.Clear();
     }
 
-    internal IList<ClientCard> SelectTarget(IList<ClientCard> cards, bool cancelable)
+    internal IList<ClientCard> SelectTarget(Executor executor, IList<ClientCard> cards, bool cancelable)
     {
         if (!HasPending)
             return null;
-        if (Target != null && cards.Contains(Target))
+        // 卡组可能有意主动交换。只复核原本按公开数值能单方面击破的默认攻击。
+        int power = Attacker.GetAttackPower();
+        if (Target != null && cards.Contains(Target) && (!_expectWin || Damage(power, Target).HasValue))
             return [Target];
+        if (FindReplacement(executor, cards, power) is { } replacement)
+        {
+            // 攻击指令已经提交，换目标不再重复发送攻击对话或指令。
+            Remember(Attacker, replacement, expectWin: true);
+            return [replacement];
+        }
         if (!cancelable)
             return null;
 
-        Rejected.Add(Attacker);
-        ClearPending();
+        Cancel();
         return [];
+    }
+
+    private ClientCard FindReplacement(Executor executor, IList<ClientCard> cards, int power)
+    {
+        if (Attacker.Controller != 0 || Attacker.Location != CardLocation.MonsterZone || !Attacker.IsFaceup()
+            || executor.Duel.GetCard(0, CardLocation.MonsterZone, Attacker.Sequence) != Attacker)
+            return null;
+
+        // 同伤害按询问顺序。只比较能击破的公开目标，再由卡组排除危险战斗。
+        var choices = cards.Select(card => (Card: card, Damage: Damage(power, card)))
+            .Where(item => item.Damage.HasValue).OrderByDescending(item => item.Damage);
+        foreach (var (card, _) in choices)
+            if (CanBattle(executor, Attacker, card, power) && Attacker.RealPower > card.RealPower)
+                return card;
+        return null;
+    }
+
+    internal void Cancel()
+    {
+        if (HasPending)
+            Rejected.Add(Attacker);
+        ClearPending();
+    }
+
+    internal static int? Damage(int power, ClientCard defender) =>
+        defender is { Controller: 1, Location: CardLocation.MonsterZone, Id: > 0 }
+            ? BotBattlePlan.Damage(power, BotPerspective.Monster(defender)) : null;
+
+    internal static bool CanBattle(Executor executor, ClientCard attacker, ClientCard defender, int power)
+    {
+        attacker.RealPower = power;
+        defender.RealPower = defender.GetDefensePower();
+        return executor.OnPreBattleBetween(attacker, defender);
     }
 
     internal BattlePhaseAction Choose(GameAI ai, BattlePhase battle)
@@ -84,11 +126,24 @@ internal sealed class AttackSelection
 
         if (executor.OnBattle(attackers, defenders) is { } result)
             return result;
+        int life = ai.Duel.Fields[1].LifePoints;
+        var lethal = life > 0 ? attackers.FirstOrDefault(c => c.CanDirectAttack && c.GetAttackPower() >= life) : null;
         if (defenders.Count == 0)
         {
-            // 空场时也尊重卡组指定的首攻怪兽。未指定时按旧顺序从低攻击力开始。
-            var direct = preferred && first.CanDirectAttack ? first : attackers.LastOrDefault(card => card.CanDirectAttack);
+            // 明确的首攻指令优先。无指令时先看能否取胜，跳过已知零伤害的空场直攻。
+            var direct = preferred && first.CanDirectAttack ? first : lethal ?? attackers.LastOrDefault(ShouldAttackDirectly);
             return direct == null ? null : ai.Attack(direct, null);
+        }
+
+        if (!preferred)
+        {
+            // 只剩一只表侧守备怪时，优先让刚好能打过的怪兽去解场，保留高打点直攻。
+            var next = lethal;
+            if (next == null && defenders is [var blocker] && blocker.IsFaceup() && blocker.IsDefense()
+                && blocker.HasDefense && blocker.Defense >= 0)
+                next = attackers.LastOrDefault(card => card.GetAttackPower() > blocker.Defense);
+            if (next != null && attackers.Remove(next))
+                attackers.Insert(0, next);
         }
 
         for (int i = 0; i < attackers.Count; i++)
@@ -100,4 +155,8 @@ internal sealed class AttackSelection
         }
         return null;
     }
+
+    // 零攻效果怪兽可能需要战斗才能触发效果。未知数值也交给原有规则。
+    internal static bool ShouldAttackDirectly(ClientCard card) => card.CanDirectAttack
+        && (card.GetAttackPower() > 0 || !card.HasAttack || card.HasType(CardType.Effect) && !card.IsDisabled());
 }

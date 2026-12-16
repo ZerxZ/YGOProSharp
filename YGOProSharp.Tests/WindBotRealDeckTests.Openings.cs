@@ -34,14 +34,18 @@ public sealed partial class WindBotRealDeckTests
     }
 
     [Fact]
-    public void OphionProtectsItselfAgainstMirrorForceOnTheTurnItSearchesPandemic()
+    public void OphionProtectsItselfAgainstBothTargetedAndMassRemoval()
     {
-        var opponent = OldSchoolStarter(OldSchool.MirrorForce, OldSchool.Frostosaurus, OldSchool.Frostosaurus,
-            OldSchool.Frostosaurus, OldSchool.DoubleSummon, OldSchool.DoubleSummon, OldSchool.DoubleSummon);
-        var events = Compare(RabbitOpening(), opponent, finalTurn: 6);
-        Assert.Contains(new PublicEvent(2, GameMessage.Chaining, 0, OldSchool.MirrorForce), events);
-        Assert.Contains(new PublicEvent(2, GameMessage.Chaining, 1, E.InfestationPandemic), events);
-        Assert.Contains(new PublicEvent(2, GameMessage.Damage, 0, 2550), events);
+        // 次元幽闭只靠当前连锁的取对象消息识别威胁，镜反则是全场破坏。
+        foreach (int trap in new[] { OldSchool.MirrorForce, OldSchool.DimensionalPrison })
+        {
+            var opponent = OldSchoolStarter(trap, OldSchool.Frostosaurus, OldSchool.Frostosaurus,
+                OldSchool.Frostosaurus, OldSchool.DoubleSummon, OldSchool.DoubleSummon, OldSchool.DoubleSummon);
+            var events = Compare(RabbitOpening(), opponent, finalTurn: 6);
+            Assert.Contains(new PublicEvent(2, GameMessage.Chaining, 0, trap), events);
+            Assert.Contains(new PublicEvent(2, GameMessage.Chaining, 1, E.InfestationPandemic), events);
+            Assert.Contains(new PublicEvent(2, GameMessage.Damage, 0, 2550), events);
+        }
     }
 
     [Fact]

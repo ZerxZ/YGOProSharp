@@ -117,6 +117,72 @@ public sealed partial class WindBotFieldTests
         Assert.Equal(0, Select(match, CardLocation.MonsterZone, HintMsg.Equip, Source, Target));
     }
 
+    private static void VerifyCanceledTagSummons()
+    {
+        using var match = new WindBotTestMatch(null, tag: true, seat: 1);
+        Put(match, Source, 0, 0);
+        match.Feed(TagSwap(0));
+        match.Feed([(byte)GameMessage.Draw, 0, 2, .. Code(Target), .. Code(Target)]);
+        var ai = match.Legacy.AI;
+        int calls = 0;
+        ai.Executor.AddExecutor(ExecutorType.SummonOrSet, Target, () =>
+        {
+            calls++;
+            ai.SelectPosition(CardPosition.FaceUpAttack);
+            return true;
+        });
+        ai.Executor.AddExecutor(ExecutorType.MonsterSet, Target);
+        ai.Executor.AddExecutor(ExecutorType.SpSummon, Target);
+        byte[] first = [.. Code(Target), 0, (byte)CardLocation.Hand, 0];
+        byte[] second = [.. Code(Target), 0, (byte)CardLocation.Hand, 1];
+        byte[] tribute = [(byte)GameMessage.SelectTribute, 0, 1, 1, 1, 1, .. Code(Source), 0, Monster, 0, 1];
+        byte[] both = [(byte)GameMessage.SelectIdleCmd, 0, 2, .. first, .. second, 0, 0, 0, 0, 0, 0, 1, 0];
+        byte[] single = [(byte)GameMessage.SelectIdleCmd, 0, 1, .. first, 0, 0, 1, .. first, 0, 0, 0, 1, 0];
+        var end = Code((int)ClassicIdleCommand.EndPhase);
+        Assert.Equal(Code((int)ClassicIdleCommand.Summon), match.Ask(both));
+        Assert.Equal(Code(-1), match.Ask(tribute));
+        Assert.False(ai.HaveSelectedPosition());
+        // 同一张卡也不能改为盖放绕过保护，另一张同名卡仍可选。
+        Assert.Equal(end, match.Ask(single));
+        Assert.Equal(Code((1 << 16) | (int)ClassicIdleCommand.Summon), match.Ask(both));
+        Assert.Equal(Code(-1), match.Ask(tribute));
+        Assert.Equal(end, match.Ask(both));
+        Assert.Equal(2, calls);
+
+        // 完成逐张选材与取消都回 -1，完成不应阻止下次特召，取消则要停止重复。
+        byte[] special = [(byte)GameMessage.SelectIdleCmd, 0, 0, 1, .. first, 0, 0, 0, 0, 0, 1, 0];
+        foreach (byte finish in new byte[] { 1, 0 })
+        {
+            Assert.Equal(Code((int)ClassicIdleCommand.SpecialSummon), match.Ask(special));
+            Hint(match, HintMsg.LinkMaterial);
+            Assert.Equal(Code(-1), match.Ask([(byte)GameMessage.SelectUnselect, 0, finish, 1, 1, 2, 1,
+                .. Code(Source), 0, Monster, 0, Up, 0]));
+        }
+        Assert.Equal(end, match.Ask(special));
+
+        // 没有其他动作也不能结束阶段时按最低需求解放。自己有新怪兽后重新考虑原召唤。
+        single[^2] = 0;
+        Assert.Equal(Code((int)ClassicIdleCommand.Summon), match.Ask(single));
+        Assert.Equal([1, 0], match.Ask(tribute));
+        Put(match, Other, 0, 1);
+        // 第一次重试改召第二张卡，随后取消。第一张仍能使用自己的怪兽。
+        both[^2] = 0;
+        Assert.Equal(Code((int)ClassicIdleCommand.Summon), match.Ask(both));
+        Assert.Equal(Code((1 << 16) | (int)ClassicIdleCommand.Summon), match.Ask([(byte)GameMessage.Retry]));
+        Assert.Equal(Code(-1), match.Ask(tribute));
+        both[^2] = 1;
+        Assert.Equal(Code((int)ClassicIdleCommand.Summon), match.Ask(both));
+        Assert.Equal([1, 1], match.Ask([.. tribute[..5], 2, .. tribute[6..], .. Code(Other), 0, Monster, 1, 1]));
+        // 安全组合被内核拒绝，重试回退到取消，也要记住这一次取消。
+        Assert.Equal(Code(-1), match.Ask([(byte)GameMessage.Retry]));
+        Assert.Equal(end, match.Ask(both));
+        match.Feed([(byte)GameMessage.NewPhase, .. Code((int)DuelPhase.Main2)[..2]]);
+        Assert.Equal(Code((int)ClassicIdleCommand.Summon), match.Ask(both));
+        Assert.Equal(Code(-1), match.Ask(tribute));
+        match.Feed([(byte)GameMessage.ShuffleHand, 0, 2, .. Code(Target), .. Code(Target)]);
+        Assert.Equal(Code((int)ClassicIdleCommand.Summon), match.Ask(both));
+    }
+
     private static void VerifyTagActivations()
     {
         const int darkHole = 53129443, raigeki = 12580477, storm = 19613556;

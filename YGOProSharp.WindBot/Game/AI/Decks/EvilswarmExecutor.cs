@@ -28,6 +28,7 @@ public class EvilswarmExecutor : DefaultExecutor
         AddExecutor(ExecutorType.SpellSet, CardId.InfestationPandemic, SetProtection);
         AddExecutor(ExecutorType.Activate, CardId.InfestationPandemic, ProtectSwarm);
         AddExecutor(ExecutorType.Activate, _CardId.MaxxC, DefaultMaxxC);
+        AddExecutor(ExecutorType.Activate, CardId.InfestationInfection, ExchangeSwarm);
         AddExecutor(ExecutorType.GoToBattlePhase, () => CanFinishDirectly());
 
         AddExecutor(ExecutorType.SpSummon, CardId.Ophion);
@@ -66,6 +67,28 @@ public class EvilswarmExecutor : DefaultExecutor
     {
         // 最后一份素材维持俄菲翁的等级封锁。检索在解素材之后才发生。
         return Card.HasXyzMaterial(2) && !Card.IsDisabled();
+    }
+
+    private bool ExchangeSwarm()
+    {
+        if (Duel.LastChainPlayer == 0) return false;
+        if (Card.IsFacedown()) return DefaultUniqueTrap();
+
+        // 侵蚀感染只交换手里的重复怪兽或通常怪兽，保留双方共用场上的怪兽。
+        var cost = Bot.Hand.FirstOrDefault(c => c.IsCode(CardId.Heliotrope))
+            ?? Bot.Hand.FirstOrDefault(c => c.HasType(CardType.Monster) && IsSwarm(c)
+                && Bot.Hand.Count(other => other.IsCode(c.Id)) > 1);
+        if (cost == null) return false;
+
+        bool Need(int id) => !Bot.HasInHand(id) && Bot.HasInDeck(id);
+        int target = Bot.Graveyard.Count(IsSwarm) >= 2 && Need(CardId.Kerykeion) ? CardId.Kerykeion
+            : Enemy.GetMonsterCount() > Bot.GetMonsterCount() && Need(CardId.Mandragora) ? CardId.Mandragora
+            : Need(CardId.Castor) ? CardId.Castor : 0;
+        if (target == 0) return false;
+
+        AI.SelectCard(cost);
+        AI.SelectNextCard(target);
+        return true;
     }
 
     public override IList<ClientCard> OnSelectCard(IList<ClientCard> cards, int min, int max, int hint, bool cancelable)

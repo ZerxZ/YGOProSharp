@@ -438,10 +438,16 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
         if (target is not null)
             duel.EventBus.Raise(EgoEffectCode.EventBattleStart, target.Controller, target, EgoReason.Battle);
 
+        ContinueDamageStep(EgoChainContinuation.DamageStepStart);
+    }
+
+    // 简化询问的宿主只省略空窗口，仍须在进入下一时点前处理本次诱发。
+    private void ContinueDamageStep(EgoChainContinuation window)
+    {
         if (duel.PromptEmptyChains && !duel.IsEnded)
-            duel.OpenBattleResponseWindow(EgoChainContinuation.DamageStepStart);
-        else
-            ConfirmBattle();
+            duel.OpenBattleResponseWindow(window);
+        else if (!duel.EventBus.TryProcessPendingTriggers(window))
+            ResumeBattleWindow(window);
     }
 
     // 离场后再回场的卡已不是原来的战斗对象，不能继续用旧攻击判定伤害。
@@ -485,14 +491,9 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
         }
 
         duel.EventBus.Raise(EgoEffectCode.EventBattleConfirm, attacker.Controller, attacker, EgoReason.Battle);
-        if (duel.PromptEmptyChains)
-        {
-            if (target is not null)
-                duel.EventBus.Raise(EgoEffectCode.EventBattleConfirm, target.Controller, target, EgoReason.Battle, eventValue: 1);
-            duel.OpenBattleResponseWindow(EgoChainContinuation.BattleConfirm);
-            return;
-        }
-        BeginDamageCalculation();
+        if (target is not null)
+            duel.EventBus.Raise(EgoEffectCode.EventBattleConfirm, target.Controller, target, EgoReason.Battle, eventValue: 1);
+        ContinueDamageStep(EgoChainContinuation.BattleConfirm);
     }
 
     private void BeginDamageCalculation()
@@ -515,10 +516,10 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
             return;
         }
 
+        if (target is not null)
+            duel.EventBus.Raise(EgoEffectCode.EventPreDamageCalculate, target.Controller, target, EgoReason.Battle, eventValue: 1);
         if (duel.PromptEmptyChains)
         {
-            if (target is not null)
-                duel.EventBus.Raise(EgoEffectCode.EventPreDamageCalculate, target.Controller, target, EgoReason.Battle, eventValue: 1);
             duel.OpenBattleResponseWindow(EgoChainContinuation.DamagePreCalculate);
             return;
         }
@@ -646,15 +647,22 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
     {
         EgoCard attacker = _pendingAttacker!;
         EgoCard? target = _pendingAttackTarget;
-        if (!duel.IsEnded)
+        if (duel.IsEnded)
+        {
+            ContinueDamageStep(EgoChainContinuation.AfterDamageCalculation);
+            return;
+        }
+
+        // 战破代替也可以询问玩家，双方处理完毕后再开放战斗后的连锁窗口。
+        var prompt = duel.Interactions.StartAndPump(async ct =>
         {
             duel.EventBus.EnterCompoundAction();
             try
             {
                 if (attacker.IsStatus(EgoCardStatus.BattleResult) && target is not null)
-                    MarkBattleDestruction(attacker, target, _attackerGeneration);
+                    await MarkBattleDestructionAsync(attacker, target, _attackerGeneration, ct);
                 if (target is not null && target.IsStatus(EgoCardStatus.BattleResult))
-                    MarkBattleDestruction(target, attacker, _targetGeneration);
+                    await MarkBattleDestructionAsync(target, attacker, _targetGeneration, ct);
 
                 // 伤害计算后触发里侧守备怪兽的反转诱发事件（EVENT_FLIP）
                 if (_flippedDefender && target is not null)
@@ -668,20 +676,17 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
             {
                 duel.EventBus.ExitCompoundAction();
             }
-        }
-
-        if (duel.PromptEmptyChains && !duel.IsEnded)
-            duel.OpenBattleResponseWindow(EgoChainContinuation.AfterDamageCalculation);
-        else
-            FinishBattleDestruction();
+        }, () => ContinueDamageStep(EgoChainContinuation.AfterDamageCalculation));
+        if (prompt is not null)
+            duel.IssuePrompt(prompt);
     }
 
     // 在 EVENT_BATTLED 前确定战破结果，送墓则需等到双方处理完反转及战斗后的连锁。
-    private void MarkBattleDestruction(EgoCard card, EgoCard opponent, uint generation)
+    private async ValueTask MarkBattleDestructionAsync(EgoCard card, EgoCard opponent, uint generation, CancellationToken ct)
     {
         card.Status &= ~EgoCardStatus.BattleResult;
         if (card.Location != CardLocation.MonsterZone || card.RelationGeneration != generation ||
-            duel.TryApplyDestroyReplace(card, EgoReason.Battle))
+            await duel.TryApplyDestroyReplaceAsync(card, EgoReason.Battle, ct))
             return;
         card.Status |= EgoCardStatus.BattleDestroyed;
         card.ReasonCard = opponent;
@@ -775,15 +780,10 @@ internal sealed class EgoBattleResolver(EgoDuel duel)
                 (_pendingAttackTarget is { } defender && defender.RelationGeneration != _targetGeneration)))
                 attacker.Status |= EgoCardStatus.AttackCanceled;
             duel.EventBus.Raise(EgoEffectCode.EventDamageStepEnd, duel.TurnPlayer, attacker, EgoReason.Battle);
-            if (duel.PromptEmptyChains)
-            {
-                if (_pendingAttackTarget is { } target)
-                    duel.EventBus.Raise(EgoEffectCode.EventDamageStepEnd, target.Controller, target, EgoReason.Battle, eventValue: 1);
-                duel.OpenBattleResponseWindow(EgoChainContinuation.DamageStepEnd);
-                return;
-            }
-            if (duel.EventBus.TryProcessPendingTriggers(EgoChainContinuation.DamageStepEnd))
-                return;
+            if (_pendingAttackTarget is { } target)
+                duel.EventBus.Raise(EgoEffectCode.EventDamageStepEnd, target.Controller, target, EgoReason.Battle, eventValue: 1);
+            ContinueDamageStep(EgoChainContinuation.DamageStepEnd);
+            return;
         }
         CompleteDamageStep();
     }

@@ -89,13 +89,7 @@ public abstract partial class DefaultExecutor
         return Enemy.GetSpellCount() >= 2;
     }
 
-    /// <summary>
-    /// Activate when one enemy monsters have better ATK.
-    /// </summary>
-    protected bool DefaultHammerShot()
-    {
-        return Util.IsOneEnemyBetter(true);
-    }
+    protected bool DefaultHammerShot() => RemovalPolicy.CanHitOpponentWithHammerShot(Duel);
 
     /// <summary>
     /// Activate when one enemy monsters have better ATK or DEF.

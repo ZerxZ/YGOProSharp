@@ -290,8 +290,12 @@ internal sealed class EgoEventBus(EgoDuel duel)
                     eff.Operation(ctx);
                 else if (eff.AsyncOperation is not null)
                 {
+                    // 连续效果在当前事件内同步执行，不能挂起正在等待它返回的连锁或战斗协程。
+                    using var scope = new EgoInteractionGate.ImmediateScope(duel.Interactions);
                     ValueTask vt = eff.AsyncOperation(ctx, CancellationToken.None);
-                    if (!vt.IsCompleted)
+                    if (vt.IsCompleted)
+                        vt.GetAwaiter().GetResult();
+                    else
                         vt.AsTask().GetAwaiter().GetResult();
                 }
             }
@@ -432,6 +436,15 @@ internal sealed class EgoEventBus(EgoDuel duel)
                         matchedReasonEffect,
                         matchedReason,
                         matchedReasonPlayer);
+
+                    // 攻击宣言时能发动的陷阱和选发快速效果须轮流响应，不与同时诱发效果一起排连锁。
+                    if (continuation == EgoChainContinuation.AttackDeclaration &&
+                        eff.Code == EgoEffectCode.EventAttackAnnounce && isEventBoundManual &&
+                        !isForced && !eff.IsTriggerType && eff.IsSpellSpeed2OrHigher)
+                    {
+                        duel.Chains.RegisterAttackResponse(player, eff, triggerCtx);
+                        continue;
+                    }
 
                     if (!duel.Chains.CanTriggerEffect(player, card, eff, triggerCtx))
                         continue;

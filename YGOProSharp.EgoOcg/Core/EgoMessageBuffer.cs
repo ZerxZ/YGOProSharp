@@ -565,7 +565,7 @@ public sealed partial class EgoMessageBuffer
             w.WriteBool(cancelable || (w.IsModern && min == 0));
             w.WriteCount(min);
             w.WriteCount(max);
-            w.WriteSelectionList(candidates);
+            w.WriteSelectionList(candidates, player);
         });
 
     /// <summary>
@@ -596,8 +596,8 @@ public sealed partial class EgoMessageBuffer
             w.WriteBool(cancelable);
             w.WriteCount(min);
             w.WriteCount(max);
-            w.WriteSelectionList(selectCards, unselect: true);
-            w.WriteSelectionList(unselectCards, unselect: true);
+            int deckIndex = w.WriteSelectionList(selectCards, player);
+            w.WriteSelectionList(unselectCards, player, deckIndex);
         });
 
     /// <summary>
