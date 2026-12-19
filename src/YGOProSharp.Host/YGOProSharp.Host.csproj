@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <Description>YGOProSharp v2 single-process lightweight host combining CLI, RoomServer, Bot, and Web Lobby / Compositional DIY Workshop APIs.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../YGOProSharp.Bot/YGOProSharp.Bot.csproj" />
+    <ProjectReference Include="../YGOProSharp.Contracts/YGOProSharp.Contracts.csproj" />
+    <ProjectReference Include="../YGOProSharp.Data/YGOProSharp.Data.csproj" />
+    <ProjectReference Include="../YGOProSharp.Engines.Managed/YGOProSharp.Engines.Managed.csproj" />
+    <ProjectReference Include="../YGOProSharp.Engines.Native/YGOProSharp.Engines.Native.csproj" />
+    <ProjectReference Include="../YGOProSharp.Protocol/YGOProSharp.Protocol.csproj" />
+    <ProjectReference Include="../YGOProSharp.RoomServer/YGOProSharp.RoomServer.csproj" />
+  </ItemGroup>
+</Project>

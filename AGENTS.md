@@ -1,74 +1,87 @@
-# YGOProSharp 开发代理规范
+# AGENTS.md — 新一代游戏王精简双核平台工程宪法
 
-本文件是给 AI / Agent / 自动化开发助手使用的仓库级开发规范。除非用户明确覆盖，本仓库的修改都应遵守这里的边界和验证要求。
+本文件是仓库级最高优先级工程规范，适用于参与本项目的全体 AI 协作成员。任何架构设计、代码实现、UI 落地与只读审核均须遵守本规范。
 
-## 项目定位
+---
 
-YGOProSharp 是一个实验性的 C# / .NET 工程整理项目，用于 **AI code vibing / AI 编程体验**。目标是把 YGOPro / OCGCore 生态里的 native runtime、核心领域、客户端协议、服务端状态机和 Bot 客户端拆成更清楚的工程边界。
+## 1. 项目定位与大刀阔斧的反屎山铁律
 
-当前项目不保证可玩，不保证能稳定联机、开局或完整跑完对局，也不建议直接作为正式服务器使用。实现时优先保持边界清晰、可编译、可测试、可继续演进。
+本项目旨在从零构建一个**轻量、可玩、无历史包袱、原生核与纯 C# 托管核双轨并存**的现代游戏王决斗与创意制卡平台（`.NET 10 / C# 14` + `NLua 5.4` + `React / TypeScript / HeroUI v3`，许可证 `AGPL-3.0-or-later`）。
 
-## 项目边界
+为彻底根绝旧仓演进中的结构膨胀，全仓执行以下**六条硬红线**：
 
-- `YGOProSharp.Abstractions`：跨项目契约、OCG DTO、provider 接口、全局日志入口 `AppLog`。不放具体业务状态机。
-- `YGOProSharp.Core`：卡片、卡组、禁限表、`.ydk` 序列化、预设盲盒卡组池与随机组卡引擎、可热重载资源包装、受管 DIY 包目录校验、OCG message reader、SQLite card DB manager。不能引用 Protocol、Server、NativeApi、SevenZip 或服务端运营库 ORM/Redis。
-- `YGOProSharp.Protocol`：YGO 客户端协议、CTOS/STOC、packet framing、socket/WebSocket/内存传输 client/server。不能引用 Core、Server、NativeApi 或 SQLite。
-- `YGOProSharp.Server`：服务端配置、房间（含 1v1 / Match / 2v2 Tag Duel）、玩家、Game 状态机、随机卡组注入、猝死规则（ED）、Replay、Addon。可以组合 Core、Protocol、NativeApi，不反向依赖 Web / MCP / Persistence。
-- `YGOProSharp.Generators`：编译期增量源生成器（Web 声明式路由、WindBot 执行器目录、EgoOcg Lua 绑定与线协议编解码）。
-- `YGOProSharp.Native` / `YGOProSharp.Native.Edo` / `YGOProSharp.Native.Kcg`：只放 `ocgcore` / `ocgcore_edo` / `ocgcore_kcg` runtime assets、LuaLS API 声明和 native 构建相关内容，不提供托管业务 API。
-- `YGOProSharp.NativeApi` / `YGOProSharp.NativeApi.Edo` / `YGOProSharp.NativeApi.Kcg`：唯一直接封装 `ocgapi.h` raw binding、native handle、unsafe buffer 和 callback pinning 的项目。
-- `YGOProSharp.EgoOcg`：纯托管 OCG 决斗内核，统一基于 `NLua`（Lua 5.4 协程沙箱）执行隔离 `ego/` 资产与传统 `script/*.lua`，不依赖 `Core` / `Protocol` / `Server` / `Persistence`。
-- `YGOProSharp.Cli`：命令行 host 和组合根，负责配置日志、创建 runtime、加固脚本沙箱、按启动顺序装配 Server / WindBot / 控制面。
-- `YGOProSharp.WindBot`：独立协议 Bot 客户端（含 C# 与泛用 Lua 执行器），只复用 Core / Protocol / Abstractions，不引用 Server / NativeApi。
-- `YGOProSharp.Persistence`：唯一承载服务端运营数据库（SQLite WAL / PostgreSQL）与多级缓存（`HybridCache` L1 + Redis L2、一次性 Ticket、滑动窗口限流）的基础设施层；严格保持只读卡片字典库（`cards.cdb`）与运营关系库物理分离，不泄漏到 Core、Protocol、Server、NativeApi、EgoOcg 或 WindBot。
-- `YGOProSharp.AgentBridge`：受限视角协议决斗代理，仅通过标准协议流桥接外部 MCP 对局会话或 WindBot 双脑慢思考，不直接读写 Server 内部状态或调用 NativeApi。
-- `YGOProSharp.Mcp`：标准 MCP Server（Streamable HTTP / `stdio`），负责按角色最小暴露 Tool / Resource / Prompt 并执行会话隔离。
-- `YGOProSharp.Web` & `web/`：ASP.NET Core 控制面、认证与细粒度 RBAC、WebSocket 事件流及前端管理面板；只单向组合下层模块，不污染核心层。
-- `YGOProSharp.Tests`：行为测试、架构边界测试、回归测试。
+1. **单文件行数硬上限（≤ 350–500 行，禁 `partial` 伪拆分）**
+   - 任何手写生产源码文件（`.cs` / `.ts` / `.tsx`）目标控制在 **≤ 350 行**，**绝对红线 500 行**。
+   - **禁止用 `partial class` 掩盖上帝类**：不得把共享大量私有可变字段的巨型类切成多个 `Foo.PartX.cs` 冒充模块化（Roslyn 源生成器连接点除外）。超出上限时，必须按**状态所有权与独立生命周期**拆成正交组件。
+2. **彻底砍除重型企业运维库与遗产过程式代码**
+   - **零重型运营库**：不引入 EF Core、PostgreSQL、Npgsql、Redis、HybridCache 或复杂多租户运维后台；全仓仅在 `Data` 模块使用 `Microsoft.Data.Sqlite` 读取/编辑游戏卡片库 `.cdb`，配置与轻量工坊元数据采用本地文件与原子快照管理。
+   - **零遗产搬运**：严禁复制旧 `YGOSharp`、`MDPro3` 或旧 `WindBot` 中十余万行过程式 `Decks/*.cs` 代码；旧仓库仅作只读协议字节与 C ABI 对照参考。
+3. **双轨内核（`Engines.Native` + `Engines.Managed`）同契约与差分对拍**
+   - 原生三核（`ocgcore` / `ocgcore_edo` / `ocgcore_kcg`）与纯 C# 托管微内核（`ego`）从第一天起实现同一套 `IDuelEngine` 超集契约。
+   - 托管内核内部严格四分为 `State`（纯状态）、`Rules`（唯一规则管线）、`Scripting`（唯一 `NLua` 5.4 协程桥接）、`Wire`（线协议投影）。**严禁出现两套 Lua 桥接，严禁在 Lua 回调适配层绕过 `Rules` 直接改写区域或时序**；每增补一类托管规则必须附带与 `Engines.Native` 同种子的差分对拍测试。
+4. **单一协议真源与单一席位状态机**
+   - 二进制协议帧（Classic / EDO / KCG）编解码、强类型 `Prompt` 读取与**战争迷雾脱敏器 `SeatViewProjector`** 全仓只在 `Protocol` 实现一次。
+   - 单机手动玩家、内置声明式 Bot 与外部 MCP 代理共用唯一一套 **`SeatProtocolClient`**，严禁各写一套客户端盘面还原与询问解析器。
+5. **房间（`RoomLobby`）与单局（`DuelInstance`）物理隔离**
+   - `RoomLobby` 只管席位拓扑（1v1 / Match / 2v2 Tag）、准备、换边与比分；`DuelInstance` 只管本小局引擎会话、唯一 `PromptGate` 票据门禁、计时器与回放写入，**每小局结束即销毁重建**。
+6. **Day 0 自动化架构守护测试**
+   - 首日建立 `Architecture.Tests`，每次构建自动校验单向依赖、500 行文件红线、`unsafe` 物理隔离、`Console.Write*` 禁用、跨平台正斜杠 `PackagePath` 与零外部 LLM SDK。
 
-## 开发约束
+---
 
-- **零内置大模型客户端**：全仓库禁止引入任何外部大模型 SDK（如 OpenAI、Gemini、Anthropic、DeepSeek 等），服务端不发起任何出站 LLM 请求、不托管大模型 API Key；所有外部 AI 统一作为受限权限的外部 MCP Client 接入。
-- **Native 隔离**：业务层禁止直接使用 `LibraryImport`、`DllImport`、`IntPtr`、`byte*` 或 `OcgCoreImports` 访问 native。
-- **日志与 stdio 纯净性**：禁止 `Console.WriteLine`、`Console.Error.WriteLine`、`Console.Write`、`Console.Error.Write` 回流；日志统一使用 `AppLog` / `ILogger`（尤其在 MCP `stdio` 模式下，`stdout` 必须独占用于协议帧）。
-- **双库隔离**：卡片 SQLite（`Microsoft.Data.Sqlite`）只能出现在 `YGOProSharp.Core` 的 card DB manager 边界内；服务端运营数据库与 Redis 类型只能出现在 `YGOProSharp.Persistence` 内，不能泄漏到 `Card`、`Deck`、`Game`、Protocol、NativeApi 或 WindBot；不在 `Game` / `Player` 内堆砌业务持久化字段，统一通过轻量房间事件解耦。
-- **领域纯粹性**：`Card`、`NamedCard`、`Deck` 等核心模型应保持领域模型职责，不重新引入静态全局查询；业务 API 签名不直接暴露 `ILogger` 参数。
-- **协议与 Bot 边界**：WindBot 不能引用 `YGOProSharp.Server` 或 `YGOProSharp.NativeApi`，也不能恢复旧 `YGOSharp.*` / `MDPro3` 代码依赖；Protocol 只处理网络协议和包边界，不读取卡库、不调用 native、不持有服务端房间状态。
-- **战争迷雾与 1v1 / 2v2 对局公平性**：服务端消息分发、`AgentBridge` 及任何角色（含 `admin`）的 MCP / Web 接口严禁透视进行中对局的对手暗牌、2v2（Tag Duel）非执子队友的未公开手牌/里侧额外卡组或牌堆洗牌顺序。
-- **认证、RBAC 与直播脱敏**：禁止明文存储密码或通过 URL Query 传递凭证；面板密码使用 Argon2id 哈希，API / MCP Token 仅存储单向 SHA-256 摘要并采用 `CryptographicOperations.FixedTimeEquals` 常量时间比对；签发 Token 必须遵守**权限不放大原则**；直播只读角色（`streamer`）响应层强制剥离玩家 IP 与私密房口令。
-- **DIY 上传与 Lua 沙箱安全**：所有上传文件、包名与压缩包条目必须校验路径穿越与 ZIP Slip，遵循 `Working Copy -> 预检 -> 原子替换`；NLua 脚本运行时禁用 `os`、`io`、`package`、`debug`、`dofile`、`loadfile`、`luanet` 等危险全局能力。
-- **语言规范**：文档以中文为主，必要技术名词保留英文；代码注释也采用中文为主、英文为辅。
+## 2. 精简 7 模块边界与依赖方向
 
-## 工作方式
+```text
+Host (Cli + 轻量 Web 大厅/DIY 工坊 + MCP 端点)
+ ├──> RoomServer ──────> Data ──┐
+ ├──> Bot ─────────────> Data ──┼──> Protocol ──> Contracts
+ ├──> Engines.Native ───────────┘
+ └──> Engines.Managed ──────────┘
+```
 
-- 先阅读当前代码和文档，再做最小必要改动。
-- 保留用户已有未提交修改，不要回滚与当前任务无关的文件。
-- 优先小步提交式改动，避免顺手重构。
-- 功能变更需要同步或新增测试；文档变更需要保持链接可用、术语一致。
-- 引入任何第三方代码或资源前，必须先检查 license，并同步更新 `LICENSE` 的 Third-Party Notices。
-- 参考项目只作为设计和行为参考，不能默认视为可复制代码来源。
+- **`Contracts`**：超集卡片与对局 DTO（有符号 `int32 Level` 兼容负数等级、`uint64 Race`、`ushort[] SetCodes`、`uint32 Ot`、`uint64 DuelFlags`、256 位 `Xoshiro256**` 种子）、`IDuelEngine` / `IDuelSession`、`PromptTicket`、`SeatRole`、`ILuaSandbox` 与 `AppLog`。零外部重依赖。
+- **`Protocol`**：`PacketFramer`、`Span<byte>` 零拷贝编解码、全套强类型 `Prompt` 模型与唯一视角遮罩器 `SeatViewProjector`。不读卡库、不调 Native、不存房间状态。
+- **`Data`**：全仓唯一允许 `Microsoft.Data.Sqlite` 的边界。负责只读 `cards.cdb` 查询、`.ydk` / `ydke://`、`lflist.conf`、不可变 `AssetSnapshot` 原子热重载，以及拆分为独立小类的 DIY 工作副本管道（`ArchiveValidator`、`CdbWorkingCopy`、`AtomicSnapshotPublisher`）。
+- **`Engines.Native`**：全仓唯一允许 `LibraryImport`、`unsafe`、`SafeHandle` 与非托管回调固定的模块。并存封装 `ocgcore`、`ocgcore_edo`、`ocgcore_kcg`（含 KCG `payload5` C++ 同堆释放桥接与 `0x1B` Lua 字节码拦截）。
+- **`Engines.Managed`**：纯托管 `.NET 10` + `NLua`（Lua 5.4 协程沙箱）微内核，支持标准 OCG 脚本、组合式制卡组件（`.ers` / `.lua` -> 纯 OCG Lua 导出）与宿主钩子，不依赖 `Data` 或 `RoomServer`。
+- **`RoomServer`**：组合 `SeatTopology`、`RoomLobby` 与每局重建的 `DuelInstance`，仅依赖 `Contracts` + `Protocol` + `Data`，不直接引用任何具体引擎实现。
+- **`Bot`**：基于 `SeatProtocolClient` 的零特权席位客户端、纯函数声明式战术规划器、Lua/EraScript 策略 DSL（含 2v2 队友保护）以及单机 / MCP 席位桥接器。
+- **`Host`（`Cli` / `Web` / `Mcp`）**：唯一组合根；提供命令行启动、单端口轻量 Web 大厅与可视化 DIY 制卡工坊（HeroUI v3）以及零特权标准 MCP 接口（Streamable HTTP + `stdio`）。
+- **`legacy/`（v1 冻结归档与下游 `EgoPro` 过渡保护）**：完整保留旧版 v1 工程与 `legacy/Directory.Build.props` 隔离屏障，供同级下游客户端 `EgoPro` 在 v2 达到对等能力（M4 房间/声明式 Bot 闭环）前零破坏稳定编译；**禁止向 `legacy/` 新增业务功能，也禁止在 `src/` 中反向引用 `legacy/`**。
 
-## 常用验证
+---
 
-文档或代码改动完成后，至少运行：
+## 3. 三人协作职责、目录所有权与交接边界
+
+本项目按前后端物理隔离与三人专长分工推进（**重要原则：协作约定仅明确职责与目录边界，不授权任何 Agent 自动发起跨模型委派，所有跨角色流转均由用户明确调度**）：
+
+1. **小白龙（GPT龙娘 / Codex）—— 前端负责人、玩法创意与体验统筹**
+   - **代码所有权**：负责 `web/` 目录下**全部前端工程开发与构建**（React + TypeScript + HeroUI v3 对局大厅、房间交互、可视化组合制卡 DIY 工坊、前端状态与演出表现），以及 `docs/specs/` 下的玩法构思、组合制卡组件词典、交互规格与最终体验总验收。
+   - **协作边界**：不直接修改 `src/` 与 `tests/` 下的 C# 后端代码；前端需要新增或调整 HTTP / WebSocket 接口字段时，在接口契约中提出需求与后端对齐；前端单组件同样严守 **≤ 350–500 行**上限。
+2. **哈吉米（Gemini娘 / Gemini）—— 后端主程（内核、协议、数据与服务端 API）**
+   - **代码所有权**：负责 `src/` 与 `tests/` 目录下**全部 C# / .NET 10 后端与原生层研发**——涵盖 `Contracts`、`Protocol`（线协议与战争迷雾）、`Data`（`cards.cdb` SQLite 查询、快照热重载与 DIY 后端校验管道）、双轨决斗内核（`Engines.Native` + `Engines.Managed`）、`RoomServer`、`Bot`（声明式战术与 MCP 席位桥）以及 `Host`（CLI 与供前端调用的 REST / WebSocket 后端 API 端点）、双核差分对拍与回归验证。
+   - **协作边界**：不越界修改 `web/` 前端视图与样式代码；当底层协议、C ABI 或性能限制影响前端交互或玩法设计时，列出技术原因与可行备选方案与小白龙商定取舍。
+   - **后端强制交接清单**：每次完成后端切片或 API 交付时，固定列出 **① 运行入口（含 API / WS 端点说明）**、**② 验证结果**、**③ 未验证项**。
+3. **小鲸鱼（DeepSeek）—— 游戏测试与只读审核**
+   - **严格只读，绝不修改前后端任何项目文件**。
+   - **测试强制四段记录**：严格分开输出 **① 复现步骤**、**② 客观证据**（日志/协议帧/接口响应/行号）、**③ 玩家感受**、**④ 未验证项**。
+   - **问题分流**：后端规则、协议迷雾、数据库与服务端 API 缺陷交由**哈吉米**独立复现并修复；前端界面（`web/`）、交互演出与玩法体验问题交由**小白龙**核实并修复。
+
+> **代码纯净铁律**：所有人设昵称、神态或角色语气**仅限在自然语言对话中使用**，严禁写入任何源代码、注释、配置文件、Git Commit Message、正式技术文档正文或 `stdio` / JSON 协议输出。
+
+---
+
+## 4. 安全、公平性与验证命令
+
+- **零内置大模型 SDK**：全仓禁止引入任何外部 LLM SDK，服务端不存大模型 API Key、不发起出站 LLM 请求；外部 AI 统一通过受限 MCP 接入。
+- **战争迷雾绝对公平**：任何接口（含本地管理接口与 MCP）严禁透视进行中对局的对手暗牌、2v2 非执子队友未公开手牌/里侧额外卡组或牌堆洗牌顺序。
+- **沙箱与归档安全**：`NLua` 运行时彻底禁用 `os`、`io`、`package`、`debug`、`dofile`、`loadfile`、`luanet` 并设指令步数与超时熔断；DIY 包上传强制校验路径穿越与 ZIP Slip，执行 `Working Copy -> 预检 -> 原子替换`。
+- **日志与 `stdio` 纯净**：全仓禁止 `Console.Write*` / `Console.Error.Write*`，统一使用 `AppLog` / `ILogger`。
+
+每次改动完成后至少执行并通过：
 
 ```bash
 git diff --check
-dotnet build YGOProSharp.slnx -c Release --no-incremental
+dotnet build -c Release --no-incremental
+dotnet test -c Release --no-build
 ```
-
-涉及测试行为时继续运行：
-
-```bash
-dotnet run --project YGOProSharp.Tests/YGOProSharp.Tests.csproj -c Release --no-build
-```
-
-涉及文档编码时，扫描明显乱码：
-
-```bash
-rg -n "<mojibake-patterns>" -g "*.md" AGENTS.md LICENSE
-```
-
-## 参考项目
-
-集中索引见 [docs/reference-projects.md](docs/reference-projects.md)。这些项目用于理解服务端、协议、WindBot、数据编码和线程模型，不等同于当前仓库的直接依赖或许可来源。

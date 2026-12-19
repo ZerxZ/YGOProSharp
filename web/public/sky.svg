@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1680 256" fill="none">
+  <defs>
+    <linearGradient id="sky" x2=".1" y2="1">
+      <stop stop-color="#10142d"/><stop offset=".54" stop-color="#23275a"/><stop offset="1" stop-color="#767fde"/>
+    </linearGradient>
+    <radialGradient id="aura">
+      <stop stop-color="#e4dcff"/><stop offset=".23" stop-color="#bf99ff" stop-opacity=".85"/>
+      <stop offset=".52" stop-color="#855eff" stop-opacity=".48"/><stop offset="1" stop-color="#7646fa" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="ice">
+      <stop stop-color="#a1eaff"/><stop offset=".38" stop-color="#5ca6ff" stop-opacity=".57"/>
+      <stop offset="1" stop-color="#2687fe" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="peak" x2=".2" y2="1">
+      <stop stop-color="#6c78c8"/><stop offset="1" stop-color="#141a40"/>
+    </linearGradient>
+    <linearGradient id="light" x2=".75" y2="1">
+      <stop stop-color="#fff"/><stop offset=".32" stop-color="#a4ccff"/><stop offset=".55" stop-color="#dcc4ff"/>
+      <stop offset=".8" stop-color="#ac8bff"/><stop offset="1" stop-color="#f8ecff"/>
+    </linearGradient>
+    <linearGradient id="glint">
+      <stop stop-color="#c1f2ff"/><stop offset="1" stop-color="#6a6af9" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="ink" x2=".32" y2="1">
+      <stop stop-color="#5846ba"/><stop offset=".57" stop-color="#211960"/><stop offset="1" stop-color="#5246ba"/>
+    </linearGradient>
+    <filter id="blur" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="5"/></filter>
+    <filter id="mist" x="0%" y="0%" width="100%" height="100%">
+      <feTurbulence baseFrequency=".009 .042" numOctaves="5" seed="38"/>
+      <feColorMatrix values="0 0 0 0 .76 0 0 0 0 .8 0 0 0 0 1 1.4 0 0 0 -.58"/>
+    </filter>
+    <pattern id="sparks" width="247" height="169" patternUnits="userSpaceOnUse" fill="#eeeaff">
+      <circle cx="7" cy="12" r="1.2"/><circle cx="34" cy="95" r=".7"/><circle cx="156" cy="62" r=".9"/>
+      <circle cx="79" cy="58" r="1"/><circle cx="140" cy="139" r=".6"/><circle cx="237" cy="72" r=".8"/>
+      <circle cx="45" cy="147" r="1.1"/><circle cx="113" cy="43" r=".6"/><circle cx="96" cy="137" r=".9"/>
+      <path d="M24 28h1m36 49h.5m48 41h1m96-67h1m-21 100h1m43-35h2m-7-84h1M70 18h1m118 68h1m-35-75h1" stroke="#cbc5ff"/>
+    </pattern>
+    <path id="star" d="M0-12 1.8-2 9 0 1.8 2 0 12-1.8 2-9 0-1.8-2Z" fill="#fff"/>
+    <path id="meteor" d="M0 0 185-62 8-1Z" fill="url(#glint)"/>
+    <g id="ornament" stroke="url(#light)" stroke-width=".85">
+      <path d="M-47-51v-24h24L-47-51Zm94 0v-24H23l24 24ZM0-76l20 19L0-33l-20-24Z"/>
+      <path d="M0-74v39m-46-38L0-27l46-46m-82 0-10 10m82-10 10 10"/>
+      <use xlink:href="#star" transform="translate(0 -57) scale(.74)"/>
+    </g>
+    <g id="card">
+      <rect x="-55" y="-83" width="110" height="166" fill="#11143c" rx="7" stroke="#b09dfb" stroke-width="2"/>
+      <rect x="-53" y="-82" width="108" height="164" fill="url(#ink)" rx="6" stroke="url(#light)" stroke-width="2"/>
+      <rect x="-48" y="-76" width="96" height="152" rx="2" stroke="url(#light)" stroke-width="1"/>
+      <use xlink:href="#ornament"/><use xlink:href="#ornament" transform="rotate(180)"/>
+      <circle r="42" stroke="#aaa0ff" stroke-width="1" stroke-dasharray="1 3"/>
+      <circle r="39" stroke="url(#light)" stroke-width=".7"/>
+      <circle r="31" stroke="#a296f9" stroke-width="1.6"/>
+      <path stroke="url(#light)" d="M0-48 38 0 0 48-38 0ZM0-30 47 0 0 30-47 0Zm-31 0 62 60m0-60-62 60"/>
+      <path fill="url(#light)" d="M0-46 6-7 29 0 6 7 0 46-6 7-29 0-6-7Z"/>
+      <path fill="#4735a5" d="m0-20 5 20-5 20-5-20Z"/>
+      <use xlink:href="#star" opacity=".8" filter="url(#blur)"/><use xlink:href="#star" transform="scale(.68)"/>
+      <path stroke="#e2deff" stroke-width="1.5" d="M-47-6l5 6-5 6M47-6l-5 6 5 6"/>
+    </g>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1680v256H0z"/>
+  <ellipse cx="955" cy="154" rx="508" ry="208" fill="url(#ice)"/>
+  <ellipse cx="1268" cy="144" rx="514" ry="234" fill="url(#aura)"/>
+  <path d="M0 0h1680v250H0z" opacity=".74" fill="url(#sparks)"/>
+  <path d="M0 0h2170v320H0z" transform="scale(.8)" opacity=".5" fill="url(#sparks)"/>
+  <path d="M0 0h1680v256H0z" opacity=".38" filter="url(#mist)"/>
+  <g opacity=".82">
+    <use xlink:href="#meteor" x="694" y="106"/><use xlink:href="#meteor" x="1324" y="71"/>
+    <use xlink:href="#meteor" transform="translate(840 124) scale(.65)"/><use xlink:href="#meteor" x="990" y="34"/>
+    <use xlink:href="#meteor" x="389" y="121"/><use xlink:href="#meteor" x="1529" y="81"/>
+  </g>
+  <g stroke="#cdd2ff" stroke-width=".8" opacity=".5">
+    <ellipse cx="1148" cy="135" rx="307" ry="75" transform="rotate(-13 1148 135)" />
+    <ellipse cx="1148" cy="135" rx="317" ry="82" transform="rotate(-13 1148 135)" stroke-dasharray="3 7"/>
+    <circle cx="1148" cy="132" r="145"/><circle cx="1148" cy="132" r="149" stroke-dasharray="2 7"/>
+    <path d="m641 46 62 28 93-47 44 31 64-4m492 62 64-42 51-12 82-45" opacity=".45"/>
+  </g>
+  <path fill="#625fc1" opacity=".5" d="m420 140 166 32 48-28 85 44 31-10 99 33 51-37 33 11 44-35 77 48 260-17 72-37 12 4 75-53 96 53 73-64 38 2v173H420Z"/>
+  <path fill="url(#peak)" d="M0 119 480 195 581 156 651 182 748 120 837 165 879 150 981 207 1042 185 1169 227 1315 189 1377 159 1409 163 1473 121 1500 130 1538 105 1650 148 1680 111V256H0Z"/>
+  <path fill="#acbcff" opacity=".5" d="m748 120 89 45-41-12 12 12-40-26 6 22-26-41-28 30 9-16-43 27zm131 30 66 40-48-20 9 13zm594-29-64 42 32-13-19 18 42-29-7 22zm65-16-38 25 25-8-28 29Z"/>
+  <path fill="#1c214b" d="M0 133 573 190 651 160 746 197 816 179 938 224 996 214 1108 235 1239 211 1304 216 1412 186 1506 157 1580 122 1635 138 1680 130V256H0Z"/>
+  <path fill="#10152e" d="M0 149 609 173 667 198 752 207 864 236 939 239 1223 254 1377 210 1512 185 1610 140 1680 166V256H0Z"/>
+  <ellipse cx="1139" cy="133" rx="194" ry="120" fill="url(#aura)"/>
+  <g transform="translate(1107 126) rotate(-17) scale(.92)">
+    <use xlink:href="#card" filter="url(#blur)" opacity=".66"/>
+    <use xlink:href="#card" />
+    <rect x="-52" y="-81" width="104" height="162" rx="6" fill="#3171d0" style="mix-blend-mode:color" opacity=".83"/>
+  </g>
+  <g transform="translate(1193 119) rotate(13)">
+    <rect x="-62" y="-76" width="115" height="168" rx="8" fill="#161345" opacity=".72" filter="url(#blur)"/>
+    <use xlink:href="#card"/>
+    <use xlink:href="#star" x="48" y="-75"/>
+  </g>
+  <g fill="#fff">
+    <circle cx="703" cy="74" r="2"/><circle cx="796" cy="27" r="1.8"/><circle cx="840" cy="58" r="1.6"/>
+    <circle cx="1460" cy="74" r="2"/><circle cx="1511" cy="62" r="1.6"/><circle cx="904" cy="54" r="1.7"/>
+    <use xlink:href="#star" x="990" y="100"/><use xlink:href="#star" x="1330" y="122"/>
+    <use xlink:href="#star" transform="translate(1296 42) scale(.55)"/><use xlink:href="#star" transform="translate(904 145) scale(.4)"/>
+    <use xlink:href="#star" transform="translate(719 99) scale(.6)"/><use xlink:href="#star" transform="translate(1265 152) scale(.66)"/>
+  </g>
+</svg>

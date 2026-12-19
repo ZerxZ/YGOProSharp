@@ -1,0 +1,74 @@
+:root,
+.light,
+[data-theme="light"] {
+  color-scheme: light;
+  --background: oklch(.965 .012 268);
+  --foreground: oklch(.24 .043 270);
+  --surface: oklch(1 0 0);
+  --surface-secondary: oklch(.97 .012 265);
+  --surface-tertiary: oklch(.94 .02 272);
+  --default: oklch(.93 .02 266);
+  --muted: oklch(.47 .043 265);
+  --border: oklch(.867 .022 268);
+  --separator: oklch(.915 .016 268);
+  --accent: oklch(.526 .213 278);
+  --accent-foreground: var(--white);
+  --success: oklch(.45 .107 166);
+  --success-foreground: var(--white);
+  --danger: oklch(.52 .19 20);
+  --warning: oklch(.49 .12 60);
+  --warning-foreground: var(--white);
+  --field-background: var(--surface-secondary);
+  --brand-blue: oklch(.48 .16 253);
+  --brand-rose: oklch(.51 .169 339);
+  --surface-shadow: 0 6px 25px oklch(.28 .04 268 / .045);
+  --mist: oklch(.97 .025 258 / .74);
+  --haze: oklch(.98 .015 265 / .13);
+}
+
+.dark,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --background: oklch(.169 .031 269);
+  --foreground: oklch(.96 .012 266);
+  --surface: oklch(.225 .035 268);
+  --surface-secondary: oklch(.256 .038 269);
+  --surface-tertiary: oklch(.29 .042 269);
+  --default: oklch(.299 .044 268);
+  --muted: oklch(.748 .036 269);
+  --border: oklch(.348 .045 268);
+  --separator: oklch(.305 .039 268);
+  --accent: oklch(.762 .136 282);
+  --accent-foreground: oklch(.188 .078 273);
+  --success: oklch(.824 .138 165);
+  --success-foreground: var(--eclipse);
+  --danger: oklch(.778 .135 14);
+  --warning: oklch(.836 .125 77);
+  --warning-foreground: var(--eclipse);
+  --field-background: oklch(.19 .031 268);
+  --brand-blue: oklch(.785 .115 245);
+  --brand-rose: oklch(.816 .13 344);
+  --surface-shadow: 0 10px 24px oklch(.08 .028 269 / .14);
+  --mist: oklch(.18 .039 268 / .74);
+  --haze: oklch(.17 .038 266 / .06);
+}
+
+:root {
+  --font-sans: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --radius: .5rem;
+  --field-radius: .6rem;
+  --overlay: var(--surface);
+  --overlay-foreground: var(--foreground);
+  --surface-foreground: var(--foreground);
+  --surface-secondary-foreground: var(--foreground);
+  --surface-tertiary-foreground: var(--foreground);
+  --default-foreground: var(--foreground);
+  --field-foreground: var(--foreground);
+  --field-border: var(--border);
+  --field-border-width: 1px;
+  --field-border-focus: var(--accent);
+  --field-shadow: 0 0 0 0 transparent;
+  --focus: var(--accent);
+  --accent-soft-foreground: color-mix(in oklab, var(--accent) 78%, var(--foreground));
+  --overlay-shadow: 0 14px 40px oklch(.08 .027 265 / .22), 0 0 0 1px var(--border);
+}

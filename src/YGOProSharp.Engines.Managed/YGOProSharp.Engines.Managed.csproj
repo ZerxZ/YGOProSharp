@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>YGOProSharp v2 pure C# micro-kernel duel engine (State / Rules / NLua 5.4 Coroutine Scripting / Wire Projector).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="NLua" Version="1.7.8" />
+    <ProjectReference Include="../YGOProSharp.Contracts/YGOProSharp.Contracts.csproj" />
+    <ProjectReference Include="../YGOProSharp.Protocol/YGOProSharp.Protocol.csproj" />
+  </ItemGroup>
+</Project>

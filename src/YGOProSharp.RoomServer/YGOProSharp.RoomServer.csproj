@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>YGOProSharp v2 decoupled RoomLobby, 1v1/Match/2v2 Tag SeatTopology, and per-duel PromptTicket-gated DuelInstance orchestrator.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../YGOProSharp.Contracts/YGOProSharp.Contracts.csproj" />
+    <ProjectReference Include="../YGOProSharp.Data/YGOProSharp.Data.csproj" />
+    <ProjectReference Include="../YGOProSharp.Protocol/YGOProSharp.Protocol.csproj" />
+  </ItemGroup>
+</Project>

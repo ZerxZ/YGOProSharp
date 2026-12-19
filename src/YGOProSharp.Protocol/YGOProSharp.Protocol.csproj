@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>YGOProSharp v2 wire packet framing, single-source fog-of-war seat view projector, and zero-socket in-memory/stream transports.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../YGOProSharp.Contracts/YGOProSharp.Contracts.csproj" />
+  </ItemGroup>
+</Project>

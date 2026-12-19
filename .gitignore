@@ -1,132 +1,57 @@
-# =========================
 # .NET / C#
-# =========================
 bin/
 obj/
 [Bb]in/
 [Oo]bj/
-
-*.user
-*.suo
-*.userosscache
-*.sln.docstates
-
-# Rider / ReSharper
-.idea/
-.idea_modules/
-_ReSharper*/
-*.DotSettings.user
-*.sln.iml
-.ReSharper.Caches/
-
-# Visual Studio
-.vs/
 TestResults/
 *.trx
 *.coverage
-*.coveragexml
+*.user
+*.suo
 
-# NuGet
+# IDEs
+.idea/
+.vs/
+.history/
+
+# NuGet & Build Outputs
 *.nupkg
 *.snupkg
-packages/
-.nuget/
-project.lock.json
-project.assets.json
-
-# Build output
 artifacts/
 publish/
 out/
-dist/
 
-# =========================
-# Xmake
-# =========================
+# Native C++ intermediates (keep native/*/lib/** tracked!)
 .xmake/
-build/
 .xmake-cache/
-
-# If xmake is under YGOProSharp.Native
-YGOProSharp.Native/.xmake/
-YGOProSharp.Native/build/
-
-# Downloaded / cloned native sources
-YGOProSharp.Native/.deps/
-YGOProSharp.Native/lua_src/
-YGOProSharp.Native/ygopro-core/
-
-# EDOPro native module build intermediates & upstream clone
-YGOProSharp.Native.Edo/.xmake/
-YGOProSharp.Native.Edo/build/
-YGOProSharp.Native.Edo/.deps/
-YGOProSharp.Native.Edo/ygopro-core/
-
-# KCG native module build intermediates & upstream clone
-YGOProSharp.Native.Kcg/.xmake/
-YGOProSharp.Native.Kcg/build/
-YGOProSharp.Native.Kcg/.deps/
-YGOProSharp.Native.Kcg/ocgcore-KCG/
-
-# Optional old local dependency dirs
-lua_src/
-ygopro-core/
+build/
 .deps/
+native/**/.xmake/
+native/**/build/
+native/**/.deps/
+native/**/ygopro-core/
+native/**/ocgcore-KCG/
+native/**/lua_src/
+!native/*/lib/
+!native/*/lib/**
 
-# Local external comparison sources
+# Local external references
 .external/
 
-# =========================
-# Keep native package assets
-# =========================
-# Do NOT ignore YGOProSharp.Native*/lib,
-# because these files are committed by CI and packed into NuGet runtimes/*/native.
-!YGOProSharp.Native/lib/
-!YGOProSharp.Native/lib/**
-!YGOProSharp.Native.Edo/lib/
-!YGOProSharp.Native.Edo/lib/**
-!YGOProSharp.Native.Kcg/lib/
-!YGOProSharp.Native.Kcg/lib/**
+# Frontend
+web/node_modules/
+web/dist/
+src/YGOProSharp.Host/wwwroot/
 
-# =========================
-# OS files
-# =========================
-.DS_Store
-Thumbs.db
-ehthumbs.db
-Desktop.ini
-
-# =========================
-# Logs / temp / runtime data
-# =========================
+# Runtime data & logs
+data/
 *.log
 *.tmp
-*.temp
-*.cache
-*.bak
-*.swp
-*.swo
-crash_*.txt
-lua_*.txt
 *.yrp
+*.yrpx
 *.db
 *.db-wal
 *.db-shm
 .env
 .env.*
 !.env.example
-*.secret
-*.key
-data/
-
-# =========================
-# Web frontend
-# =========================
-web/node_modules/
-web/dist/
-YGOProSharp.Web/wwwroot/
-
-# =========================
-# JetBrains terminal/history misc
-# =========================
-.history/

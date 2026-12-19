@@ -1,0 +1,143 @@
+YGOProSharp
+-----------
+
+Copyright (C) 2026 ZerxZ
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as published
+by the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program (see COPYING).  If not, see <https://www.gnu.org/licenses/>.
+
+SPDX-License-Identifier: AGPL-3.0-or-later
+
+
+Third-Party Notices
+-------------------
+
+This repository includes, links, adapts, or references code and ideas from
+several upstream projects. Their original copyright notices and license terms
+remain with their respective authors.
+
+1. edo9300/ygopro-core (EDOPro / Project Ignis OCG core)
+   Source: https://github.com/edo9300/ygopro-core
+   Role: native and WebAssembly OCG duel core used to build ocgcore_edo runtime binaries
+   License: GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)
+   Copyright (C) 2019-2026 Edoardo Lolletti (edo9300) and contributors
+
+2. ygopro-core
+   Source: https://github.com/Fluorohydride/ygopro-core
+   Role: native OCG duel core used to build ocgcore runtime binaries
+   License: MIT License
+   Copyright (c) 2015 Fluorohydride
+
+3. Lua
+   Source: https://www.lua.org/
+   Role: scripting runtime used by ygopro-core / ocgcore_edo
+   License: MIT License
+   Copyright (c) 1994-2025 Lua.org, PUC-Rio
+
+4. IceYGO/ygosharp
+   Source: https://github.com/IceYGO/ygosharp
+   Role: C# YGOPro server, protocol, and architecture reference
+   License: see upstream repository
+
+5. IceYGO/windbot
+   Source: https://github.com/IceYGO/windbot
+   Role: original WindBot client Bot project, AI executors, Decks (.ydk), Dialogs (.json), and behavior reference
+   License: MIT License
+   Copyright (c) 2015-2017 IceYGO
+
+6. MDPro3 WindBot version
+   Source: https://code.moenext.com/sherry_chaos/MDPro3
+   Role: source version used for the current YGOProSharp.WindBot adaptation
+   License: see upstream repository
+
+7. NLua / KeraLua
+   Source: https://github.com/NLua/NLua
+   Role: Lua 5.4 runtime binding used by YGOProSharp.EgoOcg, YGOProSharp.Cli, and WindBot Lua executors
+   License: MIT License
+   Copyright (c) NLua contributors
+
+8. Entity Framework Core & Microsoft.Extensions (Caching.Hybrid, Caching.StackExchangeRedis, AspNetCore)
+   Source: https://github.com/dotnet/efcore / https://github.com/dotnet/runtime / https://github.com/dotnet/extensions
+   Role: operational database ORM (SQLite), L1/L2 hybrid caching, and ASP.NET Core web control plane
+   License: MIT License
+   Copyright (c) .NET Foundation and Contributors
+
+9. Npgsql & Npgsql.EntityFrameworkCore.PostgreSQL
+   Source: https://github.com/npgsql/efcore.pg
+   Role: optional PostgreSQL database provider in YGOProSharp.Persistence
+   License: PostgreSQL License
+   Copyright (c) The Npgsql Development Team
+
+10. StackExchange.Redis
+    Source: https://github.com/StackExchange/StackExchange.Redis
+    Role: optional Redis L2 cache, Pub/Sub invalidation, atomic tickets, and sliding-window rate limiting
+    License: MIT License
+    Copyright (c) Stack Exchange, Inc.
+
+11. Konscious.Security.Cryptography.Argon2
+    Source: https://github.com/kmaragon/Konscious.Security.Cryptography
+    Role: Argon2id password hashing in YGOProSharp.Persistence
+    License: MIT License
+    Copyright (c) Keegan Aragon
+
+12. React, Vite, Lucide Icons, and Tailwind CSS
+    Source: https://github.com/facebook/react / https://github.com/vitejs/vite / https://github.com/lucide-icons/lucide / https://github.com/tailwindlabs/tailwindcss
+    Role: web management dashboard frontend in web/
+    License: MIT License / ISC License
+    Copyright (c) Meta Platforms, Inc., Evan You & Vite contributors, Lucide contributors, Tailwind Labs, Inc.
+
+13. Microsoft.CodeAnalysis (Roslyn)
+    Source: https://github.com/dotnet/roslyn
+    Role: compile-time incremental C# source generation in YGOProSharp.Generators
+    License: MIT License
+    Copyright (c) .NET Foundation and Contributors
+
+14. ModelContextProtocol C# SDK
+    Source: https://github.com/modelcontextprotocol/csharp-sdk
+    Role: Model Context Protocol server SDK and schema/tool binding in YGOProSharp.Mcp
+    License: MIT License
+    Copyright (c) Model Context Protocol Contributors
+
+15. xUnit.net (xunit.v3)
+    Source: https://github.com/xunit/xunit
+    Role: unit and integration testing framework in YGOProSharp.Tests
+    License: Apache License 2.0
+    Copyright (c) .NET Foundation and Contributors
+
+16. CodeMirror 6 (codemirror, @codemirror/*, @lezer/*)
+    Source: https://github.com/codemirror/dev
+    Role: in-browser Lua script, .ydk deck, and strings.conf code editor in web/
+    License: MIT License
+    Copyright (c) 2018-2025 Marijn Haverbeke and contributors
+
+17. HeroUI v3 (@heroui/react, @heroui/styles, React Aria) & HeroUI React MCP (@heroui/react-mcp)
+    Source: https://github.com/heroui-inc/heroui
+    Role: accessible React v3 compound UI components, Tailwind CSS v4 design tokens in web/, and project-scoped MCP documentation server
+    License: Apache License 2.0 (@heroui/react, @heroui/styles) / Apache License 2.0 (Adobe React Aria) / MIT License (@heroui/react-mcp)
+    Copyright (c) HeroUI Inc. and Adobe Inc.
+
+18. EraScript (optional typed Lua superset compiler for EgoOcg and WindBot)
+    Source: https://github.com/ZerxZ/EraScript
+    Role: optional compiler/runtime integration (EraScript / EraScript.Runtime.NLua, plus transitive MIT library Pidgin by Benjamin Hodgson) for EgoOcg card scripts, OCG Lua export and CLI-hosted WindBot deck scripts
+    License: MIT License
+    Copyright (c) 2026 EraScript Contributors, Benjamin Hodgson (Pidgin)
+
+19. knight00/ocgcore-KCG (KCG / DIY fork of edo9300/ygopro-core)
+    Source: https://github.com/knight00/ocgcore-KCG
+    Role: native and WebAssembly KCG / DIY OCG duel core used to build ocgcore_kcg runtime binaries in YGOProSharp.Native.Kcg and YGOProSharp.NativeApi.Kcg
+    License: GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)
+    Copyright (C) 2019-2026 Edoardo Lolletti (edo9300), knight00, and contributors
+
+YGOProSharp is an experimental AI-assisted adaptation and refactoring project.
+It does not imply endorsement by the upstream projects and does not guarantee
+compatibility with upstream clients, scripts, databases, or runtime behavior.

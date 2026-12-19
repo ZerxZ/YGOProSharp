@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Description>YGOProSharp v2 isolated C ABI wrapper for ocgcore, ocgcore_edo, and ocgcore_kcg native duel cores.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../YGOProSharp.Contracts/YGOProSharp.Contracts.csproj" />
+    <ProjectReference Include="../YGOProSharp.Protocol/YGOProSharp.Protocol.csproj" />
+  </ItemGroup>
+
+  <!-- 指定单平台 RuntimeIdentifier 发布（如 EgoPro Android APK 或 Windows 导出）时，仅拷贝匹配 RID 的原生库，杜绝跨平台脏文件泄漏 -->
+  <ItemGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <None Include="../../native/*/lib/$(RuntimeIdentifier)/*.dll;../../native/*/lib/$(RuntimeIdentifier)/*.so;../../native/*/lib/$(RuntimeIdentifier)/*.dylib"
+          Link="%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest"
+          Pack="false" />
+  </ItemGroup>
+
+  <!-- 可移植构建与 NuGet 打包：全平台显式使用正斜杠 PackagePath，彻底避免 Windows %(RecursiveDir) 反斜杠污染 .nupkg -->
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == ''">
+    <None Include="../../native/*/lib/win-x64/*.dll" Link="runtimes/win-x64/native/%(Filename)%(Extension)" PackagePath="runtimes/win-x64/native/" CopyToOutputDirectory="PreserveNewest" Pack="true" />
+    <None Include="../../native/*/lib/win-arm64/*.dll" Link="runtimes/win-arm64/native/%(Filename)%(Extension)" PackagePath="runtimes/win-arm64/native/" CopyToOutputDirectory="PreserveNewest" Pack="true" />
+    <None Include="../../native/*/lib/linux-x64/*.so" Link="runtimes/linux-x64/native/%(Filename)%(Extension)" PackagePath="runtimes/linux-x64/native/" CopyToOutputDirectory="PreserveNewest" Pack="true" />
+    <None Include="../../native/*/lib/linux-arm64/*.so" Link="runtimes/linux-arm64/native/%(Filename)%(Extension)" PackagePath="runtimes/linux-arm64/native/" CopyToOutputDirectory="PreserveNewest" Pack="true" />
+    <None Include="../../native/*/lib/osx-x64/*.dylib" Link="runtimes/osx-x64/native/%(Filename)%(Extension)" PackagePath="runtimes/osx-x64/native/" CopyToOutputDirectory="PreserveNewest" Pack="true" />
+    <None Include="../../native/*/lib/osx-arm64/*.dylib" Link="runtimes/osx-arm64/native/%(Filename)%(Extension)" PackagePath="runtimes/osx-arm64/native/" CopyToOutputDirectory="PreserveNewest" Pack="true" />
+    <None Include="../../native/*/lib/android-arm64/*.so" Link="runtimes/android-arm64/native/%(Filename)%(Extension)" PackagePath="runtimes/android-arm64/native/" CopyToOutputDirectory="PreserveNewest" Pack="true" />
+    <None Include="../../native/*/lib/android-x64/*.so" Link="runtimes/android-x64/native/%(Filename)%(Extension)" PackagePath="runtimes/android-x64/native/" CopyToOutputDirectory="PreserveNewest" Pack="true" />
+  </ItemGroup>
+</Project>

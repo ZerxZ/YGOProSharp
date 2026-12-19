@@ -1,0 +1,3 @@
+<Project>
+  <!-- 阻断向父目录继承 v2 根级 Directory.Build.props，保持 legacy 归档工程独立编译语义。 -->
+</Project>

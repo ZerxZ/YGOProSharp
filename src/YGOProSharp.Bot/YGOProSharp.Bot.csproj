@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>YGOProSharp v2 instance-scoped SeatProtocolClient, declarative bot tactic engine, and MCP/partner-guard seat bridge.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../YGOProSharp.Contracts/YGOProSharp.Contracts.csproj" />
+    <ProjectReference Include="../YGOProSharp.Data/YGOProSharp.Data.csproj" />
+    <ProjectReference Include="../YGOProSharp.Protocol/YGOProSharp.Protocol.csproj" />
+  </ItemGroup>
+</Project>
