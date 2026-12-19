@@ -1,4 +1,5 @@
 using System.Text;
+using Microsoft.Extensions.FileProviders;
 using YGOProSharp.Contracts.Decks;
 using YGOProSharp.Contracts.Engines;
 using YGOProSharp.Contracts.Logging;
@@ -7,6 +8,7 @@ using YGOProSharp.Data.Diy;
 using YGOProSharp.Engines.Native;
 using YGOProSharp.Host.Mcp;
 using YGOProSharp.Host.Services;
+using YGOProSharp.Host.Tcp;
 
 bool mcpStdioMode = args.Contains("--mcp-stdio", StringComparer.OrdinalIgnoreCase);
 
@@ -24,17 +26,25 @@ if (string.IsNullOrWhiteSpace(builder.Configuration["urls"]) &&
 
 builder.Services.AddSingleton<CardCatalogStore>();
 builder.Services.AddSingleton<PublishedScriptOverlayStore>();
+builder.Services.AddSingleton<HostScriptCatalog>();
 builder.Services.AddSingleton<HostRoomDirectory>();
 builder.Services.AddSingleton<HostRoomSessionHub>();
 builder.Services.AddSingleton<DiyWorkingCopyService>();
 builder.Services.AddSingleton<McpServerDispatcher>();
+if (!mcpStdioMode)
+{
+    builder.Services.AddSingleton<YgoClassicTcpServer>();
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<YgoClassicTcpServer>());
+}
 
 var app = builder.Build();
 AppLog.Configure(app.Services.GetRequiredService<ILoggerFactory>());
 HostAssetBootstrap.InitializeCatalog(
     app.Services.GetRequiredService<CardCatalogStore>(),
     app.Configuration,
-    app.Environment.ContentRootPath);
+    app.Environment.ContentRootPath,
+    app.Services.GetRequiredService<HostScriptCatalog>(),
+    app.Environment.IsProduction());
 
 if (mcpStdioMode)
 {
@@ -216,6 +226,48 @@ app.MapPost("/mcp", async (HttpRequest httpRequest, McpServerDispatcher dispatch
 app.Map("/ws/rooms/{roomId}", (HttpContext context, string roomId, HostRoomSessionHub hub) =>
     hub.HandleWebSocketAsync(context, roomId));
 
+string? webDistRoot = ResolveWebDistDirectory(app.Environment.ContentRootPath);
+if (webDistRoot is not null)
+{
+    var fileProvider = new PhysicalFileProvider(webDistRoot);
+    app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = fileProvider });
+    app.UseStaticFiles(new StaticFileOptions { FileProvider = fileProvider });
+    app.MapFallback(async context =>
+    {
+        if (!HttpMethods.IsGet(context.Request.Method) ||
+            context.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase) ||
+            context.Request.Path.StartsWithSegments("/ws", StringComparison.OrdinalIgnoreCase) ||
+            context.Request.Path.StartsWithSegments("/mcp", StringComparison.OrdinalIgnoreCase))
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        context.Response.ContentType = "text/html; charset=utf-8";
+        await context.Response.SendFileAsync(Path.Combine(webDistRoot, "index.html"), context.RequestAborted);
+    });
+}
+
 await app.RunAsync();
+
+static string? ResolveWebDistDirectory(string contentRoot)
+{
+    string[] candidates =
+    [
+        Path.Combine(contentRoot, "wwwroot"),
+        Path.GetFullPath(Path.Combine(contentRoot, "..", "..", "web", "dist")),
+        Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "web", "dist")),
+    ];
+
+    foreach (string dir in candidates)
+    {
+        if (File.Exists(Path.Combine(dir, "index.html")))
+        {
+            return dir;
+        }
+    }
+
+    return null;
+}
 
 public partial class Program;

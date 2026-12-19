@@ -38,6 +38,12 @@ public sealed class HostWebContractTests : IClassFixture<WebApplicationFactory<P
         JsonElement items = cardsDoc.RootElement.GetProperty("items");
         Assert.Single(items.EnumerateArray());
         Assert.Equal(91001001u, items[0].GetProperty("code").GetUInt32());
+
+        // Single-port Host serves built web/dist/index.html at GET /
+        HttpResponseMessage rootResp = await client.GetAsync("/");
+        Assert.Equal(HttpStatusCode.OK, rootResp.StatusCode);
+        string html = await rootResp.Content.ReadAsStringAsync();
+        Assert.Contains("<!doctype html>", html, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

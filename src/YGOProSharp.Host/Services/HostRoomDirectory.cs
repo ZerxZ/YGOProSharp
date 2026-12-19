@@ -244,6 +244,82 @@ public sealed class HostRoomDirectory
         }
     }
 
+    /// <summary>
+    /// 供经典 YGOPro / MDPro3 TCP 服务端按房号或房间密码查找现有房间，或在不存在时自动创建并加入席位。
+    /// 支持 Web 大厅已建房间（如 "1001"）无缝接入，以及 AI#/M#/T# 快捷密码建房。
+    /// </summary>
+    internal (RoomLobby Lobby, int? AssignedSeatIndex, bool IsNewRoom, bool WantsBot) ResolveOrCreateTcpRoom(
+        string? rawPassword,
+        string playerName,
+        Func<int, bool> isSeatAlreadyClaimedByTcp,
+        Contracts.Decks.DeckList defaultBotDeck)
+    {
+        string pass = rawPassword?.Trim() ?? string.Empty;
+        lock (_gate)
+        {
+            ManagedRoomEntry? existing = null;
+            if (!string.IsNullOrEmpty(pass))
+            {
+                existing = _rooms.Find(r =>
+                    r.Lobby.Phase != RoomLifecyclePhase.Completed &&
+                    (string.Equals(r.Lobby.RoomId, pass, StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(r.Name, pass, StringComparison.OrdinalIgnoreCase)));
+            }
+
+            if (existing is not null)
+            {
+                if (existing.Lobby.Phase != RoomLifecyclePhase.WaitingForPlayers)
+                {
+                    return (existing.Lobby, null, false, false);
+                }
+
+                // 优先占用空闲席位；若 Web 建房预占了人类席位且尚无 TCP 绑定，则允许 MDPro3 无缝认领该人类席位
+                for (int i = 0; i < existing.Lobby.Topology.SeatCount; i++)
+                {
+                    if (existing.Lobby.TryOccupySeat(i, playerName))
+                    {
+                        return (existing.Lobby, i, false, false);
+                    }
+                }
+
+                for (int i = 0; i < existing.Lobby.Topology.SeatCount; i++)
+                {
+                    RoomSeatSlot? slot = existing.Lobby.Seats[i];
+                    if (slot is { IsBot: false } && !isSeatAlreadyClaimedByTcp(i))
+                    {
+                        _ = existing.Lobby.TryLeaveSeat(i);
+                        _ = existing.Lobby.TryOccupySeat(i, playerName);
+                        return (existing.Lobby, i, false, false);
+                    }
+                }
+
+                return (existing.Lobby, null, false, false);
+            }
+
+            bool wantsBot = pass.StartsWith("AI#", StringComparison.OrdinalIgnoreCase) ||
+                            pass.StartsWith("BOT#", StringComparison.OrdinalIgnoreCase);
+            RoomMatchMode mode = pass.StartsWith("M#", StringComparison.OrdinalIgnoreCase)
+                ? RoomMatchMode.Match1v1
+                : pass.StartsWith("T#", StringComparison.OrdinalIgnoreCase)
+                    ? RoomMatchMode.Tag2v2
+                    : RoomMatchMode.Single1v1;
+            string modeId = mode switch { RoomMatchMode.Match1v1 => "match", RoomMatchMode.Tag2v2 => "tag", _ => "single" };
+            string roomId = (++_nextRoomNumber).ToString(CultureInfo.InvariantCulture);
+            string displayName = string.IsNullOrWhiteSpace(pass) ? $"MDPro3 #{roomId}" : (pass.Length > 32 ? pass[..32] : pass);
+
+            var lobby = new RoomLobby(roomId, mode, DuelCoreKind.YgoClassic);
+            _ = lobby.TryOccupySeat(0, playerName);
+            if (wantsBot && lobby.TryOccupySeat(1, "EgoBot-Alpha", isBot: true))
+            {
+                _ = lobby.TrySetReady(1, defaultBotDeck, ready: true);
+            }
+
+            var created = new ManagedRoomEntry(lobby, displayName, modeId, "ygo", AllowSpectators: true);
+            _rooms.Add(created);
+            return (lobby, 0, true, wantsBot);
+        }
+    }
+
     private static IReadOnlyList<RoomSeatDto> BuildSeatDtos(RoomLobby lobby)
     {
         var list = new List<RoomSeatDto>(lobby.Seats.Count);

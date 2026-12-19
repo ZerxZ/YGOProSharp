@@ -151,6 +151,23 @@ public sealed class DuelInstance : IDisposable
         }
     }
 
+    /// <summary>
+    /// 按指定席位或观战者视角查询经 QueryPayloadSanitizer 战争迷雾脱敏的区域数据（供 MDPro3 等经典 TCP 客户端同步手牌与盘面）。
+    /// </summary>
+    public byte[] QuerySanitizedLocation(int? viewerSeatIndex, byte targetTeam, byte location, uint queryFlags)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            ReadOnlyMemory<byte> raw = _engine.QueryFieldLocation(targetTeam, location, queryFlags);
+            if (raw.IsEmpty) return [];
+            SeatVisibilityContext vis = viewerSeatIndex is int seat
+                ? _topology.CreateVisibilityForSeat(seat)
+                : _topology.CreateSpectatorVisibility();
+            return QueryPayloadSanitizer.SanitizeRawQueryStream(raw.Span, targetTeam, location, _engine.WireFormat, vis);
+        }
+    }
+
     public DuelAdvanceBatch Start()
     {
         lock (_gate)
